@@ -1,0 +1,51 @@
+"""Backend configuration using Pydantic Settings (P1.3, L06)."""
+
+from __future__ import annotations
+
+import json
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="VIEVALS_",
+        env_file=(".env", "../.env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    env: str = "development"
+    log_level: str = "INFO"
+
+    database_url: str = "sqlite+pysqlite:///./.vieval_data/dev.db"
+    redis_url: str = "redis://127.0.0.1:6388/0"
+
+    master_key: str = ""
+    master_key_version: int = 1
+    legacy_master_keys: str = "{}"
+
+    cookie_secure: bool = False
+    session_cookie_name: str = "vieval_session"
+    csrf_cookie_name: str = "vieval_csrf"
+    session_idle_minutes: int = 60
+    session_absolute_hours: int = 24
+    allowed_origins: str = "http://127.0.0.1:5178,http://localhost:5178"
+
+    artifact_root: str = "./.vieval_data/artifacts"
+
+    @property
+    def allowed_origins_list(self) -> list[str]:
+        return [o.strip().rstrip("/") for o in self.allowed_origins.split(",") if o.strip()]
+
+    @property
+    def legacy_master_keys_map(self) -> dict[int, str]:
+        raw = self.legacy_master_keys.strip() or "{}"
+        parsed = json.loads(raw)
+        return {int(k): str(v) for k, v in parsed.items()}
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

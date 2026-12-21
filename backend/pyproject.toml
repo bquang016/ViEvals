@@ -1,0 +1,30 @@
+[project]
+name = "vieval-backend"
+version = "0.1.0"
+description = "ViEvals FastAPI HTTP Backend (Phase 1 Foundation)"
+requires-python = ">=3.12"
+dependencies = [
+  "vieval-core",
+  "fastapi>=0.115.0",
+  "uvicorn>=0.34.0",
+  "sqlalchemy>=2.0.36",
+  "alembic>=1.14.0",
+  "psycopg[binary]>=3.2.0",
+  "redis>=5.2.0",
+  "argon2-cffi>=23.1.0",
+  "pydantic-settings>=2.7.0",
+  "dramatiq[redis]>=1.17.0",
+]
+
+[project.scripts]
+vieval-admin = "vieval_backend.cli:main"
+
+[tool.uv.sources]
+vieval-core = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/vieval_backend"]

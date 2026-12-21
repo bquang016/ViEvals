@@ -1,0 +1,158 @@
+"""Dramatiq actors for execution_jobs and evaluation_jobs queues (P1.5, P1-AC10)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from typing import Any
+
+import dramatiq
+import httpx
+from sqlalchemy.orm import Session, sessionmaker
+
+from vieval_backend.config import get_settings
+from vieval_backend.db import build_engine, build_session_factory
+from vieval_backend.models import MockJob
+from vieval_core.capabilities import AdapterCapabilities
+from vieval_core.interfaces import EvaluationContext
+from vieval_core.logging import configure_structured_logging
+from vieval_core.mock_adapters import ContainsKeywordEvaluator, MockHttpTargetAdapter
+from vieval_worker.broker import EVALUATION_QUEUE, EXECUTION_QUEUE
+
+logger = logging.getLogger("vieval_worker.actors")
+
+
+def _get_session_factory() -> sessionmaker[Session]:
+    settings = get_settings()
+    engine = build_engine(settings.database_url)
+    return build_session_factory(engine)
+
+
+def execute_mock_execution_job(
+    job_id: str,
+    *,
+    session_factory: sessionmaker[Session] | None = None,
+    http_client: httpx.AsyncClient | None = None,
+    max_app_retries: int = 2,
+) -> str:
+    """Process a Phase 1 execution_jobs mock job with app-owned side-effect-safe retry."""
+    sf = session_factory or _get_session_factory()
+    with sf() as db:
+        job = db.get(MockJob, job_id)
+        if job is None:
+            return "not_found"
+        if job.status in {"completed", "error", "cancelled", "uncertain"}:
+            return job.status
+
+        job.status = "running"
+        db.commit()
+
+        payload: dict[str, Any] = json.loads(job.payload_json)
+        endpoint_url: str | None = payload.get("mock_endpoint_url")
+
+        if endpoint_url:
+            caps = AdapterCapabilities(
+                has_business_side_effects=job.has_business_side_effects,
+                supports_idempotency_key=bool(payload.get("supports_idempotency_key", False)),
+            )
+            adapter = MockHttpTargetAdapter(
+                endpoint_url=endpoint_url,
+                capabilities=caps,
+                client=http_client,
+            )
+
+            async def _run_with_app_retry() -> tuple[str, dict[str, Any] | None, str | None, int]:
+                attempts = 0
+                while True:
+                    attempts += 1
+                    res = await adapter.invoke(
+                        payload=payload,
+                        session_id=f"sess-{job_id}",
+                        idempotency_key=f"idem-{job_id}" if caps.supports_idempotency_key else None,
+                    )
+                    if res.error_code is None:
+                        return "completed", res.model_dump(), None, attempts
+
+                    # App-owned side-effect safety (R03, DR-02):
+                    # Never blindly replay unknown timeout on business side-effect target
+                    if (
+                        res.error_code == "TIMEOUT_UNKNOWN"
+                        and caps.has_business_side_effects
+                        and not caps.supports_idempotency_key
+                    ):
+                        return (
+                            "uncertain",
+                            res.model_dump(),
+                            "SIDE_EFFECT_TIMEOUT_UNCERTAIN",
+                            attempts,
+                        )
+
+                    retryable = res.error_code in {"HTTP_429", "HTTP_503", "TRANSPORT_ERROR"}
+                    if retryable and attempts <= max_app_retries:
+                        continue
+                    return "error", res.model_dump(), res.error_code, attempts
+
+            status, result_data, error_code, attempts = asyncio.run(_run_with_app_retry())
+            job.status = status
+            job.attempt_count += attempts
+            job.result_json = json.dumps(result_data)
+            job.error_code = error_code
+        else:
+            job.attempt_count += 1
+            job.status = "completed"
+            job.result_json = json.dumps(
+                {"echo": payload, "queue": EXECUTION_QUEUE, "core_verified": True}
+            )
+            job.error_code = None
+
+        db.commit()
+        logger.info("Finished execution mock job %s -> %s", job.id, job.status)
+        return job.status
+
+
+def execute_mock_evaluation_job(
+    job_id: str,
+    *,
+    session_factory: sessionmaker[Session] | None = None,
+) -> str:
+    """Process a Phase 1 evaluation_jobs mock job importing vieval_core evaluator."""
+    sf = session_factory or _get_session_factory()
+    with sf() as db:
+        job = db.get(MockJob, job_id)
+        if job is None:
+            return "not_found"
+        if job.status in {"completed", "error", "cancelled"}:
+            return job.status
+
+        job.status = "running"
+        job.attempt_count += 1
+        db.commit()
+
+        payload: dict[str, Any] = json.loads(job.payload_json)
+        evaluator = ContainsKeywordEvaluator()
+        criterion = evaluator.evaluate(
+            EvaluationContext(
+                case_id=job.id,
+                user_input=payload.get("input", ""),
+                bot_response=payload.get("response", ""),
+                expected_output=payload.get("expected"),
+            )
+        )
+        job.status = "completed"
+        job.result_json = criterion.model_dump_json()
+        db.commit()
+        logger.info("Finished evaluation mock job %s -> %s", job.id, criterion.verdict)
+        return job.status
+
+
+@dramatiq.actor(queue_name=EXECUTION_QUEUE, max_retries=0)
+def run_mock_execution_job(job_id: str) -> None:
+    configure_structured_logging()
+    execute_mock_execution_job(job_id)
+
+
+@dramatiq.actor(queue_name=EVALUATION_QUEUE, max_retries=0)
+def run_mock_evaluation_job(job_id: str) -> None:
+    configure_structured_logging()
+    execute_mock_evaluation_job(job_id)
