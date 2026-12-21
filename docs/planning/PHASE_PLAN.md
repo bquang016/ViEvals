@@ -1,0 +1,72 @@
+# ViEvals — Phase Plan (Kế Hoạch Thực Thi Theo Phase)
+
+> **Cơ sở:** `FIN15–FIN25`, `RES01–RES12`, và Roadmap Phase 0–9.  
+> **Nguyên tắc chuyển phase (`FIN22`):** Không tự động chuyển sang phase tiếp theo; mỗi phase cần Intent Contract được duyệt trước khi bắt đầu (`FIN15`) và acceptance evidence + user review để đóng phase.
+
+---
+
+## 1. Tổng Quan Tiến Trình Phase 0–9
+
+```mermaid
+flowchart LR
+    P0["P0: Planning & Architecture Docs"] --> P1["P1: Foundation & Monorepo"]
+    P1 --> P2["P2: Project, Target & Provider"]
+    P2 --> P3["P3: Datasets, Rules & Suites"]
+    P3 --> P4["P4: Execution Engine & Workers"]
+    P4 --> P5["P5: Hybrid Evaluation & Optional Judge"]
+    P5 --> P6["P6: Blind Review & Calibration"]
+    P6 --> P7["P7: Reports, Regression & MVP Gate"]
+    P7 -.-> P8["P8: AI Test Gen, Docs & CI"]
+    P8 -.-> P9["P9: Enterprise, RBAC, Streaming & Browser"]
+```
+
+---
+
+## 2. Chi Tiết Từng Phase
+
+### Phase 0 — Product Planning & Architecture (Hiện tại)
+- **Mục tiêu:** Hoàn thiện và review toàn bộ bộ tài liệu đặc tả, kiến trúc, ERD, API contract, evaluation/metrics, security, ADR, roadmap và AC dưới `docs/`.
+- **Phạm vi:** Chỉ tài liệu (`FIN17`), không code ứng dụng, không cài package, không chạy live AI.
+- **Đầu ra bắt buộc:** 17 tài liệu cốt lõi + ADR cho các lựa chọn mở + báo cáo consistency & trace 161 quyết định.
+- **Exit Gate:** Đạt `AC01–AC11`, người dùng review bộ tài liệu và chốt `DR-01`, `DR-02`, `DR-03` trước khi mở Phase 1.
+
+### Phase 1 — Foundation & Monorepo Setup
+- **Tiền điều kiện:** Phase 0 được duyệt; chốt ADR Task Queue (`DR-02`), Secret Store/Auth (`DR-03`), và bắt đầu phiên chốt UI/Mobbin (`DR-05`) trước khi code màn hình.
+- **Phạm vi:** Khởi tạo monorepo (`frontend/`, `backend/`, `worker/`, `docs/`, `infrastructure/`), Docker Compose (PostgreSQL + Redis), `uv` + `pnpm`, Python core package độc lập FastAPI, FastAPI skeleton `/api/v1`, SQLAlchemy + Alembic baseline, local account auth (`SEC01`), storage abstraction (`AR20`), structured logging (`AR22`), OpenAPI TS codegen (`AR17`), manual quality gate scripts (`DEV04`, `DEV05`, `DEV07`).
+- **Exit Gate:** `docker compose up` chạy DB/Redis sạch, migration chạy pass, login local hoạt động, CLI/import gọi được Python core mà không import FastAPI, Ruff/pytest/TS check pass.
+
+### Phase 2 — Project, Target & Provider Management
+- **Tiền điều kiện:** Phase 1 pass; chốt danh sách provider allowlist cho môi trường test (`DR-04`).
+- **Phạm vi:** CRUD Project (tạo từ template/import config), Target & Target Version (REST + Langflow adapters qua HTTPX async, capability flags, test vs production confirmation), Shared Provider Profiles (`FIN01`), màn hình nhập API key che dấu + health check (`FIN02`, `FIN03`, `SUP-R5-JUDGE`), secret encryption/masking (`SEC03`, `RES05`), SSRF & redirect policy (`SEC06`), audit log (`SEC08`).
+- **Exit Gate:** Cấu hình được FoodGo target và 1 target JSON AI độc lập (`FIN09`); health check hoạt động và không lộ plaintext key qua network response/storage/log; unit + integration tests pass.
+
+### Phase 3 — Datasets, Rules & Suites
+- **Tiền điều kiện:** Phase 2 pass.
+- **Phạm vi:** Mô hình Testcase 1/n turn (text/JSON), Expected (`DT10`), Test User/Persona (`DT09`), Fixtures (`DT08`), Variables/Placeholders + preview resolved (`DT07`), Rule & Document version tối thiểu (`DT11`, `RES02`), Suites (`DT13`), Exact duplicate detection (`DT14`), vòng đời `Draft → Ready → Archived` (`DT12`), immutable dataset versions (`DT06`), Data Grid UI (`UX09`, `UX10`), Excel/CSV/JSON/JSONL import/export với preview & validate toàn bộ trước khi xác nhận (`DT03–DT05`).
+- **Exit Gate:** Import/export thành công bộ dataset mẫu (bao gồm multi-turn & rule refs), publish tạo version bất biến, sửa draft không ảnh hưởng version đã publish.
+
+### Phase 4 — Execution Engine & Background Workers
+- **Tiền điều kiện:** Phase 3 pass.
+- **Phạm vi:** Execution queue & worker (`AR10–AR13`), chạy song song giữa các conversation và tuần tự trong conversation (`EX01`), session isolation (`EX02`), repeats (`EX03`), retry có giới hạn & side-effect safety (`EX04`, `EX05`, `RES07`), `BLOCKED` propagation (`EX06`, `EX07`), pause/resume/cancel & stale job lease recovery (`EX08`, `AR13`), budget preflight/reserve/unknown cost handling (`EX09`, `EX10`, `FIN07`, `FIN08`, `RES06`), run snapshot bất biến (`EX11`), SSE realtime progress + reconnect (`AR15`, `UX13`), rerun subsets (`EX14`), offline response import (`EX15`), raw response & normalized trace collection (`EX13`, `AR21`).
+- **Exit Gate:** Pass mock stress test **100 case** và **1.000 case** (`FIN12`), pass worker crash/recovery & session isolation tests (`FIN13`), không mất committed result.
+
+### Phase 5 — Hybrid Evaluation & Optional LLM-as-a-Judge
+- **Tiền điều kiện:** Phase 4 pass; duyệt ngân sách live smoke test (`FIN14`) nếu test Judge live.
+- **Phạm vi:** Evaluation queue tách riêng (`AR12`), plugin interface (`EV02`), deterministic evaluators chạy trước (`EV08`), LLM-as-a-Judge tùy chọn mặc định tắt (`FIN05`, `RES03`), preflight kiểm tra Judge key/model/budget (`FIN03`, `FIN04`), xử lý `NOT_EVALUATED` khi Judge tắt có required semantic (`FIN06`), structured JSON schema validation + retry + `EVALUATION_ERROR` (`EV10`, `EV11`), judge prompt injection defense & test suite (`EV12`), multi-provider & same-model disclosure (`EV13`), majority vote (`EV14`), re-evaluation trên response cũ không ghi đè lịch sử (`RES11`), capability-based metrics cho Chatbot/Agent/RAG/Workflow (`MET01–MET06`).
+- **Exit Gate:** Chạy hoàn chỉnh deterministic-only run và Judge-enabled run (offline/mock trước, live smoke sau khi duyệt ngân sách); pass bộ test judge injection và các case `N/A`/`NOT_EVALUATED`/`EVALUATION_ERROR`.
+
+### Phase 6 — Blind Human Review & Judge Calibration
+- **Tiền điều kiện:** Phase 5 pass.
+- **Phạm vi:** Review queue với chế độ Blind Review (`UX15`, `HV01`), lưu riêng human verdict/reason/history không ghi đè AI verdict gốc (`HV02`, `RES11`), chọn mẫu random + stratified theo nghiệp vụ và tách riêng mẫu ưu tiên critical/FAIL (`HV03`), tính toán Agreement, confusion matrix, false pass/false fail kèm mẫu số (`HV04`), quản lý tách biệt calibration set và held-out set (`HV05`).
+- **Exit Gate:** Hoàn tất kiểm chứng blind review khoảng 20 case trên tập đánh giá độc lập; đạt mục tiêu OJT `Agreement >= 80%` (`HV06`, `RES10`) kèm báo cáo false pass và giới hạn cỡ mẫu.
+
+### Phase 7 — Reports, Regression Comparison & OJT MVP Delivery
+- **Tiền điều kiện:** Phase 6 pass.
+- **Phạm vi:** Báo cáo tổng hợp theo case và turn (`MET09`, `RES12`), phân biệt AI verdict vs QC-final, performance & stability metrics (`MET07`, `MET08`), Project Quality Gate (`MET11`), so sánh 2 run trên cùng dataset với cảnh báo điều kiện không tương đương (`UX17`, `MET12`), xuất báo cáo Excel/JSON (`DT03`), chứng minh tái sử dụng trên FoodGo + target JSON AI độc lập (`FIN09`, `P15`), hoàn thiện gói bàn giao OJT (`FIN24`: README, hướng dẫn sử dụng, dataset mẫu, báo cáo quality/calibration, demo, limitations).
+- **Exit Gate (MVP Gate):** Đáp ứng toàn bộ `FIN09–FIN14` và `FIN24`; người dùng phê duyệt hoàn thành MVP OJT.
+
+### Phase 8 — Intelligent Test Generation, Document Workflow & CI (Post-MVP)
+- **Phạm vi:** Document management đầy đủ & liên kết rule nâng cao (`UX18`), Playground chat & lưu turn thành testcase (`UX07`, `UX08`), AI đề xuất testcase từ tài liệu (`P07`), AI near-duplicate detection (`DT14`), Bug tracker cơ bản (`UX16`), thiết lập CI/CD pipeline tự động (`DEV06`, `DEV07`, `RES08`).
+
+### Phase 9 — Enterprise Hardening, Multi-user RBAC & Extended Adapters (Post-MVP)
+- **Phạm vi:** Multi-user RBAC đầy đủ (`SEC02`, `P04`), triển khai server nội bộ có security review (`P06`, `RES04`), Streaming & Browser/Custom adapters (`P08`, `FIN11`), multimodal inputs (`DT02`), S3-compatible artifact storage (`AR20`), OpenTelemetry export đầy đủ (`AR21`, `AR22`), DeepEval/Ragas plugin sau đánh giá license (`AR19`), tích hợp dự án công ty mới theo `FIN25`.
