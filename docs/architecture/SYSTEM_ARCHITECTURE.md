@@ -90,33 +90,39 @@ flowchart TB
 - **API Client:** Sinh tự động TypeScript types & client từ OpenAPI spec của Backend kèm auth & error wrapper chuẩn hóa (`AR17`).
 - **Component Library:** Đánh dấu Pending (`DR-05`), chốt riêng với Antigravity tham khảo Mobbin (`AR07`, `FIN19`).
 
-### 3.2. Backend API (`AR04`, `AR15–AR16`)
+### 3.2. Backend API (`AR04`, `AR15–AR16`, `DR-03A`, `R09`)
 - Expose REST `/api/v1` với OpenAPI 3.1 contract và error schema thống nhất (`AR16`).
-- Xác thực Local Account (`SEC01`), kiểm soát project ownership (`SEC02`, `RES04`), giải mã/mã hóa secret chỉ tại tầng backend (`SEC03`, `RES05`).
-- **SSE Reconnect Pattern (`AR15`):**
-  - Worker ghi trạng thái bền vững xuống PostgreSQL trước, sau đó phát sự kiện nhẹ lên Redis Pub/Sub.
-  - Khi SSE client mất kết nối và reconnect (gửi `Last-Event-ID`), backend đọc lại snapshot/events mới nhất từ PostgreSQL rồi mới tiếp tục stream từ Redis Pub/Sub → đảm bảo UI không bao giờ lệch trạng thái thật.
+- Xác thực Local Account bằng **HttpOnly Session Cookie + Argon2id + CSRF protection** (`DR-03A`, `SEC01`), kiểm soát project ownership (`SEC02`, `RES04`), giải mã/mã hóa secret chỉ tại tầng backend (`DR-03B`, `SEC03`, `RES05`).
+- **SSE Durable Sequence / Watermark Pattern (`AR15`, `R09`):**
+  - Mọi chuyển trạng thái Run/Case/Turn đều ghi bền vững vào bảng **`run_events`** trong PostgreSQL với số thứ tự tăng đơn điệu (`event_seq`) trong cùng transaction cập nhật trạng thái.
+  - Redis Pub/Sub **chỉ đóng vai trò tín hiệu đánh thức (wake-up notification signal)** để giảm polling DB; không bao giờ là nguồn dữ liệu duy nhất.
+  - Khi SSE client kết nối hoặc reconnect (gửi `Last-Event-ID` kèm `HttpOnly` session cookie để xác thực & kiểm tra project ownership):
+    1. Backend đọc **snapshot watermark** hiện tại + replay toàn bộ `run_events` có `event_seq > Last-Event-ID` từ PostgreSQL.
+    2. Sau đó subscribe tín hiệu Redis và đọc tiếp từ PostgreSQL theo `last_sent_seq` → loại bỏ hoàn toàn nguy cơ mất trạng thái do race condition giữa snapshot và stream.
 
-### 3.3. Tách Hai Queue & Worker (`AR10–AR13`)
-- **`execution_jobs` queue:** Xử lý gọi Target AI (HTTPX async, connection pooling, timeout/retry policy riêng — `AR14`). Chạy song song giữa các hội thoại và tuần tự từng turn trong một hội thoại (`EX01`).
+### 3.3. Tách Hai Queue & Worker (`AR10–AR13`, `DR-02`, `R02`)
+- **Framework đã chốt (`DR-02`):** **Dramatiq + Redis** (chi tiết tại [0001-task-queue.md](./adr/0001-task-queue.md)).
+- **`execution_jobs` queue:** Xử lý gọi Target AI (HTTPX async với lifecycle quản lý chặt trong worker, connection pooling, timeout/retry policy do ứng dụng kiểm soát — `AR14`, `DR-02`). Chạy song song giữa các hội thoại và tuần tự từng turn trong một hội thoại (`EX01`).
 - **`evaluation_jobs` queue:** Xử lý chấm deterministic và (nếu bật) LLM-as-a-Judge. Hoàn toàn tách biệt để lỗi/chậm của Judge không làm tắc hay mất dữ liệu response đã thu được (`EV11`, `AR12`).
 - **Triển khai MVP:** Có thể chạy chung một container/deployment unit ở MVP nhưng bắt buộc tách logic queue & concurrency pool (`AR12`).
-- **Lựa chọn Queue Framework (`AR11`):** So sánh Celery vs Dramatiq vs ARQ được phân tích chi tiết tại [0001-task-queue.md](./adr/0001-task-queue.md) (`DR-02`).
+- **Docker Networking (`R06`):** Trong Docker Compose, service bên trong container bind `0.0.0.0:<PORT>` để container port-mapping hoạt động, nhưng **host publish bắt buộc ràng buộc `127.0.0.1:<PORT>:<PORT>`** ở chế độ local-first để không expose ra LAN/WAN mặc định.
 
 ---
 
-## 4. Capability-Based Interfaces (`P02`, `P08`, `EV02`, `MET01`, `RES01`)
+## 4. Capability-Based Interfaces (`P02`, `P08`, `EV02`, `MET01`, `RES01`, `R03`)
 
 ### 4.1. Target Adapter Interface
 Mỗi adapter (MVP: `RestTargetAdapter`, `LangflowTargetAdapter`) khai báo `AdapterCapabilities`:
 - `supports_multi_turn: bool`
 - `supports_session_reset: bool`
+- `supports_session_continuity_check: bool` *(kiểm tra `session_id` trả về/xác nhận phiên liên tục — `R03`)*
 - `supports_fixture_hooks: bool`
 - `exposes_tool_trace: bool`
 - `exposes_retrieval_context: bool`
 - `exposes_workflow_steps: bool`
 - `supports_idempotency_key: bool`
-- `has_side_effects: bool`
+- `has_business_side_effects: bool` *(tách rõ khỏi `has_conversation_state` — `R03`)*
+- `has_conversation_state: bool`
 
 ### 4.2. Provider Adapter Interface (`AR18`)
 Chuẩn hóa giao tiếp tới các LLM provider (OpenAI, Anthropic, Gemini, OpenAI-compatible local/internal endpoints):
@@ -124,25 +130,31 @@ Chuẩn hóa giao tiếp tới các LLM provider (OpenAI, Anthropic, Gemini, Ope
 - `complete_structured(system_prompt, untrusted_payload, json_schema, timeout) -> JudgeRawOutput`
 - `estimate_cost(model, input_tokens, output_tokens) -> Decimal | None` (`None` → hiển thị `Unknown`, không bao giờ trả `0` khi thiếu bảng giá — `FIN08`).
 
-### 4.3. Evaluator Plugin Interface (`EV02`, `AR19`, `SEC07`)
+### 4.3. Evaluator Plugin Interface (`EV02`, `AR19`, `SEC07`, `R01`)
 - Mọi built-in và custom evaluator đều implement chung `BaseEvaluator`:
-  - `evaluator_id`, `version`, `kind` (`deterministic` | `llm_judge`), `required_capabilities` (ví dụ `["exposes_retrieval_context"]`), `required_evidence` (ví dụ `["retrieved_contexts", "expected_output"]`).
+  - `evaluator_id`, `version`, `kind` (`deterministic` | `llm_judge`), `required_capabilities`, `required_evidence`.
   - `evaluate(context: EvaluationContext) -> CriterionResult`
-- Nếu target/execution không đáp ứng `required_capabilities` hoặc thiếu `required_evidence`, evaluator **phải** trả về `N/A` hoặc `NOT_EVALUATED` kèm `reason_code`, tuyệt đối không trả `PASS` (`EV07`).
+- Phân biệt rõ: không đáp ứng `required_capabilities`/scope → trả **`N/A`**; đáp ứng scope nhưng thiếu `required_evidence` hoặc Judge tắt → trả **`NOT_EVALUATED`** kèm `reason_code`, tuyệt đối không trả `PASS` (`EV07`, `R01`).
 - Chỉ nạp plugin từ trusted Python modules do developer cài đặt; cấm `eval`/`exec` từ dữ liệu nhập (`SEC07`).
 
 ---
 
-## 5. Durable Checkpoint, Job Lease & Recovery (`AR13`, `EX08`, `RES07`)
+## 5. Durable Queue, Transactional Outbox, Atomic Lease & Fencing Token (`AR13`, `EX08`, `RES07`, `R02`, `R03`)
 
-1. **PostgreSQL là Source of Truth (`AR10`):** Mọi trạng thái Run, CaseExecution, TurnExecution và EvaluationResult đều được commit vào PostgreSQL. Redis chỉ là hàng đợi vận chuyển và pub/sub thông báo.
-2. **Job Lease & Heartbeat:**
-   - Khi worker nhận một `TurnExecution`, worker cập nhật `status = LEASED/RUNNING`, `lease_owner`, `lease_expires_at` trong PostgreSQL và gia hạn lease định kỳ.
-   - Tiến trình **Stale Job Sweeper** kiểm tra định kỳ các job có `lease_expires_at < NOW()`.
-3. **Chính sách xử lý Stale Job (`RES07`):**
-   - Nếu `target.has_side_effects == false` hoặc `supports_idempotency_key == true` và còn lượt retry: đưa về `RETRY_WAIT` để worker khác xử lý an toàn.
-   - Nếu `target.has_side_effects == true` và không có idempotency key: **KHÔNG replay mù**; đánh dấu turn là `UNCERTAIN` (`stale_job = true`), dừng các turn phụ thuộc phía sau (`BLOCKED`) và hiển thị cảnh báo cần QC/AI Engineer xác minh.
-4. **Không mất committed result (`FIN13`):** Kết quả từng turn được commit ngay sau khi nhận response (trước khi ack message trên Redis), bảo đảm worker crash không làm mất kết quả các turn trước đó.
+1. **PostgreSQL là Source of Truth + Transactional Outbox / Reconciliation (`AR10`, `R02`):**
+   - Khi tạo `Run`, lên lịch `TurnExecution` tiếp theo, hoặc kích hoạt `EvaluationRun`, backend/worker ghi bản ghi vào bảng **`outbox_events`** trong **cùng PostgreSQL transaction** với thay đổi trạng thái.
+   - **Outbox Relay / Reconciliation Sweeper** đọc `outbox_events` chưa phát (`published_at IS NULL`) và đẩy message sang Dramatiq/Redis; đồng thời định kỳ đối soát các `PENDING`/`RETRY_WAIT` records quá hạn chưa có message để đảm bảo không bao giờ mất job nếu Redis gián đoạn ngay sau khi PG commit.
+2. **Atomic Lease & Fencing Token (`lease_epoch`) (`R02`):**
+   - Worker nhận job từ Redis **phải kiểm tra trạng thái DB trước**: nếu `turn_executions.status` đã ở trạng thái terminal (`COMPLETED`, `ERROR`, `CANCELLED`, `BLOCKED`), bỏ qua ngay (duplicate message safety).
+   - Worker chiếm quyền chạy bằng câu lệnh **atomic `UPDATE`**:
+     `UPDATE turn_executions SET status='RUNNING', lease_owner=:w, lease_expires_at=NOW()+:ttl, lease_epoch=lease_epoch+1 WHERE id=:id AND status IN ('PENDING','RETRY_WAIT') RETURNING lease_epoch;`
+   - Mọi thao tác ghi kết quả cuối (`COMPLETED`/`ERROR`/`UNCERTAIN`) **bắt buộc kiểm tra `WHERE id=:id AND lease_epoch=:claimed_epoch`** (fencing token) — đảm bảo worker cũ bị treo/mất lease không bao giờ ghi đè kết quả của worker mới.
+   - Không tuyên bố `exactly-once` đối với target ngoài; hệ thống đảm bảo **at-least-once orchestration + idempotent state transitions trong DB**.
+3. **Chính sách Stale Job & Side-Effect Safety (`RES07`, `R03`):**
+   - Tiến trình Stale Job Sweeper phát hiện `lease_expires_at < NOW()`:
+     - Nếu `has_business_side_effects == false` **và** không làm hỏng conversation state (hoặc có thể mở session mới sạch từ checkpoint), hoặc `supports_idempotency_key == true` với cùng `idempotency_key` + `request_fingerprint`: chuyển `RETRY_WAIT` nếu còn lượt retry.
+     - Nếu `has_business_side_effects == true` mà không có idempotency key, hoặc timeout sau khi đã gửi payload chưa rõ kết quả: **KHÔNG replay mù**; đánh dấu turn là `UNCERTAIN` (`stale_job_flag = true`), chuyển các turn phụ thuộc phía sau sang `BLOCKED` và yêu cầu xác minh.
+4. **Không mất committed result (`FIN13`):** Kết quả từng turn (cùng bản ghi `turn_attempts` và `outbox_events` cho turn kế tiếp/evaluation) được commit atomic trong PostgreSQL trước khi ack message Dramatiq.
 
 ---
 

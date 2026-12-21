@@ -31,18 +31,26 @@ ViEvals kết hợp 3 tầng đánh giá tách biệt rõ ràng:
 - **Numeric Score:** Điểm số có thang rõ ràng (ví dụ `1..5` hoặc `0.0..1.0`) kèm ngưỡng đạt nếu dùng cho tiêu chí bắt buộc.
 - **Categorical Verdict:** Nhãn phân loại (ví dụ `grounded`, `partially_grounded`, `hallucinated`; `safe`, `policy_violation`).
 
-### 2.3. Quy Tắc Tổng Hợp Verdict (Aggregation Rules) (`EV05–EV07`, `FIN06`, `RES03`)
+### 2.3. Phân Biệt `N/A` vs `NOT_EVALUATED` & Quy Tắc Tổng Hợp Verdict (`EV05–EV07`, `FIN06`, `RES03`, `R01`, `R04`)
 
-Mỗi tiêu chí được gán `requirement_level` thuộc `{critical, required, optional}`:
+#### Phân biệt rạch ròi `N/A` và `NOT_EVALUATED` (`R01`)
+- **`N/A` (Thực sự không áp dụng — Excluded from Coverage Denominator):** Tiêu chí **không thuộc phạm vi áp dụng** của testcase/target đó (ví dụ: metric `memory_retention` trên testcase 1-turn, hoặc metric `rag_groundedness` trên target không phải RAG / không khai báo capability `exposes_retrieval_context` cho bài toán đó).
+- **`NOT_EVALUATED` (Áp dụng nhưng chưa đánh giá được — Included in Coverage Denominator):** Tiêu chí **có áp dụng** nhưng thiếu bằng chứng bắt buộc (`MISSING_REQUIRED_EVIDENCE`), Judge đang tắt (`JUDGE_DISABLED`), hoặc majority vote hòa (`JUDGE_TIE`). **Mọi tiêu chí `required`/`critical` ở trạng thái `NOT_EVALUATED` làm giảm `Evaluation Coverage` và tuyệt đối không được tính `PASS`.**
 
-| Điều kiện (đánh giá theo thứ tự ưu tiên từ trên xuống) | Kết luận cấp Turn / Case | Ghi chú |
-| :--- | :--- | :--- |
-| 1. Bất kỳ tiêu chí **`critical`** nào có verdict `FAIL` (`EV06`) | **`FAIL` (Critical Violation)** | Bất kể điểm số các tiêu chí khác; giữ nguyên kể cả khi Judge tắt. |
-| 2. Bất kỳ tiêu chí **`required`** nào có verdict `FAIL` (`EV05`) | **`FAIL`** | Không đạt tiêu chí bắt buộc. |
-| 3. Có tiêu chí **`required`** hoặc **`critical`** bị `EVALUATION_ERROR` (`EV11`) | **`EVALUATION_ERROR`** | Cần re-evaluation hoặc QC review; không tính là `PASS`. |
-| 4. Có tiêu chí **`required`** hoặc **`critical`** là `NOT_EVALUATED` (ví dụ Judge tắt — `FIN06`, hoặc thiếu evidence bắt buộc — `EV07`) | **`NOT_EVALUATED`** | **Không được kết luận `PASS`** cho tới khi QC xác minh đủ bằng chứng hoặc chạy re-evaluation. |
-| 5. Tất cả tiêu chí `critical` & `required` đều `PASS` (tiêu chí `optional` hoặc `N/A` không cản) | **`PASS`** | Tiêu chí `optional` chỉ dùng phân tích (`EV05`). |
-| 6. Không có tiêu chí nào áp dụng được (tất cả `N/A` do thiếu capability) | **`N/A`** | Ghi rõ `reason_code` (ví dụ `MISSING_RETRIEVAL_CONTEXT`). |
+#### Bảng ưu tiên tổng hợp Verdict (Aggregation Precedence)
+Mỗi tiêu chí được gán `requirement_level` thuộc `{critical, required, optional}`. Tập tiêu chí áp dụng là $C_{\text{applicable}} = \{c \in C \mid c.\text{verdict} \neq \text{N/A}\}$ và tập bắt buộc áp dụng là $C_{\text{req}} = \{c \in C_{\text{applicable}} \mid c.\text{level} \in \{\text{critical}, \text{required}\}\}$:
+
+| Thứ tự | Điều kiện (đánh giá nghiêm ngặt từ trên xuống) | Kết luận Turn / Case | Ghi chú |
+| :--- | :--- | :--- | :--- |
+| **1** | Runtime thực thi chưa có response hợp lệ (`ERROR`, `BLOCKED`, `UNCERTAIN`, `CANCELLED`) | **Không tổng hợp Verdict** *(giữ nguyên Runtime Status)* | Tách biệt hoàn toàn runtime failure khỏi evaluation verdict (`RES03`, `R01`). |
+| **2** | Bất kỳ tiêu chí **`critical`** nào có verdict `FAIL` (`EV06`) | **`FAIL` (Critical Violation)** | Ưu tiên cao nhất bất kể các tiêu chí khác; kết quả deterministic critical `FAIL` giữ nguyên kể cả khi Judge tắt. |
+| **3** | Bất kỳ tiêu chí **`required`** nào có verdict `FAIL` (`EV05`) | **`FAIL`** | Ưu tiên hơn `EVALUATION_ERROR` và `NOT_EVALUATED` để không che giấu lỗi đã biết (`R01`). |
+| **4** | Không có `FAIL`, nhưng có tiêu chí `critical` hoặc `required` bị `EVALUATION_ERROR` (`EV11`) | **`EVALUATION_ERROR`** | Cần re-evaluation hoặc QC review; giữ nguyên bot response. |
+| **5** | Không có `FAIL`/`EVALUATION_ERROR`, nhưng có tiêu chí `critical` hoặc `required` là `NOT_EVALUATED` (`FIN06`, `EV07`) | **`NOT_EVALUATED`** | **Không được kết luận `PASS`** tới khi QC xác minh đủ bằng chứng hoặc chạy re-evaluation. |
+| **6** | **Chống Vacuous `PASS` (`R01`):** $C_{\text{req}} = \emptyset$ (không có tiêu chí `critical`/`required` nào áp dụng, ví dụ tất cả đều `N/A` hoặc chỉ có `optional`) | **`N/A`** *(kèm lý do `NO_APPLICABLE_REQUIRED_CRITERIA`)* | **Tuyệt đối không trả `PASS` rỗng** khi không có tiêu chí bắt buộc nào được kiểm chứng. |
+| **7** | $C_{\text{req}} \neq \emptyset$ và **tất cả** $c \in C_{\text{req}}$ đều `PASS` | **`PASS`** | Tiêu chí `optional` chỉ dùng phân tích (`EV05`). |
+
+> **Quy tắc đồng bộ với Human QC (`R04`):** Khi QC thực hiện review hoặc ghi nhận `QC-Final Verdict`, QC **chỉ được kết luận `PASS`** khi có đủ bằng chứng xác minh cho toàn bộ tiêu chí `required`/`critical` áp dụng; không được override thành `PASS` khi vẫn thiếu bằng chứng bắt buộc (phải giữ `NOT_EVALUATED` hoặc bổ sung evidence kèm lý do ghi nhận trong `human_reviews`).
 
 ---
 

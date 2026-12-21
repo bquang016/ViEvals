@@ -256,15 +256,28 @@
 
 ---
 
-## 4. Decision Requests (Các Lựa Chọn Còn Mở — Pending User Approval)
+## 4. Addenda Đã Phê Duyệt (Phase 0.1 — Architecture Review Remediation)
 
-Các mục sau đây **chưa được chốt** và không được phép tự giả định trong Phase 0:
+> Các mục dưới đây là **quyết định bổ sung đã được người dùng phê duyệt tại Phase 0.1**; toàn bộ 161 quyết định gốc, `SUP-R2-UX`, `SUP-R5-JUDGE` và `RES01–RES12` ở trên được bảo toàn nguyên vẹn.
 
-| DR-ID | Chủ đề | Đề xuất / Tham chiếu | Thời điểm cần chốt |
+| Mã | Chủ đề | Quyết định bổ sung đã duyệt | Tham chiếu |
 | :--- | :--- | :--- | :--- |
-| `DR-01` | Tên feature branch cho Phase 0 / MVP (`RES09`, `FIN21`) | Chờ người dùng chỉ định tên nhánh cụ thể (ví dụ `feature/phase-0-docs`) trước khi commit/push. | Trước khi commit/push Phase 0 |
-| `DR-02` | Lựa chọn Task Queue Framework (`AR11`) | Đề xuất **ARQ** (hoặc **Dramatiq** nếu ưu tiên sync/thread worker) — chi tiết phân tích tại [0001-task-queue.md](../architecture/adr/0001-task-queue.md). | Trước Phase 1 |
-| `DR-03` | Chi tiết Secret Store, Local Auth & Storage Backend (`SEC03`, `SEC01`, `AR20`) | Chi tiết các phương án tại [0002-pending-tech-decisions.md](../architecture/adr/0002-pending-tech-decisions.md). | Trước Phase 1 |
-| `DR-04` | Danh sách Provider/Model được công ty cho phép & ngân sách Live Smoke (`P13`, `FIN14`) | Xác nhận provider allowlist nội bộ và hạn mức chi phí live test trước khi chạy bất kỳ request thật nào. | Trước Phase 2 / Phase 5 |
-| `DR-05` | Visual Design & Component Library (`AR07`, `FIN19`, `SUP-R2-UX`) | Thực hiện phiên thiết kế riêng cùng Antigravity + MCP Mobbin. | Trước khi code UI (Phase 1/2) |
-| `DR-06` | Target JSON AI độc lập cho demo reuse (`FIN09`) & Quality Gate cụ thể từng project (`MET11`) | Chọn 1 target JSON AI độc lập ngoài FoodGo và chốt ngưỡng quality gate cụ thể cho dự án mẫu. | Trước Phase 4 / Phase 7 |
+| **`DR-01`** | Quy ước nhánh Git & Push (`DEV06`, `FIN20`, `FIN21`, `RES09`) | Sử dụng nhánh **`dev`** (thay cho `develop`) làm nhánh tích hợp chính; người dùng cho phép commit `docs/` và push thông thường lên `origin/dev` (không push `main` hay nhánh khác ngoài quyền). | [ENGINEERING_STANDARDS.md](../engineering/ENGINEERING_STANDARDS.md) |
+| **`DR-02`** | Task Queue Framework (`AR11`) | Chốt **Dramatiq + Redis** (không chọn ARQ). Chính sách retry do tầng ứng dụng (app-owned) kiểm soát theo luật side-effect; cầu nối async & middleware xác minh thực nghiệm khi triển khai. | [0001-task-queue.md](../architecture/adr/0001-task-queue.md) |
+| **`DR-03A`** | Local Auth & CSRF (`SEC01`) | Chốt **HttpOnly Session Cookie + Argon2id + CSRF protection** (double-submit token + Origin/Referer check), session expiry/revocation/rotation và bootstrap không hardcode mật khẩu. | [0002-pending-tech-decisions.md](../architecture/adr/0002-pending-tech-decisions.md) |
+| **`DR-03B`** | Secret Store (`SEC03`) | Chốt **`env_ref` + Authenticated Encryption trong DB** (`AES-256-GCM`/`Fernet`) với master key nằm ngoài DB, hỗ trợ `key_version` rotation và masking. | [0002-pending-tech-decisions.md](../architecture/adr/0002-pending-tech-decisions.md) |
+| **`DR-03C`** | Artifact Storage (`AR20`) | Chốt **Local Filesystem** thông qua `ArtifactStore` interface + PostgreSQL metadata (`artifact_refs`), truy cập authorized & path-safe, mở rộng S3-compatible sau. | [0002-pending-tech-decisions.md](../architecture/adr/0002-pending-tech-decisions.md) |
+| **`DR-03D`** | OpenAPI TS Client (`AR17`) | Chốt **`openapi-typescript` + typed HTTP client** tích hợp cookie auth, CSRF header và error wrapper chuẩn hóa. | [0002-pending-tech-decisions.md](../architecture/adr/0002-pending-tech-decisions.md) |
+| **`ADD-R10`** | Onboarding Dự Án Công Ty (`FIN25`, `R10`) | Cho phép tích hợp dự án công ty (ví dụ tuần 2–3 nếu đủ điều kiện) theo **Onboarding Workstream linh hoạt** ngay khi có quyền truy cập, tài liệu, data policy và adapter phù hợp (REST/Langflow), không bắt buộc chờ tới Phase 9; không tự mở scope hay tiếp cận dữ liệu công ty khi chưa cấp quyền. | [ROADMAP.md](../product/ROADMAP.md), [PHASE_PLAN.md](./PHASE_PLAN.md) |
+
+---
+
+## 5. Decision Requests Còn Mở (Pending User Approval)
+
+Các mục sau đây **vẫn ở trạng thái Pending** đúng theo phase liên quan và không được tự giả định trong Phase 0.1:
+
+| DR-ID | Chủ đề | Trạng thái | Thời điểm cần chốt |
+| :--- | :--- | :--- | :--- |
+| `DR-04` | Danh sách Provider/Model được công ty cho phép & ngân sách Live Smoke (`P13`, `FIN14`) | **Pending** | Trước Phase 2 / Phase 5 |
+| `DR-05` | Visual Design & Component Library (`AR07`, `FIN19`, `SUP-R2-UX`) — chốt riêng cùng Antigravity + MCP Mobbin | **Pending** | Trước khi code UI (Phase 1/2) |
+| `DR-06` | Target JSON AI độc lập cho demo reuse (`FIN09`) & Quality Gate cụ thể từng project (`MET11`) | **Pending** | Trước Phase 4 / Phase 7 |

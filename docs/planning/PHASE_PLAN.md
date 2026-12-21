@@ -24,16 +24,16 @@ flowchart LR
 
 ## 2. Chi Tiết Từng Phase
 
-### Phase 0 — Product Planning & Architecture (Hiện tại)
-- **Mục tiêu:** Hoàn thiện và review toàn bộ bộ tài liệu đặc tả, kiến trúc, ERD, API contract, evaluation/metrics, security, ADR, roadmap và AC dưới `docs/`.
+### Phase 0 / 0.1 — Product Planning, Architecture & Remediation (Hiện tại)
+- **Mục tiêu:** Hoàn thiện, rà soát và đóng băng baseline bộ tài liệu đặc tả, kiến trúc, ERD, API contract, evaluation/metrics, security, ADR (`DR-01..DR-03` đã chốt), roadmap, AC và báo cáo review `PHASE_0_ARCHITECTURE_REVIEW.md` dưới `docs/`.
 - **Phạm vi:** Chỉ tài liệu (`FIN17`), không code ứng dụng, không cài package, không chạy live AI.
-- **Đầu ra bắt buộc:** 17 tài liệu cốt lõi + ADR cho các lựa chọn mở + báo cáo consistency & trace 161 quyết định.
-- **Exit Gate:** Đạt `AC01–AC11`, người dùng review bộ tài liệu và chốt `DR-01`, `DR-02`, `DR-03` trước khi mở Phase 1.
+- **Đầu ra bắt buộc:** 18 tài liệu cốt lõi + `PHASE_0_ARCHITECTURE_REVIEW.md` + báo cáo consistency & trace 161 quyết định + push `origin/dev` theo `DR-01`.
+- **Exit Gate:** Đạt `AC01–AC11` và `RA01–RA10`, người dùng nghiệm thu lại baseline Phase 0 trước khi mở Phase 1.
 
 ### Phase 1 — Foundation & Monorepo Setup
-- **Tiền điều kiện:** Phase 0 được duyệt; chốt ADR Task Queue (`DR-02`), Secret Store/Auth (`DR-03`), và bắt đầu phiên chốt UI/Mobbin (`DR-05`) trước khi code màn hình.
-- **Phạm vi:** Khởi tạo monorepo (`frontend/`, `backend/`, `worker/`, `docs/`, `infrastructure/`), Docker Compose (PostgreSQL + Redis), `uv` + `pnpm`, Python core package độc lập FastAPI, FastAPI skeleton `/api/v1`, SQLAlchemy + Alembic baseline, local account auth (`SEC01`), storage abstraction (`AR20`), structured logging (`AR22`), OpenAPI TS codegen (`AR17`), manual quality gate scripts (`DEV04`, `DEV05`, `DEV07`).
-- **Exit Gate:** `docker compose up` chạy DB/Redis sạch, migration chạy pass, login local hoạt động, CLI/import gọi được Python core mà không import FastAPI, Ruff/pytest/TS check pass.
+- **Tiền điều kiện:** Phase 0.1 được nghiệm thu; `DR-01`, `DR-02` (Dramatiq + Redis), `DR-03A/B/C/D` đã chốt; bắt đầu phiên chốt UI/Mobbin (`DR-05`) trước khi code màn hình.
+- **Phạm vi:** Khởi tạo monorepo (`frontend/`, `backend/`, `worker/`, `docs/`, `infrastructure/`), Docker Compose (PostgreSQL + Redis, host publish `127.0.0.1`), `uv` + `pnpm`, Python core package độc lập FastAPI, FastAPI skeleton `/api/v1`, SQLAlchemy + Alembic baseline, local account auth (HttpOnly cookie + Argon2id + CSRF), storage abstraction (`ArtifactStore`), structured logging (`AR22`), `openapi-typescript` codegen (`AR17`), manual quality gate scripts (`DEV04`, `DEV05`, `DEV07`).
+- **Exit Gate:** `docker compose up` chạy DB/Redis sạch, migration chạy pass, login local + CSRF hoạt động, CLI/import gọi được Python core mà không import FastAPI, Ruff/pytest/TS check pass.
 
 ### Phase 2 — Project, Target & Provider Management
 - **Tiền điều kiện:** Phase 1 pass; chốt danh sách provider allowlist cho môi trường test (`DR-04`).
@@ -69,4 +69,7 @@ flowchart LR
 - **Phạm vi:** Document management đầy đủ & liên kết rule nâng cao (`UX18`), Playground chat & lưu turn thành testcase (`UX07`, `UX08`), AI đề xuất testcase từ tài liệu (`P07`), AI near-duplicate detection (`DT14`), Bug tracker cơ bản (`UX16`), thiết lập CI/CD pipeline tự động (`DEV06`, `DEV07`, `RES08`).
 
 ### Phase 9 — Enterprise Hardening, Multi-user RBAC & Extended Adapters (Post-MVP)
-- **Phạm vi:** Multi-user RBAC đầy đủ (`SEC02`, `P04`), triển khai server nội bộ có security review (`P06`, `RES04`), Streaming & Browser/Custom adapters (`P08`, `FIN11`), multimodal inputs (`DT02`), S3-compatible artifact storage (`AR20`), OpenTelemetry export đầy đủ (`AR21`, `AR22`), DeepEval/Ragas plugin sau đánh giá license (`AR19`), tích hợp dự án công ty mới theo `FIN25`.
+- **Phạm vi:** Multi-user RBAC đầy đủ (`SEC02`, `P04`), triển khai server nội bộ có security review (`P06`, `RES04`), Streaming & Browser/Custom adapters (`P08`, `FIN11`), multimodal inputs (`DT02`), S3-compatible artifact storage (`AR20`), OpenTelemetry export đầy đủ (`AR21`, `AR22`), DeepEval/Ragas plugin sau đánh giá license (`AR19`).
+
+### Onboarding Workstream Linh Hoạt — Dự Án Công Ty (`FIN25`, `R10`, `ADD-R10`)
+- Có thể kích hoạt sớm (ví dụ tuần 2–3) ngay khi có đủ quyền truy cập, tài liệu kỹ thuật, data policy và adapter phù hợp (REST/Langflow), không bắt buộc chờ tới Phase 9. Không tự mở scope hoặc tiếp cận dữ liệu công ty khi chưa được phê duyệt.

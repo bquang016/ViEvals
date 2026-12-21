@@ -35,10 +35,17 @@
 2. **Side-effect Safety:** Với target `has_side_effects = true` và `supports_idempotency_key = false`, turn đang in-flight khi worker chết phải chuyển `UNCERTAIN` (`stale_job_flag = true`), **không tự ý replay mù**, và các turn phụ thuộc sau chuyển `BLOCKED`.
 3. **Pause / Resume / Cancel:** Xác minh Pause không cấp turn mới, đợi in-flight hoàn tất; Resume chạy tiếp từ safe checkpoint; Cancel bảo toàn kết quả đã commit.
 
-### 2.3. Optional Judge & Budget Edge-Case Tests (`FIN03–08`, `RES03`, `RES06`)
-- Judge tắt mặc định → không gọi bất kỳ LLM provider nào; required semantic criterion trả `NOT_EVALUATED`; case không được `PASS`; deterministic critical `FAIL` vẫn là `FAIL`.
-- Judge bật nhưng key lỗi/model unavailable → preflight chặn chạy LLM và trả mã lỗi chuẩn cho phép user sửa hoặc xác nhận chạy không Judge.
-- Chi phí `Unknown` → UI/API trả `Unknown` (không phải `0`), chặn launch nếu đặt monetary cap mà chưa tick `unknown_cost_opt_in` + `max_requests`.
+### 2.3. Optional Judge, Budget & Architecture Remediation Test Scenarios (`FIN03–08`, `R01–R09`)
+- **R01 — Verdict & Vacuous PASS Guard:** Case có 0 tiêu chí `required`/`critical` áp dụng (tất cả `N/A`) phải trả `N/A`, không `PASS`; tiêu chí `required` thiếu bằng chứng trả `NOT_EVALUATED` và giảm `Evaluation Coverage`; `critical FAIL` luôn thắng `NOT_EVALUATED`/`EVALUATION_ERROR`.
+- **R02 — Outbox, Atomic Lease & Fencing Token:** Giả lập Redis down ngay sau PG commit → Outbox Relay/Reconciliation vẫn phát lại job; giả lập 2 worker tranh chấp cùng turn → chỉ 1 worker nhận `lease_epoch`, worker cũ bị từ chối commit bởi fencing token; duplicate message trên job `COMPLETED` bị bỏ qua.
+- **R03 — Business Side-Effect vs Session State & Continuity:** Read timeout trên target `has_business_side_effects=true` không có idempotency key → chuyển `UNCERTAIN` (không replay mù) và turn sau `BLOCKED`; target trả `session_id` khác ở Turn 2 → `session_continuity_status='broken'`, turn sau `BLOCKED`.
+- **R04 — Blind Review Anti-Leakage & Calibration Isolation:** Kiểm tra `GET /review-queue`, `GET /results`, filter/sort và export đều không lộ nhãn AI khi đang blind; chỉnh sửa sau reveal (`is_post_reveal_edit=true`) không làm thay đổi chỉ số Calibration từ `is_original_blind=true`; chặn QC ghi `PASS` khi `required_evidence_verified=false`.
+- **R05 — Snapshot Freeze & Offline Provenance:** Đổi Draft dataset/persona/fixture sau khi chạy không làm đổi `RunSnapshot`; Offline Run chạy không cần live `target_version_id` và lưu đầy đủ `offline_provenance`; retention xóa file hết hạn giữ lại `artifact_refs.purged_at` và bỏ qua file `is_pinned_for_bug=true`.
+- **R06 — Security (Cookie/CSRF/DNS Rebinding/Path Traversal):** Từ chối state-changing request thiếu `X-CSRF-Token` hoặc sai `Origin`; xoay vòng `session_id` sau login; chặn DNS rebinding/cloud metadata `169.254.169.254` và không chuyển `Authorization` sang origin khác khi redirect; chặn path traversal trên `/artifacts/{id}`.
+- **R07 — Quality Gate Precedence & RAG Ground Truth:** Run có 1 `critical FAIL` và `coverage = 20%` phải trả Quality Gate **`FAILED`** (không trả `INCONCLUSIVE`); RAG Recall/Precision thiếu `expected_doc_ids` trả `N/A (MISSING_RELEVANCE_GROUND_TRUTH)`.
+- **R08 — Atomic Budget & Preflight TTL/Fingerprint:** Chạy đồng thời nhiều worker chạm `execution_budget`/`max_requests` → atomic ledger dừng cấp job mới đúng hạn mức; `POST /runs` bị từ chối nếu `preflight_token` hết hạn hoặc sửa config làm lệch `config_fingerprint`; Judge tắt mặc định không gọi LLM; chi phí `Unknown` hiển thị `Unknown` (không phải `0`).
+- **R09 — Durable SSE Watermark & Auth:** SSE từ chối request chưa login hoặc sai `project_id`; ngắt kết nối giữa chừng và reconnect với `Last-Event-ID` → nhận đủ toàn bộ `run_events` không mất sự kiện nào.
+- **Dramatiq Integration Verification (`DR-02`):** Xác minh cầu nối `HTTPX async` trong Dramatiq thread worker không rò rỉ connection pool, và xác minh middleware không auto-retry mù các job có side-effect.
 
 ---
 

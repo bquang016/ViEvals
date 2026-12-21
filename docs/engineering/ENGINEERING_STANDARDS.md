@@ -30,15 +30,15 @@
 
 ---
 
-## 3. Quy Trình Git, PR & Bảo Mật Repository (`P14`, `DEV06–07`, `FIN20–21`, `RES08–09`)
+## 3. Quy Trình Git, PR & Bảo Mật Repository (`P14`, `DEV06–07`, `FIN20–21`, `RES08–09`, `DR-01`)
 
-1. **Mô hình nhánh (`DEV06`, `FIN20`):**
+1. **Mô hình nhánh (`DEV06`, `FIN20`, `DR-01`):**
    - `main`: Nhánh ổn định nhất (release/milestone).
-   - `develop`: Nhánh tích hợp các phase/feature đã review.
+   - `dev`: Nhánh tích hợp chính cho các phase/feature đã review *(chốt tên `dev` thay cho `develop` theo addendum `DR-01`)*.
    - `feature/<tên-feature>`: Nhánh làm việc cụ thể cho từng phase/task.
-2. **Quy tắc Commit & Push (`FIN21`, `RES09`):**
-   - Chỉ được commit và push thông thường lên **feature branch đã được người dùng chỉ định rõ**.
-   - **Cấm tuyệt đối:** Tự ý push trực tiếp vào `main`/`develop`, `git push --force`, rewrite shared history, tự merge PR, hoặc deploy.
+2. **Quy tắc Commit & Push (`FIN21`, `RES09`, `DR-01`):**
+   - Chỉ được commit và push thông thường lên **nhánh được người dùng chỉ định rõ** (`feature/*` hoặc `origin/dev` khi có phê duyệt cụ thể như Phase 0.1).
+   - **Cấm tuyệt đối:** Tự ý push trực tiếp vào `main`, `git push --force`, rewrite shared history, tự merge PR ngoài phạm vi được duyệt, hoặc deploy.
    - **An toàn dữ liệu:** Không bao giờ commit `.env`, API key, secret thật, dữ liệu nội bộ công ty, hay dữ liệu điều phối nội bộ vào Git; luôn dùng `git add <đường-dẫn-cụ-thể>` thay vì `git add -A`/`git add .`.
 3. **PR Review & Manual Quality Gates (`RES08`):**
    - Mọi thay đổi code qua PR review; chạy đầy đủ manual quality gates (`DEV04`, `DEV05`) trước khi gửi review. CI tự động được bổ sung ở Phase 8.

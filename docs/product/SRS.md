@@ -95,29 +95,45 @@ stateDiagram-v2
     UNCERTAIN --> COMPLETED: Operator reconciles with external evidence
 ```
 
-### 2.3. Quy Tắc Retry, Idempotency & Side-Effect Safety (`EX04`, `EX05`, `AR13`, `RES07`)
-- **Không tuyên bố exactly-once:** Hệ thống đảm bảo **at-least-once delivery cho job điều phối**, kết hợp trạng thái bền vững tại PostgreSQL để kiểm soát hành vi thực thi; không tuyên bố exactly-once đối với hệ thống ngoài nếu target không hỗ trợ idempotency key.
-- **Lỗi tạm thời (`EX04`):** Các lỗi mạng timeout (chưa gửi hoặc chắc chưa xử lý), HTTP `429`, `502`, `503`, `504` được retry với exponential backoff + jitter tối đa `max_retries`. Hết retry → `ERROR`, không làm dừng các hội thoại khác.
-- **An toàn side-effect (`EX05`, `RES07`):**
-  - Nếu `target.has_side_effects == false` (read-only): được phép retry lỗi tạm thời theo policy.
-  - Nếu `target.has_side_effects == true`: **CHỈ** retry khi `supports_idempotency_key == true` (và request mang cùng `idempotency_key`) **HOẶC** lỗi xảy ra chắc chắn trước khi kết nối gửi payload (ví dụ DNS/connect error).
-  - Nếu worker crash / lease timeout khi đang chờ response từ target có side-effect: **KHÔNG replay mù**; chuyển trạng thái turn sang `UNCERTAIN` (`stale_job_flag = true`), ghi nhận cần xác minh thủ công.
+### 2.3. Quy Tắc Retry, Idempotency, Business Side-Effect vs Session State (`EX04`, `EX05`, `AR13`, `RES07`, `R02`, `R03`)
+- **Không tuyên bố exactly-once đối với target ngoài:** Hệ thống đảm bảo at-least-once orchestration qua Transactional Outbox + atomic lease & fencing token (`lease_epoch`) trong PostgreSQL (`R02`); mọi job trùng lặp gặp trạng thái terminal (`COMPLETED`/`ERROR`/`CANCELLED`/`BLOCKED`) đều bỏ qua ngay.
+- **Phân biệt 2 loại trạng thái (`R03`):**
+  1. **Business Side-Effect (`has_business_side_effects`):** Thao tác làm thay đổi dữ liệu nghiệp vụ thật (tạo đơn hàng, hủy đặt chỗ, gửi thông báo ngoài).
+  2. **Conversation / Session State (`has_conversation_state`):** Trạng thái hội thoại phía target (lịch sử chat, slot filling).
+- **Quy tắc Retry & Unknown Timeout Outcome (`EX04`, `EX05`, `R03`):**
+  - Lỗi kết nối chắc chắn chưa gửi payload (DNS/connect error) hoặc HTTP `429`/`503` có xác nhận chưa xử lý được retry với exponential backoff + jitter (tối đa `max_retries`, app-owned — không dùng auto-retry mù của broker).
+  - **Timeout không rõ kết quả (read timeout / connection reset sau khi đã gửi body):**
+    - Nếu `has_business_side_effects == true` và `supports_idempotency_key == false`: **TUYỆT ĐỐI KHÔNG replay mù** → chuyển turn sang `UNCERTAIN`, đánh dấu `stale_job_flag`, các turn phụ thuộc phía sau chuyển `BLOCKED`.
+    - Nếu `supports_idempotency_key == true`: chỉ retry khi gửi đúng **stable `idempotency_key` + `request_fingerprint`** của turn đó.
+    - Nếu `has_business_side_effects == false` nhưng `has_conversation_state == true`: kiểm tra khả năng mất đồng bộ phiên; không retry mù nếu có nguy cơ gửi trùng turn vào cùng session (ưu tiên tạo session mới sạch từ safe checkpoint nếu ở Turn 1, hoặc đánh dấu `UNCERTAIN` nếu ở Turn > 1).
+- **Fixture Setup/Teardown & Session Continuity (`DT08`, `R03`):**
+  - Trước Turn 1 của mỗi `CaseExecution`, chạy `fixture.setup` qua adapter nếu `supports_fixture_hooks == true`; nếu không, đánh dấu `manual_required` và hiển thị hướng dẫn thủ công. Khi kết thúc (kể cả `ERROR`/`CANCELLED`), chạy `fixture.teardown` dạng best-effort và ghi `fixture_status`.
+  - Giữa các turn liên tiếp trong cùng hội thoại, adapter xác minh **session continuity** (nếu `supports_session_continuity_check == true`); nếu target tự reset session hoặc trả `session_id` khác ngoài ý muốn → đánh dấu `session_continuity_status = 'broken'`, chuyển turn hiện tại sang `UNCERTAIN`/`ERROR` và các turn phụ thuộc phía sau sang `BLOCKED`.
 
-### 2.4. Phụ Thuộc Turn & Trạng Thái `BLOCKED` (`EX06`, `EX07`)
-- Nếu Turn `t` kết thúc với `ERROR` hoặc `UNCERTAIN`: tất cả Turn `t+1..n` phụ thuộc trong cùng hội thoại chuyển ngay sang `BLOCKED` với lý do `UPSTREAM_TURN_ERROR`. Các hội thoại khác vẫn tiếp tục bình thường (`EX06`).
-- Nếu Turn `t` có response hợp lệ nhưng đánh giá bị `FAIL`: Turn `t+1` vẫn tiếp tục chạy nếu điều kiện tiên quyết của Turn `t+1` vẫn thỏa (ví dụ đã có `session_id` và response text); nếu mất điều kiện tiên quyết (ví dụ thiếu `order_id` trích từ Turn `t` để đưa vào placeholder Turn `t+1`), Turn `t+1` chuyển `BLOCKED` với lý do `PRECONDITION_NOT_MET` (`EX07`).
+### 2.4. Phụ Thuộc Turn & Trạng Thái `BLOCKED` (`EX06`, `EX07`, `R03`)
+- Nếu Turn `t` kết thúc với `ERROR` hoặc `UNCERTAIN`: tất cả Turn `t+1..n` phụ thuộc trong cùng hội thoại chuyển ngay sang `BLOCKED` với lý do `UPSTREAM_TURN_ERROR` hoặc `UPSTREAM_TURN_UNCERTAIN`. Các hội thoại khác vẫn tiếp tục bình thường (`EX06`).
+- Nếu Turn `t` có response hợp lệ nhưng đánh giá bị `FAIL`: Turn `t+1` vẫn tiếp tục chạy nếu điều kiện tiên quyết của Turn `t+1` vẫn thỏa (và session continuity còn nguyên vẹn); nếu mất điều kiện tiên quyết (ví dụ thiếu `order_id` trích từ Turn `t` để đưa vào placeholder Turn `t+1`), Turn `t+1` chuyển `BLOCKED` với lý do `PRECONDITION_NOT_MET` (`EX07`).
 
-### 2.5. Pause, Resume, Cancel, Recovery & Rerun (`EX08`, `EX14`, `AR13`, `RES07`, `RES11`)
-- **Pause:** Chuyển Run sang `PAUSING`, ngừng cấp phát turn mới vào queue; đợi các turn in-flight hoàn tất (hoặc hết grace timeout chuyển `UNCERTAIN`), sau đó chuyển `PAUSED`.
-- **Resume:** Tiếp tục từ các `PENDING` turns chưa chạy (safe checkpoint). Các turn đã `COMPLETED` giữ nguyên; các turn `UNCERTAIN` không tự chạy lại nếu chưa được xác minh.
-- **Cancel:** Ngừng cấp phát mới, lưu toàn bộ kết quả đã commit (`COMPLETED`/`ERROR`/`BLOCKED`), các turn chưa chạy chuyển `CANCELLED`.
+### 2.5. Pause, Resume, Cancel, Recovery & Rerun (`EX08`, `EX14`, `AR13`, `RES07`, `RES11`, `R03`, `R05`)
+- **Pause:** Chuyển Run sang `PAUSING`, ngừng cấp phát turn mới vào outbox/queue; đợi các turn in-flight hoàn tất (hoặc hết grace timeout chuyển `UNCERTAIN`), sau đó chuyển `PAUSED`.
+- **Resume:** Tiếp tục từ các `PENDING` turns ở safe checkpoint (chỉ các conversation chưa bị `BROKEN`/`UNCERTAIN`). Các turn đã `COMPLETED` giữ nguyên; các turn `UNCERTAIN` không tự chạy lại nếu chưa được xác minh.
+- **Cancel:** Ngừng cấp phát mới, lưu toàn bộ kết quả đã commit (`COMPLETED`/`ERROR`/`BLOCKED`/`UNCERTAIN`), các turn chưa chạy chuyển `CANCELLED`.
 - **Rerun (`EX14`, `RES11`):** Cho phép tạo Run mới tham chiếu `parent_run_id` cho nhóm `FAIL`, `ERROR`, `BLOCKED`, `selected`, hoặc `all`. Rerun luôn tạo `session_id` mới và không bao giờ ghi đè kết quả của Run gốc.
+- **Run Snapshot Freeze & Offline Provenance (`EX11`, `EX15`, `R05`):**
+  - Mọi Run đóng băng đầy đủ `dataset_version_id`, `target_version_id` (nullable với `OFFLINE`), `rule_version_ids`, `evaluator_profile_snapshot`, `suite_selection_snapshot`, `resolved_inputs_hash`, `persona_versions`, `fixture_versions`, và `provider_model_config` *(chỉ non-secret refs, tuyệt đối không snapshot plaintext secret)*.
+  - `OFFLINE` Run không yêu cầu live target; bắt buộc lưu `offline_provenance` (`imported_file_sha256`, `field_mapping`, `provenance_label`).
 
-### 2.6. Giới Hạn Thực Thi & Kiểm Soát Chi Phí (`EX09`, `EX10`, `FIN07`, `FIN08`, `RES06`)
-- **Giới hạn cấu hình per-run (kế thừa default project):** `max_concurrency`, `max_requests`, `request_timeout_sec`, `max_retries`, `execution_budget_usd`, `evaluation_budget_usd`, `total_budget_cap_usd` (optional).
-- **Preflight & Reserve:** Trước khi chạy, hệ thống ước tính chi phí nếu bảng giá provider/model có sẵn và ghi nhận dự toán. Trong khi chạy, cộng dồn chi phí thực tế từ `usage_metadata` (hoặc chi phí ước tính khi đang in-flight).
-- **Khi chạm budget:** Ngừng cấp phát job mới ngay lập tức (`BUDGET_STOPPED`). Hệ thống ghi rõ trong đặc tả và UI rằng **các request đang in-flight vẫn có thể phát sinh thêm chi phí nhỏ** ngoài ngưỡng (`RES06`).
-- **Chi phí không xác định (`FIN08`, `RES06`):** Nếu target hoặc provider không cung cấp đơn giá/token usage, hiển thị rõ **`Unknown`** (tuyệt đối không hiển thị `0` hay tự bịa chi phí). Nếu người dùng đặt monetary cap nhưng chi phí là `Unknown`, hệ thống cảnh báo không thể đảm bảo hard monetary cap và yêu cầu **explicit opt-in** kèm giới hạn `max_requests` bắt buộc.
+### 2.6. Giới Hạn Thực Thi, Atomic Budget Reserve & Preflight TTL (`EX09`, `EX10`, `FIN07`, `FIN08`, `RES06`, `R08`)
+- **Preflight TTL & Config Fingerprint (`R08`):**
+  - Bước `/runs/preflight` tạo `preflight_token` có **TTL ngắn (10 phút)** gắn chặt với `config_fingerprint` (hash của exact config + `judge_enabled` + `production_confirmed` + `unknown_cost_opt_in` + budget caps).
+  - Khi gọi `POST /runs`, hệ thống bắt buộc kiểm tra `preflight_token` còn hạn và khớp chính xác `config_fingerprint`; mọi thay đổi cấu hình sau preflight đều buộc phải preflight lại.
+  - Health check probe có khả năng phát sinh phí bắt buộc hiển thị **fee warning** và nhận xác nhận trước khi gọi; Judge mặc định TẮT (`FIN05`).
+- **Atomic Budget Reserve & Settle (`R08`):**
+  - Sử dụng bảng `run_budget_ledgers` trên PostgreSQL với row-level lock / atomic `UPDATE` để reserve trước cho 3 hạn mức (`execution_budget_cap_usd`, `evaluation_budget_cap_usd`, `total_budget_cap_usd`) và `max_requests` trước khi dispatch turn/evaluation.
+  - Khi request hoàn tất, thực hiện **settle**: cộng `actual_*_usd`, hoàn phần chênh lệch reserve dư, hoặc tăng `unknown_cost_requests_count` nếu provider/target không trả usage/đơn giá.
+- **Khi chạm budget & In-flight Exposure (`RES06`, `R08`):**
+  - Ngừng cấp phát job mới ngay lập tức (`BUDGET_STOPPED`). Ghi nhận minh bạch rằng **các request đang in-flight vẫn có thể phát sinh thêm chi phí thực tế**.
+  - Khi chi phí là **`Unknown`** (`FIN08`): luôn hiển thị **`Unknown`** (tuyệt đối không hiển thị `0`), không hứa hẹn hard monetary cap, cảnh báo rõ và yêu cầu explicit opt-in (`unknown_cost_opt_in: true`) kèm `max_requests` bắt buộc.
 
 ---
 

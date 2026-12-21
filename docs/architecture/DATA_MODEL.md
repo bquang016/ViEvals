@@ -57,24 +57,25 @@ erDiagram
 
 ## 2. Đặc Tả Nhóm Bảng Cốt Lõi
 
-### 2.1. Identity, Ownership & Audit (`SEC01`, `SEC02`, `SEC08`, `RES04`)
-- **`users`**: `id (UUID)`, `username (unique)`, `email (unique)`, `password_hash`, `is_active`, `preferred_locale ('vi' | 'en')`, `created_at`.
+### 2.1. Identity, Sessions, Ownership & Audit (`SEC01`, `SEC02`, `SEC08`, `DR-03A`, `RES04`, `R06`)
+- **`users`**: `id (UUID)`, `username (unique)`, `email (unique)`, `password_hash (Argon2id)`, `is_active`, `preferred_locale ('vi' | 'en')`, `created_at`.
+- **`user_sessions`** *(session lifecycle `R06`)*: `id (UUID — rotate khi login)`, `user_id (FK users)`, `csrf_token_hash`, `created_at`, `last_seen_at`, `expires_at`, `revoked_at (nullable)`, `client_meta (JSONB)`.
 - **`projects`**: `id`, `owner_id (FK users)`, `name`, `slug`, `description`, `default_execution_policy (JSONB)`, `data_policy (JSONB)`, `retention_policy (JSONB)`, `quality_gate_config (JSONB)`, `created_at`, `updated_at`.
 - **`project_members`** *(sẵn sàng RBAC `SEC02`)*: `project_id`, `user_id`, `role ('owner_admin' | 'qa' | 'reviewer' | 'viewer')`, `created_at`.
 - **`audit_logs`** *(append-only `SEC08`)*: `id`, `project_id`, `actor_user_id`, `entity_type`, `entity_id`, `action`, `diff_summary (JSONB — đã mask secret/PII)`, `correlation_id`, `created_at`.
 
-### 2.2. Providers & Targets (`P05`, `P08`, `FIN01–03`, `SEC03`, `SEC06`)
-- **`provider_profiles`**: `id`, `name`, `provider_type ('openai' | 'anthropic' | 'gemini' | 'openai_compatible')`, `base_url`, `secret_ref (encrypted reference — không lưu plaintext)`, `masked_key_preview`, `allowed_models (JSONB)`, `pricing_table (JSONB, nullable -> Unknown)`, `created_by`, `updated_at`.
+### 2.2. Providers & Targets (`P05`, `P08`, `FIN01–03`, `SEC03`, `SEC06`, `DR-03B`, `R06`)
+- **`provider_profiles`**: `id`, `name`, `provider_type ('openai' | 'anthropic' | 'gemini' | 'openai_compatible')`, `base_url`, `secret_source ('env_ref' | 'encrypted_db')`, `secret_ref`, `encrypted_secret_blob (BYTEA, nullable — AES-256-GCM/Fernet)`, `key_version (INT)`, `masked_key_preview`, `allowed_models (JSONB)`, `pricing_table (JSONB, nullable -> Unknown)`, `created_by`, `updated_at`.
 - **`project_provider_allowlist`**: `project_id`, `provider_profile_id`, `enabled`, `data_classification_allowed`.
 - **`provider_health_checks`**: `id`, `provider_profile_id`, `model_name`, `trigger_source ('on_add' | 'on_update' | 'on_demand' | 'preflight')`, `check_mode`, `status ('healthy' | 'auth_failed' | 'model_unavailable' | 'unreachable')`, `latency_ms`, `fee_warning_acknowledged (bool)`, `error_message`, `checked_at`.
 - **`targets`**: `id`, `project_id`, `name`, `target_type ('chatbot' | 'agent' | 'rag' | 'workflow')`, `environment ('test' | 'staging' | 'production')`, `allow_production_run (bool, default false)`.
-- **`target_versions`** *(bất biến sau khi dùng trong Run)*: `id`, `target_id`, `version_number`, `adapter_type ('rest' | 'langflow')`, `endpoint_config (JSONB — dùng secret_ref cho auth header)`, `capabilities (JSONB)`, `config_hash`, `created_at`.
+- **`target_versions`** *(bất biến sau khi dùng trong Run)*: `id`, `target_id`, `version_number`, `adapter_type ('rest' | 'langflow')`, `endpoint_config (JSONB — chỉ chứa secret_ref, không plaintext)`, `capabilities (JSONB — gồm has_business_side_effects, has_conversation_state, supports_idempotency_key, supports_session_continuity_check)`, `config_hash`, `created_at`.
 
-### 2.3. Datasets, Documents, Rules, Personas, Fixtures & Suites (`DT01–DT14`)
+### 2.3. Datasets, Documents, Rules, Personas, Fixtures & Suites (`DT01–DT14`, `R05`)
 - **`documents`** & **`document_versions`**: `id`, `project_id`, `title`, `version_label`, `artifact_uri`, `checksum`, `created_at`.
 - **`rule_versions`**: `id`, `document_version_id`, `rule_code`, `title`, `description`, `severity ('critical' | 'major' | 'minor')`, `is_active`.
-- **`personas`**: `id`, `project_id`, `name`, `attributes (JSONB)`.
-- **`fixtures`**: `id`, `project_id`, `name`, `setup_spec (JSONB)`, `teardown_spec (JSONB)`, `manual_instructions (TEXT)`.
+- **`personas`**: `id`, `project_id`, `name`, `version_number`, `attributes (JSONB)` *(versioned để freeze vào RunSnapshot — `R05`)*.
+- **`fixtures`**: `id`, `project_id`, `name`, `version_number`, `setup_spec (JSONB)`, `teardown_spec (JSONB)`, `manual_instructions (TEXT)` *(versioned để freeze vào RunSnapshot — `R05`)*.
 - **`datasets`**: `id`, `project_id`, `name`, `description`, `current_draft_id`, `created_at`.
 - **`dataset_versions`**: `id`, `dataset_id`, `version_number`, `status ('draft' | 'published')`, `is_immutable (bool)`, `published_at`, `content_hash`.
 - **`test_cases`**: `id`, `dataset_version_id`, `external_case_key`, `title`, `lifecycle_status ('draft' | 'ready' | 'archived')`, `business_domain`, `persona_id (nullable)`, `fixture_id (nullable)`, `variables (JSONB)`, `case_expected (JSONB)`, `input_fingerprint (cho exact duplicate DT14)`.
@@ -82,29 +83,39 @@ erDiagram
 - **`test_case_rule_links`**: `test_case_id`, `rule_version_id` (nhiều-nhiều — `DT11`).
 - **`suites`**: `id`, `project_id`, `name`, `suite_type ('business' | 'smoke' | 'regression' | 'guardrail' | 'custom')`, `filter_query (JSONB)`.
 
-### 2.4. Execution Runs, Snapshots & Artifacts (`EX01–EX15`, `AR13`, `AR20–21`, `RES06–07`)
+### 2.4. Preflight, Runs, Snapshots, Budget Ledger, Outbox & Events (`EX01–EX15`, `AR13`, `AR20–21`, `R02`, `R03`, `R05`, `R08`, `R09`)
+- **`preflight_tokens`** *(R08)*: `id`, `project_id`, `config_fingerprint (SHA-256 của exact config + approvals)`, `preflight_result (JSONB)`, `judge_health_check_id (nullable)`, `expires_at (TTL ngắn, mặc định 10 phút)`, `consumed_by_run_id (nullable)`, `created_by`, `created_at`.
 - **`runs`**:
-  - `id`, `project_id`, `parent_run_id (nullable — cho rerun EX14)`, `run_mode ('live' | 'offline')`, `status` (theo Run State Machine).
-  - `dataset_version_id`, `target_version_id`, `suite_id (nullable)`.
-  - `config_snapshot (JSONB bất biến: target_config, evaluator_profile, judge_config, rule_version_ids, execution_policy, repeat_count)` (`EX11`).
-  - `judge_enabled (bool, default false)` (`FIN05`), `production_confirmed (bool)`, `unknown_cost_opt_in (bool)`.
-  - `budget_config (JSONB: execution_budget_usd, evaluation_budget_usd, total_budget_cap_usd, max_requests)`.
-  - `estimated_cost_usd (NUMERIC, nullable -> Unknown)`, `actual_execution_cost_usd (NUMERIC, nullable)`, `actual_evaluation_cost_usd (NUMERIC, nullable)`.
+  - `id`, `project_id`, `parent_run_id (nullable — cho rerun EX14)`, `run_mode ('live' | 'offline')`, `status`.
+  - `dataset_version_id`, `target_version_id (NULLABLE với run_mode='offline' — R05)`, `suite_id (nullable)`.
+  - `config_snapshot (JSONB bất biến — R05)` gồm: `dataset_version_id`, `target_version_id` (nếu live), `rule_version_ids`, `evaluator_profile_snapshot`, `suite_selection_snapshot (filter + selected_test_case_ids)`, `resolved_inputs_hash`, `persona_versions`, `fixture_versions`, `provider_model_config` *(chỉ chứa `secret_ref` & `masked_key_preview`, **tuyệt đối không có plaintext secret**)*.
+  - `offline_provenance (JSONB, nullable — R05)`: `import_source_type`, `imported_file_artifact_id`, `imported_file_sha256`, `field_mapping`, `provenance_label`.
+  - `snapshot_hash (SHA-256)`, `judge_enabled (bool, default false)`, `production_confirmed (bool)`, `unknown_cost_opt_in (bool)`.
   - `started_at`, `completed_at`, `created_by`.
+- **`run_budget_ledgers`** *(atomic reserve/settle — `R08`)*:
+  - `run_id (PK, FK runs)`, `execution_budget_cap_usd (NUMERIC, nullable)`, `evaluation_budget_cap_usd (NUMERIC, nullable)`, `total_budget_cap_usd (NUMERIC, nullable)`, `max_requests (INT)`.
+  - `reserved_execution_usd`, `actual_execution_usd`, `reserved_evaluation_usd`, `actual_evaluation_usd`, `reserved_requests`, `completed_requests`, `unknown_cost_requests_count`.
+  - `updated_at`.
 - **`case_executions`**:
   - `id`, `run_id`, `test_case_id`, `repeat_index (1..k)`, `session_id (UUID duy nhất mỗi case/repeat/rerun — EX02)`.
+  - `fixture_status ('not_required' | 'setup_ok' | 'setup_failed' | 'manual_required' | 'teardown_ok' | 'teardown_failed')` (`R03`).
   - `status ('pending' | 'running' | 'completed' | 'error' | 'blocked' | 'uncertain' | 'cancelled')`.
   - `started_at`, `completed_at`.
 - **`turn_executions`**:
   - `id`, `case_execution_id`, `test_turn_id`, `turn_index`.
   - `status ('pending' | 'leased' | 'running' | 'retry_wait' | 'completed' | 'error' | 'blocked' | 'uncertain' | 'cancelled')`.
-  - `idempotency_key`, `attempt_count`, `lease_owner`, `lease_expires_at`, `stale_job_flag (bool)` (`AR13`).
-  - `resolved_input (JSONB)`, `response_preview (TEXT — đã mask PII)`, `http_status`, `latency_ms`, `usage_metadata (JSONB)`, `missing_evidence_flags (JSONB)` (`EX13`).
-  - `raw_response_artifact_id (FK artifact_refs)`, `raw_trace_artifact_id (FK artifact_refs)`, `normalized_trace (JSONB)` (`AR21`).
+  - `idempotency_key (stable per turn — R03)`, `request_fingerprint (SHA-256 của resolved input + session_id + target_version — R03)`.
+  - `attempt_count`, `lease_owner`, `lease_expires_at`, **`lease_epoch (BIGINT, default 0 — fencing token R02)`**, `stale_job_flag (bool)`.
+  - `session_continuity_status ('verified' | 'not_supported' | 'broken' | 'unknown')` (`R03`).
+  - `resolved_input (JSONB)`, `response_preview (TEXT — đã mask PII)`, `http_status`, `latency_ms`, `usage_metadata (JSONB)`, `missing_evidence_flags (JSONB)`.
+  - `raw_response_artifact_id (FK artifact_refs)`, `raw_trace_artifact_id (FK artifact_refs)`, `normalized_trace (JSONB)`.
   - `error_code`, `error_message`, `blocked_reason`.
-- **`artifact_refs`**: `id`, `project_id`, `storage_backend ('filesystem' | 's3')`, `artifact_uri`, `content_type`, `byte_size`, `sha256`, `is_pinned_for_bug (bool — giữ lại khi retention chạy SEC09)`, `expires_at`, `created_at`.
+- **`turn_attempts`** *(lưu từng lần thử riêng biệt — `R02`)*: `id`, `turn_execution_id`, `attempt_no (1..n)`, `lease_epoch`, `started_at`, `finished_at`, `outcome ('completed' | 'transient_error' | 'fatal_error' | 'timeout_unknown' | 'lease_lost')`, `http_status`, `error_detail`.
+- **`outbox_events`** *(transactional outbox PG→Redis — `R02`)*: `id (BIGSERIAL)`, `queue_name ('execution_jobs' | 'evaluation_jobs')`, `payload (JSONB)`, `dedupe_key (UNIQUE)`, `created_at`, `published_at (nullable)`, `publish_attempts`.
+- **`run_events`** *(SSE durable sequence/replay — `R09`)*: `event_seq (BIGSERIAL PK)`, `run_id (FK runs)`, `event_type`, `payload (JSONB)`, `created_at`.
+- **`artifact_refs`** *(immutability vs controlled retention — `R05`, `R06`)*: `id (UUID PK)`, `project_id`, `storage_backend ('filesystem' | 's3')`, `artifact_uri`, `content_type`, `byte_size`, `sha256`, `is_pinned_for_bug (bool)`, `expires_at`, `purged_at (nullable)`, `purge_reason (nullable)`, `created_at`.
 
-### 2.5. Evaluation & Human Review (`EV01–EV15`, `HV01–HV06`, `RES11`)
+### 2.5. Evaluation & Human Review (`EV01–EV15`, `HV01–HV06`, `RES11`, `R04`)
 - **`evaluator_profiles`**: `id`, `project_id (nullable = thư viện chung UX11)`, `name`, `version`, `criteria_definitions (JSONB)`, `judge_enabled_default (bool)`, `judge_provider_profile_id (nullable)`, `judge_model (nullable)`, `judge_repeats (int, default 1)`.
 - **`evaluation_runs`** *(tách biệt để hỗ trợ Re-evaluation không ghi đè lịch sử — `RES11`)*:
   - `id`, `run_id`, `evaluator_profile_snapshot (JSONB)`, `judge_enabled (bool)`, `judge_same_model_disclosed (bool — EV13)`, `status`, `created_at`.
@@ -113,21 +124,31 @@ erDiagram
   - `criterion_code`, `evaluator_kind ('deterministic' | 'llm_judge')`, `requirement_level ('critical' | 'required' | 'optional')`.
   - `verdict ('PASS' | 'FAIL' | 'N/A' | 'NOT_EVALUATED' | 'EVALUATION_ERROR')`.
   - `numeric_score (NUMERIC, nullable)`, `categorical_label (TEXT, nullable)`.
-  - `reason (TEXT)`, `rule_refs (JSONB)`, `evidence_snippets (JSONB)`, `judge_votes (JSONB — khi repeats > 1)`.
-- **`human_reviews`** *(append-only, không bao giờ ghi đè AI verdict — `HV02`, `RES11`)*:
-  - `id`, `case_execution_id`, `turn_execution_id (nullable)`, `reviewer_user_id`.
-  - `review_channel ('calibration_random_stratified' | 'triage_critical_fail' | 'ad_hoc')` (`HV03`).
-  - `dataset_split ('calibration' | 'held_out' | 'operational')` (`HV05`).
-  - `was_blind (bool, default true)` (`HV01`), `human_verdict ('PASS' | 'FAIL' | 'N/A')`, `reason (TEXT)`, `supersedes_review_id (nullable — lưu lịch sử sửa verdict)`.
+  - `reason (TEXT)`, `rule_refs (JSONB)`, `evidence_snippets (JSONB)`, `judge_votes (JSONB)`.
+- **`human_reviews`** *(append-only, truy vết phiên bản & chống ô nhiễm calibration — `HV02`, `RES11`, `R04`)*:
+  - `id`, `evaluation_run_id (FK evaluation_runs — R04)`, `run_snapshot_hash`, `case_execution_id`, `turn_execution_id (nullable)`, `review_scope ('case' | 'turn' | 'criterion')`, `criterion_code (nullable)`, `reviewer_user_id`.
+  - `review_channel ('calibration_random_stratified' | 'triage_critical_fail' | 'ad_hoc')`.
+  - `dataset_split ('calibration' | 'held_out' | 'operational')`.
+  - `was_blind (bool)`, **`is_original_blind (bool — dùng duy nhất cho calibration)`**, **`is_post_reveal_edit (bool — chỉnh sửa sau khi xem AI)`**, `required_evidence_verified (bool — bắt buộc true nếu verdict='PASS')`.
+  - `human_verdict ('PASS' | 'FAIL' | 'N/A' | 'NOT_EVALUATED')`, `reason (TEXT)`, `supersedes_review_id (nullable)`.
   - `submitted_at`.
 
 ---
 
-## 3. Ràng Buộc & Index Trọng Yếu
+## 3. Ràng Buộc Duy Nhất (Unique Constraints), Immutability & Index Trọng Yếu (`R02`, `R05`)
 
-1. **Immutability Enforcement:** Ứng dụng & DB trigger/constraint cấm `UPDATE`/`DELETE` trên `dataset_versions` đã `published`, `test_cases`/`test_turns` thuộc version đã publish, `runs.config_snapshot`, `criterion_results`, và `human_reviews`.
-2. **Performance Indexes (cho quy mô 1.000+ case/run):**
-   - `idx_turn_exec_lease` trên `turn_executions (status, lease_expires_at)` phục vụ Stale Job Sweeper.
-   - `idx_case_exec_run_status` trên `case_executions (run_id, status)` phục vụ Dashboard & SSE snapshot.
-   - `idx_criterion_eval_case` trên `criterion_results (evaluation_run_id, case_execution_id, verdict)` phục vụ tính toán Pass Rate & Filter.
-   - `idx_human_review_split` trên `human_reviews (review_channel, dataset_split, case_execution_id)` phục vụ tính Calibration Agreement tách bạch kênh mẫu.
+1. **Unique Constraints bắt buộc (`R02`):**
+   - `uq_case_exec_run_case_repeat` trên `case_executions (run_id, test_case_id, repeat_index)`.
+   - `uq_turn_exec_case_turn` trên `turn_executions (case_execution_id, turn_index)`.
+   - `uq_turn_attempt_no` trên `turn_attempts (turn_execution_id, attempt_no)`.
+   - `uq_human_review_original_blind` (partial unique index): chỉ cho phép tối đa 1 bản ghi `is_original_blind = true` trên mỗi `(evaluation_run_id, case_execution_id, turn_execution_id, criterion_code, reviewer_user_id)`.
+2. **Immutability vs Controlled Retention (`R05`):**
+   - Cấm `UPDATE`/`DELETE` trên `dataset_versions` đã publish, `runs.config_snapshot`, `criterion_results`, `human_reviews`, và `audit_logs`.
+   - Đối với `artifact_refs`, tác vụ retention có kiểm soát chỉ được phép xóa file vật lý khi `is_pinned_for_bug = false` và `expires_at < NOW()`, sau đó cập nhật `purged_at` + `purge_reason` và ghi `audit_logs` (không xóa bản ghi `artifact_refs` để giữ nguyên dấu vết lịch sử).
+3. **Performance Indexes (cho quy mô 1.000+ case/run):**
+   - `idx_turn_exec_lease` trên `turn_executions (status, lease_expires_at)` cho Stale Job Sweeper.
+   - `idx_outbox_unpublished` trên `outbox_events (published_at, id) WHERE published_at IS NULL` cho Outbox Relay.
+   - `idx_run_events_run_seq` trên `run_events (run_id, event_seq)` cho SSE replay.
+   - `idx_case_exec_run_status` trên `case_executions (run_id, status)`.
+   - `idx_criterion_eval_case` trên `criterion_results (evaluation_run_id, case_execution_id, verdict)`.
+   - `idx_human_review_calib` trên `human_reviews (evaluation_run_id, review_channel, dataset_split, is_original_blind)`.

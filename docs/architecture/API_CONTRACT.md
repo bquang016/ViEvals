@@ -5,11 +5,11 @@
 
 ---
 
-## 1. Quy Ước Chung (`AR16`, `AR17`)
+## 1. Quy Ước Chung (`AR16`, `AR17`, `DR-03A`, `DR-03D`, `R06`, `R09`)
 
-- **Base URL:** `/api/v1` (mặc định bind `127.0.0.1` ở chế độ local-first — `RES04`).
-- **OpenAPI 3.1:** FastAPI xuất schema chuẩn để generate TypeScript client (`AR17`).
-- **Authentication (`SEC01`):** Local account login cấp session/JWT token (chi tiết cơ chế token nằm trong `DR-03` tại [0002-pending-tech-decisions.md](./adr/0002-pending-tech-decisions.md)).
+- **Base URL:** `/api/v1` (mặc định host publish `127.0.0.1` ở chế độ local-first — `RES04`, `R06`).
+- **OpenAPI 3.1 & Codegen (`DR-03D`):** FastAPI xuất OpenAPI 3.1 schema chuẩn; Frontend dùng **`openapi-typescript` + typed HTTP client** kèm `credentials: "include"`, header `X-CSRF-Token`, và error wrapper chuẩn hóa (`AR17`).
+- **Authentication & CSRF (`DR-03A`, `R06`):** Local account login cấp **HttpOnly Session Cookie** (`SameSite=Lax`) có expiry/revocation/rotation. Mọi endpoint state-changing (`POST`/`PUT`/`PATCH`/`DELETE`) bắt buộc kiểm tra `X-CSRF-Token` + `Origin`/`Referer`. Mọi endpoint tài nguyên dự án đều kiểm tra quyền sở hữu `project_id`.
 - **Correlation ID (`AR22`):** Mọi response đính kèm header `X-Correlation-ID`.
 - **Pagination chuẩn:** `?page=1&page_size=50` trả về `{ "items": [...], "total": 120, "page": 1, "page_size": 50 }`.
 
@@ -57,37 +57,44 @@
 | `PATCH` | `/api/v1/providers/{provider_id}` | Cập nhật endpoint/model/pricing hoặc rotate `api_key`. |
 | `POST` | `/api/v1/providers/{provider_id}/health-check` | Chạy health check (`mode`: `connect_only` / `model_list` / `minimal_probe`, yêu cầu `fee_warning_acknowledged: true` khi dùng probe có thể phát sinh phí). |
 
-### 2.4. Datasets, Rules, Fixtures, Personas & Suites (`DT01–DT14`)
+### 2.4. Datasets, Test Cases, Turns, Rules, Fixtures, Personas & Suites (`DT01–DT14`, `R09`)
 | Method | Endpoint | Mô tả |
 | :--- | :--- | :--- |
 | `GET / POST` | `/api/v1/projects/{project_id}/datasets` | Liệt kê / tạo dataset (bắt đầu ở bản Draft). |
-| `POST` | `/api/v1/datasets/{dataset_id}/import/preview` | Upload `.xlsx`/`.csv`/`.json`/`.jsonl` + column mapping → parse & validate **toàn bộ dòng**, trả danh sách hợp lệ, danh sách lỗi từng dòng và exact duplicates (`DT05`, `DT14`). |
+| `GET / PATCH / DELETE` | `/api/v1/datasets/{dataset_id}` | Xem chi tiết / cập nhật metadata / xóa mềm dataset. |
+| `GET` | `/api/v1/datasets/{dataset_id}/versions` | Liệt kê lịch sử các `DatasetVersion` (Draft & Published). |
+| `GET / POST` | `/api/v1/datasets/{dataset_id}/cases` | Liệt kê (có filter/search/pagination cho Data Grid) / tạo `TestCase` trong bản Draft hiện tại. |
+| `GET / PATCH / DELETE` | `/api/v1/datasets/{dataset_id}/cases/{case_id}` | Xem / sửa inline (chỉ trên Draft, cấm sửa version đã publish) / lưu trữ (`Archived`). |
+| `GET / POST / PATCH / DELETE` | `/api/v1/cases/{case_id}/turns` & `/{turn_id}` | Quản lý CRUD từng `TestTurn` (`turn_index`, `input_payload`, `expected`, `preconditions`) trên Draft. |
+| `POST` | `/api/v1/datasets/{dataset_id}/import/preview` | Upload `.xlsx`/`.csv`/`.json`/`.jsonl` + column mapping → parse & validate **toàn bộ dòng**, trả danh sách hợp lệ, lỗi từng dòng và exact duplicates (`DT05`, `DT14`). |
 | `POST` | `/api/v1/datasets/{dataset_id}/import/commit` | Ghi các dòng hợp lệ sau khi QC xác nhận (`preview_token` + `confirm_valid_rows_only: true`). |
 | `POST` | `/api/v1/datasets/{dataset_id}/publish` | Đóng băng Draft thành `DatasetVersion` bất biến (`DT06`). |
 | `GET` | `/api/v1/dataset-versions/{ver_id}/export` | Xuất `.xlsx`/`.csv`/`.json`/`.jsonl` (`DT03`). |
 | `POST` | `/api/v1/dataset-versions/{ver_id}/preview-variables` | Preview giá trị input sau khi resolve placeholder/persona/fixture (`DT07`). |
-| `CRUD` | `/api/v1/projects/{project_id}/{documents,rules,personas,fixtures,suites}` | Quản lý Document/Rule versions, Personas, Fixtures, Suites. |
+| `CRUD` | `/api/v1/projects/{project_id}/{documents,rules,personas,fixtures,suites}` | Quản lý Document/Rule versions, Personas (versioned), Fixtures (versioned), Suites. |
 
-### 2.5. Runs, Preflight, Execution Control & SSE (`EX01–EX15`, `AR15`, `FIN03–08`)
+### 2.5. Runs, Preflight (TTL/Fingerprint), Execution Query, Control & Durable SSE (`EX01–EX15`, `AR15`, `R08`, `R09`)
 | Method | Endpoint | Mô tả |
 | :--- | :--- | :--- |
-| `POST` | `/api/v1/projects/{project_id}/runs/preflight` | Kiểm tra trước run: provider allowlist, data policy, estimate cost (hoặc `Unknown` + cảnh báo hard cap), và tự động chạy Judge health check nếu `judge_enabled: true`. |
-| `POST` | `/api/v1/projects/{project_id}/runs` | Tạo & xếp hàng Run (khóa `config_snapshot`). Chặn nếu `judge_enabled: true` mà preflight lỗi (trừ khi user đổi `judge_enabled: false`); chặn nếu `production` mà thiếu `production_confirmed: true`; chặn nếu cost `Unknown` với monetary cap mà thiếu `unknown_cost_opt_in: true` + `max_requests`. |
-| `POST` | `/api/v1/projects/{project_id}/runs/offline` | Tạo Offline Run từ file response import hoặc tham chiếu response đã lưu (`EX15`). |
-| `POST` | `/api/v1/runs/{run_id}/pause` | Chuyển `PAUSING` → ngừng cấp turn mới, chờ in-flight (`EX08`). |
-| `POST` | `/api/v1/runs/{run_id}/resume` | Resume từ safe checkpoint (`EX08`). |
-| `POST` | `/api/v1/runs/{run_id}/cancel` | Hủy các turn chưa chạy, bảo toàn toàn bộ kết quả đã commit (`EX08`). |
-| `POST` | `/api/v1/runs/{run_id}/rerun` | Tạo Run mới (`parent_run_id`) cho nhóm `fail` / `error` / `blocked` / `selected` / `all` với session mới (`EX14`). |
-| `GET` | `/api/v1/runs/{run_id}/events` | **SSE Stream** (`text/event-stream`). Hỗ trợ `Last-Event-ID`; luôn đồng bộ snapshot mới nhất từ PostgreSQL khi reconnect (`AR15`). |
+| `POST` | `/api/v1/projects/{project_id}/runs/preflight` | Kiểm tra allowlist, data policy, ước tính chi phí (hoặc `Unknown`), chạy Judge health check nếu `judge_enabled: true` (có fee warning trước probe). Trả về **`preflight_token` (TTL 10 phút) + `config_fingerprint`** (`R08`). |
+| `POST` | `/api/v1/projects/{project_id}/runs` | Tạo & xếp hàng Run (qua Transactional Outbox). Bắt buộc gửi `preflight_token` còn hạn và khớp chính xác `config_fingerprint` (`R08`); khóa `config_snapshot` (chỉ non-secret refs — `R05`). |
+| `POST` | `/api/v1/projects/{project_id}/runs/offline` | Tạo Offline Run từ file response import (lưu `offline_provenance`, không bắt buộc live `target_version_id` — `EX15`, `R05`). |
+| `GET` | `/api/v1/projects/{project_id}/runs` & `/api/v1/runs/{run_id}` | Liệt kê / xem chi tiết Run, `config_snapshot`, và trạng thái `run_budget_ledgers`. |
+| `GET` | `/api/v1/runs/{run_id}/case-executions` & `/api/v1/case-executions/{case_exec_id}/turns` | Truy vấn danh sách `CaseExecution` (filter theo status/repeat/suite) và chi tiết từng `TurnExecution` + `turn_attempts` + `normalized_trace` (`R09`). |
+| `POST` | `/api/v1/runs/{run_id}/{pause,resume,cancel,rerun}` | Điều khiển vòng đời Run theo state machine (`EX08`, `EX14`). |
+| `GET` | `/api/v1/runs/{run_id}/events` | **Durable SSE Stream** (`text/event-stream`). Xác thực bắt buộc bằng `HttpOnly` session cookie + `project_id` ownership (`R09`). Hỗ trợ `Last-Event-ID`: backend trả snapshot watermark + replay `run_events` (`event_seq > Last-Event-ID`) từ PostgreSQL rồi dùng Redis chỉ như tín hiệu đánh thức → không mất sự kiện do race condition. |
 
-### 2.6. Evaluation, Re-evaluation & Blind Review (`EV01–EV15`, `HV01–HV06`)
+### 2.6. Evaluation, Re-evaluation, Blind Review History & Artifacts (`EV01–EV15`, `HV01–HV06`, `R04`, `R06`, `R09`)
 | Method | Endpoint | Mô tả |
 | :--- | :--- | :--- |
 | `CRUD` | `/api/v1/evaluator-profiles` | Quản lý thư viện evaluator chung và cấu hình theo project (`UX11`, `EV09`). |
-| `POST` | `/api/v1/runs/{run_id}/evaluations` | Chạy **Re-evaluation** mới trên response cũ của Run mà không gọi lại target và không ghi đè lịch sử (`RES11`). |
-| `GET` | `/api/v1/runs/{run_id}/results` | Bảng kết quả có filter (verdict, status, criterion, suite); mặc định mask PII/secret (`SEC05`). |
-| `GET` | `/api/v1/runs/{run_id}/review-queue` | Lấy danh sách case cần Blind Review (`channel`: `calibration_random_stratified` hoặc `triage_critical_fail`). **Payload cố ý loại bỏ `ai_verdict`, `ai_score`, `ai_reason` khi `was_blind=true` và user chưa submit** (`HV01`). |
-| `POST` | `/api/v1/case-executions/{case_exec_id}/human-reviews` | Submit Blind Review (tạo bản ghi bất biến mới); response trả về cả bản ghi review vừa lưu lẫn `ai_verdict` để đối chiếu sau khi submit (`HV01`, `HV02`). |
+| `GET / POST` | `/api/v1/runs/{run_id}/evaluations` | Liệt kê các `EvaluationRun` của một Run / khởi tạo **Re-evaluation** mới trên response cũ mà không ghi đè lịch sử (`RES11`, `R09`). |
+| `GET` | `/api/v1/evaluations/{eval_run_id}/criterion-results` | Truy vấn chi tiết `CriterionResult` theo `case_execution_id`, `turn_execution_id`, `criterion_code`, `verdict`. |
+| `GET` | `/api/v1/runs/{run_id}/results` | Bảng kết quả có filter; mặc định mask PII/secret (`SEC05`). Ẩn nhãn AI (`BLIND_LOCKED`) đối với các case đang mở phiên Blind Calibration chưa submit để chống leakage (`R04`). |
+| `GET` | `/api/v1/evaluations/{eval_run_id}/review-queue` | Lấy danh sách case cần Blind Review (`channel`: `calibration_random_stratified` hoặc `triage_critical_fail`). **Chặn filter/sort theo `ai_verdict` trên kênh calibration và cắt bỏ hoàn toàn nhãn/lý do AI khi chưa submit** (`HV01`, `R04`). |
+| `POST` | `/api/v1/evaluations/{eval_run_id}/human-reviews` | Submit Blind Review (lưu `is_original_blind=true` bất biến cho calibration; chỉnh sửa sau reveal tạo bản ghi `is_post_reveal_edit=true` riêng; kiểm tra `required_evidence_verified=true` nếu chọn `PASS` — `R04`). |
+| `GET` | `/api/v1/case-executions/{case_exec_id}/human-reviews` | Truy vấn đầy đủ lịch sử `HumanReview` (append-only, gắn `evaluation_run_id` và `criterion_code`) của một case (`R09`). |
+| `GET` | `/api/v1/artifacts/{artifact_id}` | Tải/xem artifact có xác thực session + `project_id` ownership + kiểm tra quyền `read_raw_artifacts` (nếu raw) + path-safe lookup bằng UUID (`R06`, `R09`). |
 
 ### 2.7. Reports, Metrics, Calibration & Comparison (`MET07–MET12`, `HV04–HV06`, `UX17`)
 | Method | Endpoint | Mô tả |

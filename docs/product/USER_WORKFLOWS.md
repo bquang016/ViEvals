@@ -59,16 +59,17 @@ flowchart TD
    - Nếu target thuộc môi trường `production`: hiển thị hộp thoại xác nhận tường minh rủi ro production (`EX12`).
    - Chọn `EvaluatorProfile` và trạng thái **LLM-as-a-Judge** (mặc định **TẮT** — `FIN05`).
    - Cấu hình `max_concurrency`, `repeat_count`, `timeout`, `max_retries`, `execution_budget`, `evaluation_budget`, `total_budget_cap` (optional).
-2. **Preflight Validation (`FIN03–04`, `FIN07–08`, `RES06`, `SUP-R5-JUDGE`):**
+2. **Preflight Validation (`FIN03–04`, `FIN07–08`, `RES06`, `SUP-R5-JUDGE`, `R08`):**
    - Kiểm tra `provider_allowlist` & `data_policy` của project (`SEC04`).
    - Tính ước tính chi phí: nếu không tính được → hiển thị **`Unknown`**, cảnh báo không kiểm soát được hard monetary cap, bắt buộc đặt `max_requests` và tick explicit opt-in (`FIN08`, `RES06`).
-   - Nếu **Judge BẬT**: chạy tự động preflight health check cho Judge provider/model (`FIN03`).
+   - Nếu **Judge BẬT**: chạy tự động preflight health check cho Judge provider/model (`FIN03`, có fee warning trước khi gửi probe).
      - Nếu key/model lỗi → **Chặn chạy LLM Judge** (`FIN04`). QC chọn: (a) sửa cấu hình provider, hoặc (b) chủ động xác nhận chuyển sang chạy **không Judge** (chấp nhận tiêu chí semantic bắt buộc thành `NOT_EVALUATED`).
-3. **Khởi chạy & Giám sát (`UX13`, `EX08`, `AR15`):**
-   - Hệ thống khóa `RunSnapshot` bất biến (`EX11`), đẩy job vào Execution Queue.
-   - UI kết nối SSE `/api/v1/runs/{run_id}/events` hiển thị realtime tiến độ, trạng thái từng hội thoại, chi phí thực tế (hoặc `Unknown`), log theo `correlation_id`.
-   - QC có thể nhấn `Pause` (ngừng cấp turn mới, đợi in-flight), `Resume` (từ safe checkpoint), hoặc `Cancel` (lưu kết quả đã commit).
-   - Khi mạng rớt, UI tự reconnect SSE và tải snapshot mới nhất từ PostgreSQL (`AR15`).
+   - Preflight thành công cấp **`preflight_token` (TTL 10 phút) + `config_fingerprint`**; nếu QC sửa bất kỳ trường nào sau đó, phải chạy preflight lại (`R08`).
+3. **Khởi chạy & Giám sát (`UX13`, `EX08`, `AR15`, `R02`, `R09`):**
+   - Hệ thống xác minh `preflight_token`, khóa `RunSnapshot` bất biến (chỉ non-secret refs — `R05`), ghi `outbox_events` trong cùng transaction để đẩy job sang Dramatiq/Redis (`R02`).
+   - UI kết nối SSE `/api/v1/runs/{run_id}/events` (xác thực qua `HttpOnly` cookie + `project_id` ownership — `R09`) hiển thị realtime tiến độ, trạng thái từng hội thoại, chi phí thực tế (hoặc `Unknown`), log theo `correlation_id`.
+   - QC có thể nhấn `Pause`, `Resume` (từ safe checkpoint), hoặc `Cancel` (lưu kết quả đã commit).
+   - Khi mạng rớt, UI tự reconnect SSE gửi `Last-Event-ID`; backend đồng bộ snapshot watermark + replay `run_events` (`event_seq > Last-Event-ID`) từ PostgreSQL rồi mới nghe tín hiệu Redis (`R09`).
 
 ---
 

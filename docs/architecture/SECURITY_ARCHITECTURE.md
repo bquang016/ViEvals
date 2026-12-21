@@ -5,53 +5,61 @@
 
 ---
 
-## 1. Mô Hình Triển Khai & Mục Tiêu Bảo Mật (`P06`, `P13`, `RES04`)
+## 1. Mô Hình Triển Khai, Docker Networking & Mục Tiêu Bảo Mật (`P06`, `P13`, `RES04`, `R06`)
 
-- **Local-First mặc định:** Ở MVP, toàn bộ dịch vụ (Frontend, Backend, PostgreSQL, Redis) mặc định chỉ bind vào `127.0.0.1` (localhost) trên máy cá nhân, **không expose ra mạng ngoài**.
-- **Chuyển lên Server nội bộ (Phase 9):** Bắt buộc qua bước security review, bật TLS/HTTPS, kích hoạt đầy đủ multi-user RBAC (`SEC02`) và tuân thủ quyền/data policy của công ty (`FIN25`).
-
----
-
-## 2. Kiểm Soát Truy Cập & Xác Thực (`SEC01`, `SEC02`, `RES04`)
-
-1. **Local Account Login ngay từ MVP (`SEC01`):**
-   - Yêu cầu đăng nhập bằng tài khoản cục bộ (password băm bằng thuật toán kháng brute-force như Argon2id/bcrypt — chi tiết chốt tại `DR-03`).
-   - Toàn bộ endpoint `/api/v1/*` (trừ `/auth/login` và `/health`) yêu cầu xác thực.
-2. **Ownership & RBAC-Ready Boundary (`SEC02`):**
-   - Mọi bảng tài nguyên chính đều gắn `project_id` và `owner_id`.
-   - Thiết kế sẵn bảng `project_members` với 4 vai trò: `Owner/Admin`, `QA`, `Reviewer`, `Viewer` để bật đa người dùng ở Phase 9 mà không phải refactor schema hay API.
+- **Local-First & Docker Loopback Binding (`R06`):**
+  - Bên trong Docker container, dịch vụ FastAPI/Frontend bind vào `0.0.0.0:<PORT>` để Docker port-mapping hoạt động chính xác.
+  - Trên máy host, Docker Compose **bắt buộc publish theo định dạng loopback `127.0.0.1:<PORT>:<PORT>`** (cho Frontend, Backend, PostgreSQL, Redis) để không expose dịch vụ ra mạng LAN/WAN mặc định.
+- **Chuyển lên Server nội bộ (Phase 9):** Bắt buộc qua bước security review, bật TLS/HTTPS (`Secure` cookie flag), kích hoạt đầy đủ multi-user RBAC (`SEC02`) và tuân thủ quyền/data policy của công ty (`FIN25`).
 
 ---
 
-## 3. Quản Lý Secret & API Key (`SEC03`, `FIN01–03`, `RES05`, `SUP-R5-JUDGE`)
+## 2. Kiểm Soát Truy Cập, Session Lifecycle & CSRF (`SEC01`, `SEC02`, `DR-03A`, `RES04`, `R06`)
+
+1. **Local Account Auth & Session Lifecycle (`DR-03A`, `R06`):**
+   - Băm mật khẩu bằng **Argon2id**; sử dụng **HttpOnly Session Cookie** (`HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` khi HTTPS).
+   - **Session Expiry & Revocation:** Lưu phiên tại `user_sessions` với `expires_at` (absolute timeout) và `last_seen_at` (idle timeout); thu hồi tức thì (`revoked_at`) khi logout hoặc đổi mật khẩu.
+   - **Session Rotation:** Sinh `session_id` mới hoàn toàn ngay sau khi đăng nhập thành công (chống session fixation).
+   - **Bootstrap an toàn:** Không hardcode mật khẩu mặc định trong source code; tạo tài khoản admin cục bộ lần đầu qua lệnh CLI bootstrap hoặc biến môi trường một lần rồi xóa sau khởi tạo.
+2. **CSRF Protection (`R06`):**
+   - Mọi request thay đổi trạng thái (`POST`, `PUT`, `PATCH`, `DELETE`) yêu cầu xác thực **Double-Submit CSRF Token** (`X-CSRF-Token` khớp token gắn session) kết hợp kiểm tra header `Origin`/`Referer` nằm trong danh sách origin cục bộ/nội bộ cho phép.
+3. **Project Authorization & RBAC-Ready Boundary (`SEC02`, `R06`):**
+   - Mọi endpoint (bao gồm REST, SSE và Artifact download) bắt buộc kiểm tra `project_id` thuộc `owner_id` hoặc `project_members` có vai trò hợp lệ (`Owner/Admin`, `QA`, `Reviewer`, `Viewer`).
+
+---
+
+## 3. Quản Lý Secret, Authenticated Encryption & Key Rotation (`SEC03`, `FIN01–03`, `DR-03B`, `RES05`, `R06`)
 
 | Vùng | Quy định bắt buộc |
 | :--- | :--- |
-| **Browser / UI** | Nhập API key qua `<input type="password">` (masked). Chấp nhận tồn tại tạm thời trong RAM input khi user gõ và gửi thẳng tới backend; **cấm** lưu vào `localStorage`, `sessionStorage`, cookie không HttpOnly, Redux/Zustand persisted store, hay `console.log`. |
-| **Backend & Storage** | Secret được tham chiếu qua `secret_ref` từ biến môi trường (`env`) hoặc encrypted store cục bộ (chi tiết cơ chế mã hóa chốt tại `DR-03`). **Không bao giờ** trả lại plaintext API key qua bất kỳ API response, export, hay log nào; UI chỉ nhận `masked_key_preview` (ví dụ `sk-••••9a2f`). |
-| **Health Check** | Chỉ gửi kết nối/xác thực/model check hoặc probe tối thiểu tới provider đã cấu hình; **tuyệt đối không gửi dữ liệu dataset thật** trong health check (`RES05`). |
+| **Browser / UI** | Nhập API key qua `<input type="password">` (masked). Chấp nhận tồn tại tạm thời trong RAM input khi user gõ và gửi thẳng tới backend; **cấm** lưu vào `localStorage`, `sessionStorage`, cookie không HttpOnly, Zustand persisted store, hay `console.log`. |
+| **Backend & Secret Store (`DR-03B`, `R06`)** | Hỗ trợ `env_ref` và **Encrypted DB** dùng Authenticated Encryption (`AES-256-GCM` hoặc `Fernet` HMAC-SHA256) với nonce ngẫu nhiên + AAD gắn `provider_id`. **`VIEVALS_MASTER_KEY` lưu hoàn toàn ngoài DB** (biến môi trường/host secret). Lưu `key_version` để hỗ trợ key rotation batch an toàn. Không bao giờ trả lại plaintext qua API/export/log; chỉ trả `masked_key_preview`. |
+| **Health Check** | Chỉ gửi kết nối/xác thực/model check hoặc probe tối thiểu tới provider đã cấu hình (có cảnh báo phí trước khi probe); **tuyệt đối không gửi dữ liệu dataset thật** trong health check (`RES05`). |
 
 ---
 
 ## 4. Data Policy, Provider Allowlist & Chống Rò Rỉ Dữ Liệu (`P13`, `SEC04`, `SEC05`)
 
 1. **Provider Allowlist & Pre-Send Check (`SEC04`):**
-   - Trước mỗi request tới Target hoặc Judge Provider, core thực thi kiểm tra `project_provider_allowlist` và `data_policy` (ví dụ project chứa dữ liệu nội bộ chỉ được phép gửi tới local/company-approved endpoint).
+   - Trước mỗi request tới Target hoặc Judge Provider, core thực thi kiểm tra `project_provider_allowlist` và `data_policy`.
    - **Cấm tuyệt đối auto cloud fallback:** Nếu provider nội bộ lỗi hoặc timeout, hệ thống báo lỗi/chặn theo policy, không tự động chuyển sang cloud provider khác.
 2. **PII & Secret Masking Mặc Định (`SEC05`):**
-   - Bộ redaction tự động chạy trước khi ghi `structured logs`, `response_preview`, `trace_preview`, và file `export` (che API keys, Bearer tokens, số điện thoại, email, CCCD/CMND, số thẻ theo regex & field-name rules).
+   - Bộ redaction tự động chạy trước khi ghi `structured logs`, `response_preview`, `trace_preview`, và file `export`.
    - Truy cập dữ liệu raw trong Artifact Storage yêu cầu quyền tường minh (`read_raw_artifacts`) và ghi lại vào `audit_logs`.
 
 ---
 
-## 5. Bảo Vệ Mạng, SSRF & Production Guard (`SEC06`, `EX12`)
+## 5. Bảo Vệ Mạng, SSRF, DNS Rebinding, Artifact Path Safety & Production Guard (`SEC06`, `EX12`, `R06`)
 
-1. **Authorized Endpoints & Local/Internal Access (`SEC06`):**
-   - Vì ViEvals cần gọi các target nội bộ (như `localhost` FoodGo, Langflow nội bộ, hoặc LAN server công ty), hệ thống dùng **Allowlist URL/Host theo cấu hình được cấp phép** thay vì chặn cứng mọi địa chỉ private IP.
-   - Chặn các dải metadata cloud nguy hiểm (như `169.254.169.254`) trừ khi được cấu hình tường minh bởi admin.
-2. **Chính sách Redirect (`SEC06`):**
-   - HTTPX client tắt `follow_redirects` mặc định, hoặc chỉ cho phép redirect tới host nằm trong cùng danh sách allowlist đã phê duyệt; chặn mọi redirect sang domain ngoài policy.
-3. **Production Execution Guard (`EX12`):**
+1. **Authorized Endpoints, DNS Rebinding & Cloud Metadata Guard (`SEC06`, `R06`):**
+   - Cho phép gọi các host nội bộ/local đã khai báo tường minh trong **Endpoint Allowlist** (như `localhost` FoodGo, Langflow nội bộ).
+   - **Chống DNS Rebinding:** Resolve DNS ngay trước khi tạo kết nối, kiểm tra IP đích chống lại dải cấm (chặn tuyệt đối cloud metadata `169.254.169.254`, `169.254.170.2`, `fd00:ec2::254`, link-local ngoài allowlist) và kết nối trực tiếp tới IP đã xác minh kèm header `Host`/SNI chuẩn để tránh TOCTOU DNS rebinding.
+2. **Redirect Revalidation & No Cross-Origin Auth Forwarding (`SEC06`, `R06`):**
+   - Mặc định tắt `follow_redirects` trên HTTPX client. Nếu target bật redirect có kiểm soát, bắt buộc **revalidate từng hop** qua cùng bộ kiểm tra allowlist + DNS/IP và **tuyệt đối không chuyển tiếp `Authorization`, `Cookie`, hay API key headers sang origin khác**.
+3. **Authorized & Path-Safe Artifact Access (`DR-03C`, `R06`):**
+   - Không serve thư mục artifact trực tiếp qua static file server.
+   - Mọi truy cập đi qua `GET /api/v1/artifacts/{artifact_id}` (lookup bằng UUID trong PostgreSQL, kiểm tra `project_id` ownership, kiểm tra canonical path nằm gọn trong `artifact_root` chống path traversal `../`).
+4. **Production Execution Guard (`EX12`):**
    - Môi trường mặc định là `test`. Target gắn nhãn `production` yêu cầu bật cờ `allow_production_run` ở cấp target và xác nhận tường minh (`production_confirmed: true`) cho mỗi Run.
 
 ---

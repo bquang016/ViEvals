@@ -29,7 +29,14 @@
 | **P6** | Blind Review & Judge Calibration | P5 | Blind Review Queue (ẩn AI tới khi submit), immutable human review history, random + stratified sampling tách mẫu critical/FAIL, Agreement / Confusion Matrix / False Pass-Fail metrics, tách Calibration vs Held-out. | Thực thi blind review ~20 case độc lập; xác minh ngưỡng OJT `>= 80%` và báo cáo giới hạn mẫu (`HV06`, `RES10`). |
 | **P7** | Reports, Regression & OJT Delivery | P6 | Báo cáo case/turn (AI vs QC-final), Latency/Error/Stability metrics, Project Quality Gate, So sánh 2 run + cảnh báo không tương đương, xuất Excel/JSON, chứng minh reuse FoodGo + JSON AI target, đóng gói bàn giao `FIN24`. | End-to-end verification toàn bộ MVP gate; không hardcode kết quả benchmark. |
 | **P8** | Intelligent Test Gen, Docs & CI | P7 (Post-MVP) | Document management đầy đủ (`UX18`), Playground chat + lưu turn thành case (`UX07–08`), AI test suggestion (`P07`), AI near-duplicate (`DT14`), Bug tracker cơ bản (`UX16`), CI/CD tự động (`DEV06–07`, `RES08`). | Automated CI pipeline + integration tests. |
-| **P9** | Enterprise Hardening & Extensions | P8 (Post-MVP) | Multi-user RBAC đầy đủ (`SEC02`), triển khai server nội bộ có security review (`P06`, `RES04`), Streaming/Browser/Custom adapters (`P08`), multimodal (`DT02`), S3 storage (`AR20`), OpenTelemetry (`AR21–22`), DeepEval/Ragas plugin (`AR19`), tích hợp dự án công ty mới (`FIN25`). | Security review, load/soak tests, license audit trước khi thêm plugin ngoài. |
+| **P9** | Enterprise Hardening & Extensions | P8 (Post-MVP) | Multi-user RBAC đầy đủ (`SEC02`), triển khai server nội bộ có security review (`P06`, `RES04`), Streaming/Browser/Custom adapters (`P08`), multimodal (`DT02`), S3 storage (`AR20`), OpenTelemetry (`AR21–22`), DeepEval/Ragas plugin (`AR19`). | Security review, load/soak tests, license audit trước khi thêm plugin ngoài. |
+
+---
+
+## 2.1. Workstream Linh Hoạt: Onboarding Dự Án Công Ty Thực Tế (`FIN25`, `R10`, `ADD-R10`)
+
+- **Không bắt buộc chờ tới Phase 9:** Khi dự án AI nội bộ của công ty (ví dụ vào tuần 2–3 của kỳ OJT) sẵn sàng về **quyền truy cập, tài liệu kỹ thuật, data policy** và phù hợp với adapter hiện có (REST/Langflow), việc tích hợp được kích hoạt như một **Onboarding Workstream song song** sau khi có đủ nền tảng Project/Target/Execution (Phase 2–4).
+- **Ràng buộc bắt buộc (`FIN25`):** Tuyệt đối không tự ý mở rộng scope, không tiếp cận dữ liệu/secret công ty khi chưa có phê duyệt tường minh; mọi adapter đặc thù ngoài REST/Langflow chỉ lập Intent Contract riêng sau khi có tài liệu thực tế.
 
 ---
 

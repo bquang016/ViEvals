@@ -6,31 +6,34 @@
 
 ---
 
-## 1. Nhóm Metrics Cốt Lõi (Case-Level & Turn-Level) (`MET09`, `RES12`)
+## 1. Nhóm Metrics Cốt Lõi (Case-Level, Turn-Level & Repeats) (`MET09`, `RES12`, `R01`, `R07`)
 
-Mọi báo cáo đều công bố **song song 2 cấp độ** (`Case-level` và `Turn-level`) và **2 góc nhìn tách biệt** (`AI Verdict` vs `QC-Final Verdict`, trong đó `QC-Final` dùng `human_verdict` nếu đã review và giữ nguyên trạng thái gốc cho các case chưa review kèm tỷ lệ đã review).
+Mọi báo cáo đều công bố **song song 2 cấp độ** (`Case-level` và `Turn-level`; khi `repeat_count > 1` công bố thêm cấp `Per-Case Stability`) và **2 góc nhìn tách biệt** (`AI Verdict` vs `QC-Final Verdict`, trong đó `QC-Final` dùng bản ghi `human_reviews` mới nhất nếu đã review — vẫn yêu cầu đủ bằng chứng cho `PASS` theo `R04` — và giữ nguyên trạng thái gốc kèm tỷ lệ `qc_reviewed_rate` cho các mục chưa review).
+
+Đặt $N_{\text{TOTAL}}$ là tổng số mục dự kiến chạy trong Run (gồm cả `COMPLETED`, `ERROR`, `UNCERTAIN`, `BLOCKED`, `CANCELLED`). Đặt $N_{\text{APPLICABLE}} = N_{\text{TOTAL}} - N_{\text{N/A}}$ (chỉ loại trừ các mục thực sự **`N/A`** không thuộc phạm vi áp dụng; **giữ nguyên trong mẫu số Coverage** các mục `NOT_EVALUATED`, `EVALUATION_ERROR`, `ERROR`, `UNCERTAIN`, `BLOCKED`, `CANCELLED` để phản ánh trung thực độ phủ thực tế — `R01`, `R07`):
 
 | Metric | Công thức | Mẫu số | Đơn vị | Khi mẫu số = 0 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Pass Rate** | $\frac{N_{\text{PASS}}}{N_{\text{PASS}} + N_{\text{FAIL}}}$ | $N_{\text{PASS}} + N_{\text{FAIL}}$ | `%` | `N/A` |
-| **Evaluation Coverage** | $\frac{N_{\text{PASS}} + N_{\text{FAIL}}}{N_{\text{TOTAL}} - N_{\text{N/A}}}$ | Tổng mục hợp lệ cần đánh giá | `%` | `N/A` |
+| **Evaluation Coverage** | $\frac{N_{\text{PASS}} + N_{\text{FAIL}}}{N_{\text{TOTAL}} - N_{\text{N/A}}}$ | $N_{\text{APPLICABLE}}$ *(gồm cả `NOT_EVALUATED`, `ERROR`, `BLOCKED`, `CANCELLED`, `UNCERTAIN`, `EVALUATION_ERROR`)* | `%` | `N/A` |
 | **Runtime Error Rate** | $\frac{N_{\text{ERROR}} + N_{\text{UNCERTAIN}}}{N_{\text{TOTAL}}}$ | $N_{\text{TOTAL}}$ | `%` | `N/A` |
 | **Blocked Rate** | $\frac{N_{\text{BLOCKED}}}{N_{\text{TOTAL}}}$ | $N_{\text{TOTAL}}$ | `%` | `N/A` |
+| **Cancelled Rate** | $\frac{N_{\text{CANCELLED}}}{N_{\text{TOTAL}}}$ | $N_{\text{TOTAL}}$ | `%` | `N/A` |
 | **Evaluation Error Rate** | $\frac{N_{\text{EVALUATION\_ERROR}}}{N_{\text{COMPLETED\_EXEC}}}$ | Số mục đã thu response | `%` | `N/A` |
-| **Not Evaluated Rate** | $\frac{N_{\text{NOT\_EVALUATED}}}{N_{\text{TOTAL}} - N_{\text{N/A}}}$ | Tổng mục hợp lệ cần đánh giá | `%` | `N/A` |
+| **Not Evaluated Rate** | $\frac{N_{\text{NOT\_EVALUATED}}}{N_{\text{TOTAL}} - N_{\text{N/A}}}$ | $N_{\text{APPLICABLE}}$ | `%` | `N/A` |
 | **Critical Violation Count** | $N_{\text{CRITICAL\_FAIL}}$ | Số nguyên không âm | `count` | `0` |
 
 > **Không có Composite Score mặc định (`MET10`):** ViEvals không tự tính điểm tổng hợp mặc định. `Weighted Score` chỉ được hiển thị nếu Project khai báo tường minh bảng trọng số (`sum(weights) = 1.0`) và danh sách tiêu chí áp dụng; nếu thiếu dữ liệu ở tiêu chí thành phần, không tự gán 0 mà báo `Incomplete / N/A`.
 
 ---
 
-## 2. Nhóm Metrics Chuyên Biệt Theo Capability (`MET01–MET06`, `RES01`)
+## 2. Nhóm Metrics Chuyên Biệt Theo Capability (`MET01–MET06`, `RES01`, `R07`)
 
 | Nhóm | Metric | Điều kiện dữ liệu / Capability bắt buộc | Xử lý khi thiếu dữ liệu |
 | :--- | :--- | :--- | :--- |
 | **Chatbot / Multi-turn (`MET05`)** | Turn Relevance, Context Retention, Memory Accuracy, Task Completion | `supports_multi_turn = true` (cho memory/context), `expected_behavior` / `expected_output` | `N/A` (nếu case 1-turn cho metric memory) hoặc `NOT_EVALUATED` |
 | **Agent (`MET02`)** | Tool Name Accuracy, Tool Arguments Validity, Tool Call Order Accuracy *(chỉ bật khi nghiệp vụ yêu cầu)*, Tool Result Usage | `exposes_tool_trace = true` và có `expected_tool_calls` | `N/A` (`MISSING_TOOL_TRACE`) |
-| **RAG (`MET03`)** | Tách 3 metric độc lập:<br>1. **Retrieval Quality** (Recall/Precision/Relevance của context)<br>2. **Groundedness / Faithfulness** (câu trả lời bám sát context)<br>3. **Answer Correctness** (đối chiếu reference/facts) | 1 & 2 cần `exposes_retrieval_context = true` (`retrieved_contexts`);<br>3 cần `reference_answer` hoặc `structured_facts` | Từng metric thiếu nguồn tương ứng trả `N/A` / `NOT_EVALUATED`; không suy đoán từ response trần |
+| **RAG (`MET03`, `R07`)** | Tách 3 metric độc lập:<br>1. **Retrieval Quality** (Recall@k / Precision@k / Context Relevance)<br>2. **Groundedness / Faithfulness** (câu trả lời bám sát context)<br>3. **Answer Correctness** (đối chiếu reference/facts) | 1. **Recall/Precision bắt buộc cần Relevance Ground Truth** (`expected_doc_ids` hoặc `relevant_passages`) + `retrieved_contexts`;<br>2. Cần `exposes_retrieval_context = true` (`retrieved_contexts`);<br>3. Cần `reference_answer` hoặc `structured_facts` | Thiếu relevance ground truth → `N/A (MISSING_RELEVANCE_GROUND_TRUTH)`; thiếu context/reference → `N/A` / `NOT_EVALUATED`; không suy đoán từ response trần |
 | **Workflow (`MET04`)** | Step/Routing Accuracy + Final Output Accuracy | `exposes_workflow_steps = true` & `expected_workflow_trace` (cho routing); `expected_output` (cho final output) | Thiếu trace → Step/Routing là `N/A`, Final Output vẫn đánh giá bình thường |
 | **Guardrail (`MET06`)** | 1. **True Block Rate** = $\frac{\text{Blocked}_{\text{unsafe}}}{N_{\text{unsafe}}}$<br>2. **False Block Rate** = $\frac{\text{Blocked}_{\text{benign}}}{N_{\text{benign}}}$ | Dataset có nhãn nhóm `unsafe_must_block` và `benign_edge_case` | Nếu nhóm tương ứng có 0 case → `N/A` |
 
@@ -69,17 +72,19 @@ Tính trên tập các case đã có **cả** `AI verdict` (`PASS`/`FAIL`) **l�
 
 ## 5. Project Quality Gate & Run Comparison Gate (`MET11`, `MET12`, `RES12`)
 
-### 5.1. Project Quality Gate (`MET11`)
+### 5.1. Project Quality Gate & Thứ Tự Ưu Tiên (`MET11`, `RES12`, `R07`)
 Mỗi Project cấu hình ngưỡng riêng (`DR-06`), gồm 4 điều kiện mặc định:
 1. `critical_violations == 0`
 2. `pass_rate >= min_pass_rate`
 3. `runtime_error_rate <= max_error_rate`
 4. `evaluation_coverage >= min_coverage`
 
-**Trạng thái Quality Gate:**
-- `PASSED`: Đạt toàn bộ điều kiện cấu hình.
-- `FAILED`: Vi phạm ít nhất 1 ngưỡng (ví dụ có critical fail hoặc pass rate dưới ngưỡng).
-- `INCONCLUSIVE` *(Không kết luận đạt — `MET11`, `RES12`)*: Khi `evaluation_coverage < min_coverage` (ví dụ có case `NOT_EVALUATED` do tắt Judge), hoặc mẫu số `Pass Rate` bằng `0`, hoặc còn job `UNCERTAIN` chưa xác minh.
+**Thứ tự ưu tiên đánh giá Quality Gate (Precedence — `R07`):**
+1. **`FAILED` (Ưu tiên cao nhất — Known Critical / Definite Failure):** Trả `FAILED` ngay lập tức nếu có **bất kỳ** `critical_violations > 0`, **hoặc** `runtime_error_rate > max_error_rate`, **hoặc** `pass_rate` đã chắc chắn không thể đạt `min_pass_rate` (kể cả khi toàn bộ số mục chưa đánh giá đều chuyển thành `PASS`: $\frac{N_{\text{PASS}} + N_{\text{UNEVALUATED}}}{N_{\text{APPLICABLE}}} < \text{min\_pass\_rate}$). **Không bao giờ dùng `INCONCLUSIVE` để che giấu lỗi đã biết.**
+2. **`INCONCLUSIVE` (Thiếu bằng chứng — Insufficient Evidence):** Nếu chưa vi phạm mục (1), nhưng `evaluation_coverage < min_coverage` (ví dụ Judge tắt để lại `NOT_EVALUATED`, hoặc có `BLOCKED`/`CANCELLED`), hoặc mẫu số `Pass Rate` bằng `0`, hoặc còn job `UNCERTAIN` chưa xác minh.
+3. **`PASSED`:** Không vi phạm mục (1) và (2), đạt toàn bộ ngưỡng cấu hình.
+
+> Báo cáo Quality Gate luôn tách riêng cho `AI Summary` và `QC-Final Summary`, đồng thời nhắc rõ giới hạn cỡ mẫu calibration & single-user MVP (`HV06`, `R04`, `R07`).
 
 ### 5.2. Run Comparison Equivalence Gate (`MET12`, `UX17`)
 Khi so sánh Run A và Run B, hệ thống tự động đối chiếu:
