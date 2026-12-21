@@ -1,0 +1,9 @@
+# Optional override for native Windows/Linux dev when running backend/worker/frontend outside Docker.
+# Usage: docker compose -f infrastructure/docker-compose.yml -f infrastructure/docker-compose.native.yml up -d postgres redis
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${VIEVALS_PG_HOST_PORT:-5438}:5432"
+  redis:
+    ports:
+      - "127.0.0.1:${VIEVALS_REDIS_HOST_PORT:-6388}:6379"

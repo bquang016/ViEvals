@@ -1,0 +1,108 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-vieval_dev}
+      POSTGRES_USER: ${POSTGRES_USER:-vieval_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vieval_local_dev_only}
+    volumes:
+      - vieval_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vieval_user} -d ${POSTGRES_DB:-vieval_dev}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - vieval_internal
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - vieval_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - vieval_internal
+
+  backend:
+    build:
+      context: ..
+      dockerfile: infrastructure/Dockerfile.backend
+    restart: unless-stopped
+    environment:
+      VIEVALS_ENV: ${VIEVALS_ENV:-development}
+      VIEVALS_DATABASE_URL: ${VIEVALS_DATABASE_URL:-postgresql+psycopg://vieval_user:vieval_local_dev_only@postgres:5432/vieval_dev}
+      VIEVALS_REDIS_URL: ${VIEVALS_REDIS_URL:-redis://redis:6379/0}
+      VIEVALS_MASTER_KEY: ${VIEVALS_MASTER_KEY:?Set VIEVALS_MASTER_KEY in .env}
+      VIEVALS_MASTER_KEY_VERSION: ${VIEVALS_MASTER_KEY_VERSION:-1}
+      VIEVALS_LEGACY_MASTER_KEYS: ${VIEVALS_LEGACY_MASTER_KEYS:-{}}
+      VIEVALS_COOKIE_SECURE: ${VIEVALS_COOKIE_SECURE:-false}
+      VIEVALS_ALLOWED_ORIGINS: ${VIEVALS_ALLOWED_ORIGINS:-http://127.0.0.1:5178,http://localhost:5178}
+      VIEVALS_ARTIFACT_ROOT: /var/lib/vieval/artifacts
+    ports:
+      - "127.0.0.1:${VIEVALS_API_PORT:-8100}:8000"
+    volumes:
+      - vieval_artifacts:/var/lib/vieval/artifacts
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - vieval_internal
+
+  worker:
+    build:
+      context: ..
+      dockerfile: infrastructure/Dockerfile.worker
+    restart: unless-stopped
+    environment:
+      VIEVALS_ENV: ${VIEVALS_ENV:-development}
+      VIEVALS_DATABASE_URL: ${VIEVALS_DATABASE_URL:-postgresql+psycopg://vieval_user:vieval_local_dev_only@postgres:5432/vieval_dev}
+      VIEVALS_REDIS_URL: ${VIEVALS_REDIS_URL:-redis://redis:6379/0}
+      VIEVALS_MASTER_KEY: ${VIEVALS_MASTER_KEY:?Set VIEVALS_MASTER_KEY in .env}
+      VIEVALS_ARTIFACT_ROOT: /var/lib/vieval/artifacts
+    volumes:
+      - vieval_artifacts:/var/lib/vieval/artifacts
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - vieval_internal
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: infrastructure/Dockerfile.frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://127.0.0.1:8100}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${VIEVALS_WEB_PORT:-5178}:5173"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - vieval_internal
+
+volumes:
+  vieval_pg_data:
+  vieval_redis_data:
+  vieval_artifacts:
+
+networks:
+  vieval_internal:
+    driver: bridge

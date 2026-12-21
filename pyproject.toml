@@ -1,0 +1,46 @@
+[project]
+name = "vieval-monorepo"
+version = "0.1.0"
+description = "ViEvals — AI Evaluation & Quality Assurance Platform (Monorepo Root)"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv.workspace]
+members = ["core", "backend", "worker"]
+
+[dependency-groups]
+dev = [
+  "ruff>=0.9.0",
+  "mypy>=1.14.0",
+  "pytest>=8.3.0",
+  "pytest-asyncio>=0.25.0",
+  "httpx>=0.28.0",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["core/src", "backend/src", "worker/src"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+ignore = ["S101", "B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S105", "S106", "S107"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = false
+warn_unused_ignores = true
+warn_return_any = false
+disallow_untyped_defs = true
+check_untyped_defs = true
+ignore_missing_imports = true
+mypy_path = ["core/src", "backend/src", "worker/src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["backend/tests"]
+testpaths = ["core/tests", "backend/tests", "worker/tests"]
