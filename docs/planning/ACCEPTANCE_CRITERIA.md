@@ -37,3 +37,28 @@
 | **RA08** | Commit `docs/`, push `origin/dev` thông thường, evidence Git actual remote SHA/branch/working tree. | Báo cáo Phase 0.1 & Git output thực tế | Thực hiện ở bước cuối |
 | **RA09** | Không code ứng dụng, package/live AI/chi phí; `pytest`/`build` `not_run` có lý do, không mở Phase 1. | [TEST_STRATEGY.md](../engineering/TEST_STRATEGY.md), [PHASE_0_ARCHITECTURE_REVIEW.md](./PHASE_0_ARCHITECTURE_REVIEW.md) | Đã tuân thủ |
 | **RA10** | Báo cáo review đầy đủ gồm changed files, acceptance evidence, blockers/open decisions/next exact action để user nghiệm thu lại. | [PHASE_0_ARCHITECTURE_REVIEW.md](./PHASE_0_ARCHITECTURE_REVIEW.md) | Đã xử lý |
+
+---
+
+## Ma Trận Nghiệm Thu Phase 1 Foundation (`P1-AC01–P1-AC18`) & Trace `L01–L06`
+
+| AC ID | Tiêu chí nghiệm thu Phase 1 | Bằng chứng thực thi | Trạng thái |
+| :--- | :--- | :--- | :--- |
+| **P1-AC01** | Monorepo, runtime, toolchain (`uv`, `pnpm`), lockfiles & fresh setup. | `pyproject.toml`, `uv.lock`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `README.md` | Verified |
+| **P1-AC02** | Docker Compose healthy, local-safe loopback networking/volumes/readiness. | `infrastructure/docker-compose.yml` + `native.yml`, PG16 & Redis7 `(healthy)`, `/api/v1/health/ready` = `ready` | Verified |
+| **P1-AC03** | Independent Core import/CLI từ backend/worker, không import FastAPI/Starlette. | `core/tests/test_core_isolation.py` + `uv run vieval-core check-isolation` (`isolated: true`) | Verified |
+| **P1-AC04** | SQLAlchemy/Alembic migration smoke pass. | `alembic upgrade head` → `downgrade base` → `upgrade head` trên PostgreSQL 16 | Verified |
+| **P1-AC05** | `/api/v1` typed contract & standardized error schema integration pass. | `backend/tests/test_health_and_errors.py` | Verified |
+| **P1-AC06** | Bootstrap CLI, login/logout/change-password/session lifecycle auth tests pass. | `vieval-admin bootstrap-user` + `backend/tests/test_auth_csrf_authz.py` | Verified |
+| **P1-AC07** | CSRF bootstrap/rotation + Origin/Referer & resource authz positive/negative tests. | `backend/tests/test_auth_csrf_authz.py` | Verified |
+| **P1-AC08** | AES-256-GCM SecretStore, `env_ref`, `key_version`/rotation, masking, fail-closed (`L06`). | `core/tests/test_secret_store.py` + `backend/tests/test_secrets_artifacts_api.py` | Verified (`L06`) |
+| **P1-AC09** | ArtifactStore PG metadata read/write/auth/raw guard & canonical path safety. | `core/tests/test_artifact_store.py` + `backend/tests/test_secrets_artifacts_api.py` | Verified |
+| **P1-AC10** | Two Dramatiq queues (`execution_jobs`, `evaluation_jobs`) Redis→PG + HTTPX mock & app-owned retry. | `worker/tests/test_worker_queues.py` + real Redis 7 → Dramatiq 2.2.1 → PG 16 roundtrip | Verified |
+| **P1-AC11** | OpenAPI types generation + typed client credentials/CSRF/typecheck. | `scripts/export_openapi.py` → `openapi-typescript` → `frontend/src/api/schema.d.ts` + `tsc --noEmit` | Verified |
+| **P1-AC12** | Frontend foundation `vi`/`en`, `system`/`light`/`dark`, build & smoke. | `vitest run` (2/2), `vite build`, Playwright E2E smoke (1/1 passed) | Verified |
+| **P1-AC13** | `DR-05` giữ HITL riêng trước UI chính thức; hiện là technical scaffold. | `frontend/src/App.tsx` hiển thị rõ thông báo technical scaffold (`DR-05` Pending) | Verified |
+| **P1-AC14** | Output thực tế Ruff, mypy, pytest, migration, ESLint, TS, Vitest, build, OpenAPI, Playwright, Docker/worker/secret scan. | Toàn bộ lệnh đã chạy thực tế & ghi nhận trong báo cáo Phase 1 | Verified |
+| **P1-AC15** | Kiến trúc nhất quán & bảo toàn 161 IDs, SUP, 12 RES, data policy. | Kiểm tra tự động 161/161 IDs, 0 broken links, 0 secret hits | Verified |
+| **P1-AC16** | `README.md` fresh setup, `CHANGELOG.md`, docs, test evidence, limitations, next action. | `README.md`, `CHANGELOG.md`, docs đồng bộ | Verified |
+| **P1-AC17** | `L01–L06` trace đúng phase: `L06` verified, `L01–L05` pending. | [DECISION_REGISTER.md](./DECISION_REGISTER.md) §5 | Verified |
+| **P1-AC18** | Commit theo nhóm & push thông thường duy nhất lên `origin/feature/phase-1-foundation`; `dev`/`main` giữ nguyên. | Xác minh Git remote SHA, `ahead/behind`, clean working tree | Thực hiện ở bước cuối |

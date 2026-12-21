@@ -33,7 +33,7 @@
 | Vùng | Quy định bắt buộc |
 | :--- | :--- |
 | **Browser / UI** | Nhập API key qua `<input type="password">` (masked). Chấp nhận tồn tại tạm thời trong RAM input khi user gõ và gửi thẳng tới backend; **cấm** lưu vào `localStorage`, `sessionStorage`, cookie không HttpOnly, Zustand persisted store, hay `console.log`. |
-| **Backend & Secret Store (`DR-03B`, `R06`)** | Hỗ trợ `env_ref` và **Encrypted DB** dùng Authenticated Encryption (`AES-256-GCM` hoặc `Fernet` HMAC-SHA256) với nonce ngẫu nhiên + AAD gắn `provider_id`. **`VIEVALS_MASTER_KEY` lưu hoàn toàn ngoài DB** (biến môi trường/host secret). Lưu `key_version` để hỗ trợ key rotation batch an toàn. Không bao giờ trả lại plaintext qua API/export/log; chỉ trả `masked_key_preview`. |
+| **Backend & Secret Store (`DR-03B`, `R06`, `L06`)** | Hỗ trợ `env_ref` và **Encrypted DB** dùng **AES-256-GCM** *(không dùng Fernet)* với nonce 96-bit ngẫu nhiên + AAD gắn định danh secret/provider. **`VIEVALS_MASTER_KEY` lưu hoàn toàn ngoài DB** và fail-closed nếu thiếu/sai. Lưu `key_version` để hỗ trợ key rotation an toàn. Không bao giờ trả lại plaintext qua API/export/log; chỉ trả `masked_key_preview`. |
 | **Health Check** | Chỉ gửi kết nối/xác thực/model check hoặc probe tối thiểu tới provider đã cấu hình (có cảnh báo phí trước khi probe); **tuyệt đối không gửi dữ liệu dataset thật** trong health check (`RES05`). |
 
 ---

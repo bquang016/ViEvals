@@ -18,13 +18,13 @@
 
 ---
 
-## 2. DR-03B — Secret Store Cho Provider & Target Keys (`SEC03`, `RES05`, `R06`) — **ACCEPTED**
+## 2. DR-03B — Secret Store Cho Provider & Target Keys (`SEC03`, `RES05`, `R06`, `L06`) — **ACCEPTED & VERIFIED IN PHASE 1**
 
-- **Quyết định:** Thiết kế `SecretStore` abstraction hỗ trợ đồng thời **`env_ref`** (biến môi trường) và **Encrypted DB** (Authenticated Encryption tại PostgreSQL) với **Master Key nằm hoàn toàn ngoài DB**.
-- **Chi tiết bắt buộc (xử lý `R06`):**
-  1. **Authenticated Encryption:** Sử dụng `AES-256-GCM` (hoặc `Fernet` kèm HMAC-SHA256) với nonce/IV ngẫu nhiên mỗi bản ghi và AAD (Associated Authenticated Data) gắn `secret_id`/`provider_id`.
-  2. **Master Key ngoài DB:** Đọc từ biến môi trường (`VIEVALS_MASTER_KEY`, không bao giờ lưu trong DB hay commit vào Git).
-  3. **Key Rotation & Masking:** Mỗi bản ghi secret lưu `key_version` để hỗ trợ xoay vòng master key (re-encrypt batch an toàn mà không lộ plaintext). API và UI chỉ hiển thị `masked_key_preview`, không bao giờ trả lại plaintext sau khi lưu.
+- **Quyết định:** Thiết kế `SecretStore` abstraction hỗ trợ đồng thời **`env_ref`** (biến môi trường) và **Encrypted DB** dùng **AES-256-GCM duy nhất** *(đã chốt bỏ Fernet theo phê duyệt Phase 1)* với **Master Key nằm hoàn toàn ngoài DB**.
+- **Chi tiết bắt buộc (đã triển khai & kiểm chứng tại `vieval_core.secrets.AesGcmSecretStore`):**
+  1. **Authenticated Encryption (AES-256-GCM):** Nonce 96-bit ngẫu nhiên mỗi lần mã hóa + AAD gắn định danh `project_id`/`secret_id` hoặc `provider_id`.
+  2. **Master Key ngoài DB & Fail-Closed:** Đọc từ biến môi trường (`VIEVALS_MASTER_KEY`, không lưu trong DB hay commit vào Git); fail-closed tức thì nếu key thiếu, là placeholder hoặc sai độ dài 32 bytes.
+  3. **Key Rotation & Masking:** Lưu `key_version` hỗ trợ xoay vòng master key an toàn qua `VIEVALS_LEGACY_MASTER_KEYS`. API và UI chỉ nhận `masked_key_preview`, không bao giờ trả lại plaintext qua response/log/export.
   4. **Mở rộng tương lai:** Giữ interface `SecretStore` để cắm HashiCorp Vault/KMS ở Phase 9 nếu triển khai enterprise.
 
 ---

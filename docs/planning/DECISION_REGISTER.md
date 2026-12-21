@@ -265,14 +265,29 @@
 | **`DR-01`** | Quy ước nhánh Git & Push (`DEV06`, `FIN20`, `FIN21`, `RES09`) | Sử dụng nhánh **`dev`** (thay cho `develop`) làm nhánh tích hợp chính; người dùng cho phép commit `docs/` và push thông thường lên `origin/dev` (không push `main` hay nhánh khác ngoài quyền). | [ENGINEERING_STANDARDS.md](../engineering/ENGINEERING_STANDARDS.md) |
 | **`DR-02`** | Task Queue Framework (`AR11`) | Chốt **Dramatiq + Redis** (không chọn ARQ). Chính sách retry do tầng ứng dụng (app-owned) kiểm soát theo luật side-effect; cầu nối async & middleware xác minh thực nghiệm khi triển khai. | [0001-task-queue.md](../architecture/adr/0001-task-queue.md) |
 | **`DR-03A`** | Local Auth & CSRF (`SEC01`) | Chốt **HttpOnly Session Cookie + Argon2id + CSRF protection** (double-submit token + Origin/Referer check), session expiry/revocation/rotation và bootstrap không hardcode mật khẩu. | [0002-pending-tech-decisions.md](../architecture/adr/0002-pending-tech-decisions.md) |
-| **`DR-03B`** | Secret Store (`SEC03`) | Chốt **`env_ref` + Authenticated Encryption trong DB** (`AES-256-GCM`/`Fernet`) với master key nằm ngoài DB, hỗ trợ `key_version` rotation và masking. | [0002-pending-tech-decisions.md](../architecture/adr/0002-pending-tech-decisions.md) |
+| **`DR-03B`** | Secret Store (`SEC03`, `L06`) | Chốt **`env_ref` + AES-256-GCM trong DB** *(bỏ Fernet, duyệt tại Phase 1)* với AAD, random 96-bit nonce, master key ngoài DB, `key_version` rotation, fail-closed và masking. | [0002-pending-tech-decisions.md](../architecture/adr/0002-pending-tech-decisions.md) |
 | **`DR-03C`** | Artifact Storage (`AR20`) | Chốt **Local Filesystem** thông qua `ArtifactStore` interface + PostgreSQL metadata (`artifact_refs`), truy cập authorized & path-safe, mở rộng S3-compatible sau. | [0002-pending-tech-decisions.md](../architecture/adr/0002-pending-tech-decisions.md) |
 | **`DR-03D`** | OpenAPI TS Client (`AR17`) | Chốt **`openapi-typescript` + typed HTTP client** tích hợp cookie auth, CSRF header và error wrapper chuẩn hóa. | [0002-pending-tech-decisions.md](../architecture/adr/0002-pending-tech-decisions.md) |
 | **`ADD-R10`** | Onboarding Dự Án Công Ty (`FIN25`, `R10`) | Cho phép tích hợp dự án công ty (ví dụ tuần 2–3 nếu đủ điều kiện) theo **Onboarding Workstream linh hoạt** ngay khi có quyền truy cập, tài liệu, data policy và adapter phù hợp (REST/Langflow), không bắt buộc chờ tới Phase 9; không tự mở scope hay tiếp cận dữ liệu công ty khi chưa cấp quyền. | [ROADMAP.md](../product/ROADMAP.md), [PHASE_PLAN.md](./PHASE_PLAN.md) |
 
 ---
 
-## 5. Decision Requests Còn Mở (Pending User Approval)
+## 5. Conditional Acceptance Traceability (`L01–L06` từ Nghiệm Thu Phase 0/0.1)
+
+> Phase 0/0.1 được nghiệm thu có điều kiện với 6 hạng mục theo dõi `L01–L06`. Chỉ **`L06`** được đóng tại Phase 1; `L01–L05` giữ trạng thái **Pending** đúng phase tương ứng và tuyệt đối không giả đóng sớm.
+
+| Mã | Hạng mục theo dõi | Phase đích | Trạng thái hiện tại | Bằng chứng / Ghi chú |
+| :--- | :--- | :--- | :--- | :--- |
+| **`L01`** | Required evidence vs not-applicable (`N/A` vs `NOT_EVALUATED`) trong Evaluation Engine | **Phase 5** | **Pending** | Chờ triển khai Evaluation Engine Phase 5 |
+| **`L02`** | Lease revoke & fencing token vô hiệu hóa worker cũ | **Phase 4** | **Pending** | Chờ triển khai Execution Engine & Outbox/Lease Phase 4 |
+| **`L03`** | SSE subscribe / durable replay / poll fallback không mất sự kiện | **Phase 4** | **Pending** | Chờ triển khai Run SSE stream Phase 4 |
+| **`L04`** | Null-safe review uniqueness cho `human_reviews` (`is_original_blind`) | **Phase 6** | **Pending** | Chờ triển khai Blind Review schema & API Phase 6 |
+| **`L05`** | Quality Gate pass-rate threshold precedence (`FAILED` > `INCONCLUSIVE`) | **Phase 7** | **Pending** | Chờ triển khai Reports & Quality Gate Phase 7 |
+| **`L06`** | Local Auth (Argon2id/HttpOnly/rotation/revocation), CSRF bootstrap+rotation, AES-256-GCM SecretStore & ArtifactStore authz/path safety | **Phase 1** | **Verified (Closed)** | Đã triển khai & pass `core/tests` + `backend/tests` + Playwright E2E smoke |
+
+---
+
+## 6. Decision Requests Còn Mở (Pending User Approval)
 
 Các mục sau đây **vẫn ở trạng thái Pending** đúng theo phase liên quan và không được tự giả định trong Phase 0.1:
 
