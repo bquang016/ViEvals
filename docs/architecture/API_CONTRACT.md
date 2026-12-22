@@ -1,6 +1,6 @@
 # ViEvals — API Contract Specification (`/api/v1`)
 
-> **Phiên bản:** 1.0 (Phase 0 Baseline — Đặc tả hợp đồng, chưa sinh code)  
+> **Phiên bản:** 1.2 (Phase 2 Remediation — đồng bộ endpoints thực tế Phase 1 + Phase 2; giữ nguyên hợp đồng Phase 3+ cho các phase sau)  
 > **Tham chiếu quyết định:** `AR15–AR17`, `SEC01–SEC08`, `FIN01–FIN08`, `EX08–EX15`, `EV01–EV15`, `HV01–HV06`, `MET09–MET12`.
 
 ---
@@ -44,21 +44,31 @@
 | `GET` | `/api/v1/auth/me` | Lấy thông tin user hiện tại & locale (`vi`/`en`). |
 | `GET` | `/api/v1/health` & `/api/v1/health/ready` | Liveness & Readiness check (PostgreSQL, Redis, SecretStore). |
 
-### 2.2. Projects, Targets & Versions (`P05`, `UX05–06`, `EX12`)
+### 2.2. Overview, Audit, Projects, Allowlist, Targets & Versions (`P05`, `UX05–06`, `EX12`, `M03–M06`)
 | Method | Endpoint | Mô tả |
 | :--- | :--- | :--- |
-| `GET / POST` | `/api/v1/projects` | Liệt kê / tạo project (hỗ trợ `from_template` hoặc `import_config`). |
-| `GET / PATCH` | `/api/v1/projects/{project_id}` | Xem / cập nhật default policy, provider allowlist, data policy, quality gate, retention. |
-| `GET / POST` | `/api/v1/projects/{project_id}/targets` | Liệt kê / tạo Target (`chatbot`/`agent`/`rag`/`workflow`, environment). |
-| `POST` | `/api/v1/targets/{target_id}/versions` | Tạo `TargetVersion` bất biến mới (REST / Langflow config + capability flags). |
-| `POST` | `/api/v1/targets/{target_id}/versions/{ver_id}/test-connection` | Kiểm tra kết nối tới target endpoint (áp dụng SSRF & redirect policy `SEC06`). |
+| `GET` | `/api/v1/overview` | Trả số liệu tổng quan thực từ PostgreSQL (projects, targets, providers, recent mock jobs, recent audit logs). |
+| `GET` | `/api/v1/audit-logs` | Truy vấn append-only sanitized audit trail (hỗ trợ filter `project_id`, `limit`). |
+| `GET / POST` | `/api/v1/projects` | Liệt kê (`?include_archived=false`) / tạo project (hỗ trợ `template_id`: `blank` / `foodgo_langflow` / `synthetic_json_rest`). |
+| `POST` | `/api/v1/projects/import/preview` & `/import/commit` | Preview & commit JSON config import fail-closed, atomic (cấm plaintext secret và cấm bind `secret_ref_id` từ project khác — `M03`/`M04`). |
+| `GET / PATCH` | `/api/v1/projects/{project_id}` | Xem / cập nhật metadata, `data_classification`, `retention_days`, `default_policy`, `quality_gate`. |
+| `POST` | `/api/v1/projects/{project_id}/archive` | Soft-archive project (bảo toàn lịch sử, không hard delete). |
+| `GET / POST / DELETE` | `/api/v1/projects/{project_id}/provider-allowlist` (`/{provider_profile_id}`) | Quản lý allowlist shared provider profiles & optional `allowed_model_ids` theo project (`SEC04`). |
+| `GET / POST` | `/api/v1/projects/{project_id}/targets` | Liệt kê / tạo Target (`chatbot`/`agent`/`rag`/`workflow`, `rest`/`langflow`, `test`/`staging`/`production`). |
+| `PATCH` | `/api/v1/targets/{target_id}` | Cập nhật metadata Target (`name`, `description`, `environment`, `allow_production_run`). |
+| `GET / POST` | `/api/v1/targets/{target_id}/versions` | Liệt kê / tạo `TargetVersion` bất biến mới (SHA-256 `config_hash`, strict credential-safe schema `M04`, scoped `secret_ref_id` `M03`). |
+| `POST` | `/api/v1/targets/{target_id}/versions/{version_id}/test-connection` | Kiểm tra kết nối tới `TargetVersion` qua `NetworkGuard` IP-pinned (`M02`/`R04`) & scoped secret resolution (`M03`), chặn production ở Phase 2. |
 
-### 2.3. Shared Provider Profiles & Health Check (`FIN01–04`, `RES05`, `SUP-R5-JUDGE`)
+### 2.3. Shared Provider Profiles, Dynamic Discovery & Health Check (`FIN01–04`, `RES05`, `P2.10–12`, `M01`, `M05`)
 | Method | Endpoint | Mô tả |
 | :--- | :--- | :--- |
-| `GET / POST` | `/api/v1/providers` | Liệt kê (chỉ trả `masked_key_preview`, **không bao giờ trả plaintext**) / tạo provider profile mới (nhận `api_key` trong request body, mã hóa ngay tại backend). |
-| `PATCH` | `/api/v1/providers/{provider_id}` | Cập nhật endpoint/model/pricing hoặc rotate `api_key`. |
-| `POST` | `/api/v1/providers/{provider_id}/health-check` | Chạy health check (`mode`: `connect_only` / `model_list` / `minimal_probe`, yêu cầu `fee_warning_acknowledged: true` khi dùng probe có thể phát sinh phí). |
+| `GET / POST` | `/api/v1/providers` | Liệt kê (chỉ `masked_key_preview`, không plaintext) / tạo provider profile cho 5 loại first-class (`openai`, `anthropic`, `gemini`, `deepseek`, `openai_compatible`), mã hóa AES-256-GCM duy nhất. |
+| `PATCH` | `/api/v1/providers/{provider_id}` | Cập nhật metadata/endpoint/policy/credentials/enable-disable; tăng `credential_revision` và vô hiệu hóa catalog cache khi đổi key/endpoint hoặc disable (`M05`). |
+| `POST` | `/api/v1/providers/{provider_id}/rotate-key` | Xoay vòng mã hóa AES-256-GCM (`key_version`) cho credential `encrypted_db`. |
+| `GET` | `/api/v1/providers/{provider_id}/models` | Lấy cached model catalog theo profile kèm cờ `is_stale`, `credential_revision`, `provenance`. |
+| `POST` | `/api/v1/providers/{provider_id}/models/refresh` | Gọi Dynamic Model Discovery thực tế theo contract riêng từng provider; fail-closed vô hiệu hóa cache cũ khi lỗi hoặc xung đột `credential_revision` (`M05`). |
+| `POST` | `/api/v1/providers/{provider_id}/select-model` | Chọn model chỉ từ catalog tươi và đủ điều kiện `judge_eligible`; revalidate allowlist & `data_classification` khi gắn `project_id` (`M05`). |
+| `POST / GET` | `/api/v1/providers/{provider_id}/health-check` & `/health-checks` | Chạy & xem lịch sử health check (`connect_only` / `model_list` / `minimal_probe`). `minimal_probe` yêu cầu `fee_warning_acknowledged=true`, model đã chọn, bị chặn live cloud dưới `$0`, và chỉ trả `inference_verified` sau request inference synthetic thành công (`M01`/`A01`). |
 
 ### 2.4. Datasets, Test Cases, Turns, Rules, Fixtures, Personas & Suites (`DT01–DT14`, `R09`)
 | Method | Endpoint | Mô tả |

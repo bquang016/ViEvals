@@ -2,6 +2,19 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 2 Remediation — Security, Functional Completeness & Regression Hardening] - 2026-12-22 (`feature/phase-2-project-target-provider`)
+
+### Security & Reliability Hardening (`A01–A05`, `M01–M05`, `MA01–MA05`)
+- **`M01`/`A01` (True Inference Probe Verification):** Tách bạch `connect_only`/`model_list` với `minimal_probe` trong `vieval_core.provider_adapters.DynamicProviderClient`; GET catalog không bao giờ trả `inference_verified`; `minimal_probe` yêu cầu `fee_warning_acknowledged=true`, model đã chọn, tiếp tục bị chặn live cloud dưới `$0` và chỉ báo `inference_verified` sau request inference synthetic hợp lệ.
+- **`M02`/`A02`/`R04` (Network Guard IP Binding):** Nâng cấp `vieval_core.network_guard` với `PinnedNetworkTransport` gắn kết nối trực tiếp vào IP đã validate (bảo toàn `Host` & TLS SNI), `trust_env=False` chống untrusted proxy env, chặn DNS rebinding giữa các lời gọi, IPv4-mapped IPv6, URL credentials và non-http schemes.
+- **`M03`/`A03` & `M04`/`A04` (Scoped Secret Authz & Credential-Safe Target Config):** Bổ sung `vieval_backend.target_security` dùng chung trên create/version/import preview/commit và lúc resolve/use; chặn cross-project `secret_ref_id` và đảm bảo atomic import; áp `extra="forbid"` và kiểm tra đệ quy chặn credential plaintext trong URL/query/headers/input_template/tweaks mà không echo secret.
+- **`M05`/`A05` (Catalog Freshness & Policy Revalidation):** Fail-closed vô hiệu hóa catalog cache khi refresh/health lỗi, disable provider, hết hạn TTL, hoặc xảy ra tranh chấp `credential_revision` đồng thời; revalidate allowlist và `data_classification` khi chọn model gắn project.
+
+### UI Completeness, Accessibility & Docs (`A06–A08`, `M06–M08`, `MA06–MA08`)
+- **`M06`/`A06` (Phase 2 UI Workflows):** Bổ sung đầy đủ luồng UI trên typed APIs: Edit Project + modal xác nhận archive, Project Allowlist remove + optional `allowed_model_ids`, Edit Target + tạo `TargetVersion` bất biến mới (no-code/JSON), Edit Provider / Replace Key / Rotate Key Encryption / Disable-Enable với confirmation dialog; phủ Playwright E2E thực tế.
+- **`M07`/`A07`/`R05` (`DropdownMenu` Keyboard/ARIA):** Bổ sung điều hướng bàn phím `ArrowUp`/`ArrowDown`/`Home`/`End`/`Enter`/`Space`/`Escape`, bỏ qua disabled item, `aria-controls` và trả focus về trigger, kiểm chứng bằng Vitest + Playwright.
+- **`M08`/`A08` (Docs Alignment):** Đồng bộ `DATA_MODEL.md` (5 providers, AES-256-GCM duy nhất, bỏ Fernet, catalog/revision, immutable target versions), `API_CONTRACT.md` (đủ routes Phase 2 thực tế), `ACCEPTANCE_CRITERIA.md` (`MA01–MA12`), `README.md`, và `CHANGELOG.md`.
+
 ## [Phase 2.1 — UI Kit & Design System Foundation] - 2026-12-22 (`feature/phase-2-project-target-provider`)
 
 ### Polish Closeout (`ADD-DR05-POLISH`, `R01–R03`, `R05`)
