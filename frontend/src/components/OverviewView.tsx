@@ -1,19 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, FolderKanban, Play, Server, Target } from "lucide-react";
+import { Activity, FolderKanban, Play, Server, Target, X } from "lucide-react";
 import { useState } from "react";
 import { apiClient, normalizeApiError } from "../api/client";
 import { messages } from "../i18n/messages";
 import { useAppStore } from "../store/useAppStore";
+import { SceneToggle, sceneBrandIcon, sceneIllustrations } from "./SceneToggle";
 import { ErrorBanner, LoadingSkeleton, PageHeader } from "./shared";
 import { Button, Card, SemanticBadge } from "./ui";
 
 export function OverviewView() {
   const queryClient = useQueryClient();
-  const { locale } = useAppStore();
+  const { locale, scene, holidayBannerDismissed, dismissHolidayBanner } = useAppStore();
+  const isChristmas = scene === "christmas";
   const t = messages[locale];
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeJob, setActiveJob] = useState<{ projectId: string; jobId: string } | null>(null);
-
   const overviewQuery = useQuery({
     queryKey: ["overview"],
     queryFn: async () => {
@@ -89,25 +90,57 @@ export function OverviewView() {
   const data = overviewQuery.data;
 
   return (
-    <div className="space-y-5">
+    <div className="mx-auto max-w-[1440px] space-y-5">
       <PageHeader
         title={t.navOverview}
         subtitle={t.judgeDefaultOffNote}
         actions={
-          <Button
-            size="sm"
-            variant="secondary"
-            data-testid="run-smoke-job"
-            onClick={() => smokeJobMutation.mutate()}
-            loading={smokeJobMutation.isPending}
-          >
-            <Play className="h-3.5 w-3.5" />
-            {t.runSmokeJob}
-          </Button>
+          <>
+            <SceneToggle />
+            <Button
+              size="sm"
+              variant="secondary"
+              data-testid="run-smoke-job"
+              onClick={() => smokeJobMutation.mutate()}
+              loading={smokeJobMutation.isPending}
+            >
+              <Play className="h-3.5 w-3.5" />
+              {t.runSmokeJob}
+            </Button>
+          </>
         }
       />
 
       <ErrorBanner message={errorMsg} />
+
+      {(!isChristmas || !holidayBannerDismissed) && (
+        <section className="scene-surface overview-scene" data-scene={scene}>
+          <div className="overview-scene-copy">
+            <div className="flex items-center gap-2.5">
+              <img
+                src={sceneBrandIcon[scene]}
+                alt=""
+                className="h-8 w-8 shrink-0 object-contain"
+              />
+              <h2>{isChristmas ? t.holidayOverviewHeading : t.defaultOverviewHeading}</h2>
+            </div>
+            <p>{isChristmas ? t.holidayOverviewBody : t.defaultOverviewBody}</p>
+          </div>
+          <div className="overview-scene-art" key={scene}>
+            <img src={sceneIllustrations[scene]} alt="" width="720" height="480" />
+          </div>
+          {isChristmas && (
+            <button
+              type="button"
+              onClick={dismissHolidayBanner}
+              aria-label={t.dismissHolidayBanner}
+              className="overview-scene-dismiss"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
+        </section>
+      )}
 
       {jobQuery.data && (
         <div

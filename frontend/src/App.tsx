@@ -7,7 +7,6 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Server,
-  ShieldCheck,
   Target,
   User,
   X,
@@ -18,6 +17,7 @@ import { LoginPage } from "./components/LoginPage";
 import { OverviewView } from "./components/OverviewView";
 import { ProjectsView } from "./components/ProjectsView";
 import { ProvidersView } from "./components/ProvidersView";
+import { sceneBrandIcon } from "./components/SceneToggle";
 import { TargetsView } from "./components/TargetsView";
 import { DropdownMenu, Select, SelectMenu, Tooltip } from "./components/ui";
 import { messages, type Locale } from "./i18n/messages";
@@ -26,8 +26,8 @@ import { useAppStore, type ThemeMode, type WorkspaceTabKind } from "./store/useA
 // Strictly dev-only lazy import; dead-code eliminated in production builds (U04, UAC04).
 const DevUiKitGallery = import.meta.env.DEV
   ? lazy(() =>
-      import("./components/dev/UiKitGallery").then((m) => ({ default: m.UiKitGallery })),
-    )
+    import("./components/dev/UiKitGallery").then((m) => ({ default: m.UiKitGallery })),
+  )
   : null;
 
 export function App() {
@@ -35,6 +35,7 @@ export function App() {
   const {
     locale,
     theme,
+    scene,
     sidebarCollapsed,
     activeProjectId,
     tabs,
@@ -182,20 +183,24 @@ export function App() {
       <aside
         data-testid="app-sidebar"
         data-collapsed={sidebarCollapsed ? "true" : "false"}
-        className={`flex shrink-0 flex-col border-r border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] transition-[width] duration-150 ${
-          sidebarCollapsed ? "w-14" : "w-60"
-        }`}
+        className={`flex shrink-0 flex-col border-r border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] transition-[width] duration-150 ${sidebarCollapsed ? "w-14" : "w-60"
+          }`}
       >
-        <div className="flex h-12 items-center justify-between border-b border-[var(--ve-border-default)] px-3">
-          <div className="flex items-center gap-2 overflow-hidden">
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[var(--ve-brand-primary)] text-white">
-              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-            </div>
-            {!sidebarCollapsed && (
+        <div
+          className={`flex h-12 items-center border-b border-[var(--ve-border-default)] px-3 ${sidebarCollapsed ? "justify-center" : "justify-between"
+            }`}
+        >
+          {!sidebarCollapsed && (
+            <div className="flex items-center gap-2 overflow-hidden">
+              <img
+                src={sceneBrandIcon[scene]}
+                alt={t.appName}
+                className="h-7 w-7 shrink-0 object-contain"
+              />
               <span className="truncate text-sm font-semibold">{t.appName}</span>
-            )}
-          </div>
-          <Tooltip content={sidebarCollapsed ? t.expandSidebar : t.collapseSidebar}>
+            </div>
+          )}
+          <Tooltip side="right" content={sidebarCollapsed ? t.expandSidebar : t.collapseSidebar}>
             <button
               type="button"
               data-testid="toggle-sidebar"
@@ -247,17 +252,15 @@ export function App() {
                 type="button"
                 data-testid={`nav-${kind}`}
                 onClick={() => handleNav(kind, key)}
-                className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors duration-150 ${
-                  isActive
-                    ? "bg-[var(--ve-bg-muted)] font-semibold text-[var(--ve-text-primary)]"
-                    : "font-medium text-[var(--ve-text-secondary)] hover:bg-[var(--ve-bg-muted)]/60 hover:text-[var(--ve-text-primary)]"
-                }`}
+                className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors duration-150 ${isActive
+                  ? "bg-[var(--ve-bg-muted)] font-semibold text-[var(--ve-text-primary)]"
+                  : "font-medium text-[var(--ve-text-secondary)] hover:bg-[var(--ve-bg-muted)]/60 hover:text-[var(--ve-text-primary)]"
+                  }`}
               >
                 <Icon
                   strokeWidth={1.75}
-                  className={`h-4 w-4 shrink-0 ${
-                    isActive ? "text-[var(--ve-text-primary)]" : "text-[var(--ve-text-muted)]"
-                  }`}
+                  className={`h-4 w-4 shrink-0 ${isActive ? "text-[var(--ve-text-primary)]" : "text-[var(--ve-text-muted)]"
+                    }`}
                   aria-hidden="true"
                 />
                 {!sidebarCollapsed && <span>{t[key]}</span>}
@@ -276,11 +279,10 @@ export function App() {
                 key={tab.id}
                 role="tab"
                 aria-selected={tab.id === activeTab?.id}
-                className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150 ${
-                  tab.id === activeTab?.id
-                    ? "border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] text-[var(--ve-text-primary)] shadow-[var(--ve-shadow-xs)]"
-                    : "border-transparent text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-subtle)] hover:text-[var(--ve-text-primary)]"
-                }`}
+                className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150 ${tab.id === activeTab?.id
+                  ? "border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] text-[var(--ve-text-primary)] shadow-[var(--ve-shadow-xs)]"
+                  : "border-transparent text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-subtle)] hover:text-[var(--ve-text-primary)]"
+                  }`}
               >
                 <button type="button" onClick={() => setActiveTab(tab.id)}>
                   {t[tab.titleKey] ?? tab.titleKey}

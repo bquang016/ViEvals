@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 480" fill="none">
+  <defs>
+    <pattern id="ink" width="9" height="11" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="3" r=".65" fill="#243d55" opacity=".24"/><circle cx="7" cy="8" r=".45" fill="#243d55" opacity=".27"/><circle cx="5" cy="11" r=".4" fill="#243d55" opacity=".2"/>
+    </pattern>
+    <pattern id="snow" width="35" height="37" patternUnits="userSpaceOnUse">
+      <circle cx="7" cy="7" r="1.2" fill="#fff9ea" opacity=".85"/><circle cx="26" cy="28" r="2" fill="#fff9ea" opacity=".8"/>
+    </pattern>
+    <clipPath id="tree"><path d="M354 67c-13 39-52 102-83 127 14 3 30 3 43 0-25 42-55 74-98 104 22 9 45 9 66 5-23 39-57 76-104 101 82 37 277 37 358 0-47-25-80-62-103-101 21 4 44 4 66-5-43-30-73-62-98-104 13 3 29 3 43 0-31-25-70-88-83-127z"/></clipPath>
+  </defs>
+  <!-- Original winter postcard: paper-cut woodland and wrapped gifts. -->
+  <path d="M62 369c9-88 64-176 154-235 66-43 134-58 200-41 106 27 195 141 238 276l-25 78H99z" fill="#a5c8df"/>
+  <path d="M62 369c9-88 64-176 154-235 66-43 134-58 200-41 106 27 195 141 238 276l-25 78H99z" fill="url(#snow)"/>
+  <circle cx="527" cy="102" r="33" fill="#fff2cb"/>
+  <path d="M29 415c96-83 167-105 262-57 57 28 113 20 165-12 67-42 144-36 239 45v55H29z" fill="#d8e6ec"/>
+  <path d="M42 446c92-47 174-43 254-12 97 37 190-8 250-25 53-15 106-9 155 22v20H42z" fill="#fff9ec"/>
+  <!-- Distant fir silhouettes -->
+  <g fill="#6f9caa">
+    <path d="m110 201-36 80h15l-31 60h43v50h17v-50h43l-31-60h15z"/>
+    <path d="m602 223-29 64h10l-27 52h35v52h17v-52h35l-27-52h11z"/>
+    <path d="m165 256-22 45h8l-20 40h27v37h12v-37h27l-20-40h8z"/>
+  </g>
+  <path d="M357 390v55" stroke="#28473f" stroke-width="19" stroke-linecap="round"/>
+  <!-- Thick sculpted boughs, with alternating ink halves -->
+  <path d="M354 67c-13 39-52 102-83 127 14 3 30 3 43 0-25 42-55 74-98 104 22 9 45 9 66 5-23 39-57 76-104 101 82 37 277 37 358 0-47-25-80-62-103-101 21 4 44 4 66-5-43-30-73-62-98-104 13 3 29 3 43 0-31-25-70-88-83-127z" fill="#39776e" stroke="#254b48" stroke-width="2.5" stroke-linejoin="round"/>
+  <g clip-path="url(#tree)">
+    <path d="M350 61c-5 100-2 147 6 209 5 53 4 103-6 166H157V60z" fill="#78a99b"/>
+    <path d="M350 61c-5 100-2 147 6 209 5 53 4 103-6 166H157V60z" fill="url(#ink)" opacity=".68"/>
+    <path d="M271 191c48 18 118 25 180-2m-237 106c79 22 198 25 292-2" stroke="#254b48" stroke-width="3.5" stroke-linecap="round"/>
+    <path d="M287 165c54 24 98 26 152 9M252 261c72 39 146 46 229 10M205 371c109 54 228 42 317-5" stroke="#fff0d0" stroke-width="15" stroke-linecap="round"/>
+    <path d="M287 165c54 24 98 26 152 9M252 261c72 39 146 46 229 10M205 371c109 54 228 42 317-5" stroke="#c9aa92" stroke-width="1.4" stroke-linecap="round" stroke-dasharray="1 7"/>
+    <path d="M313 220c55 21 90 24 119 12M269 326c66 38 145 38 201 13" stroke="#284c48" stroke-width="2" stroke-linecap="round"/>
+  </g>
+  <!-- Baubles -->
+  <g stroke="#264c48" stroke-width="1.5">
+    <circle cx="322" cy="190" r="10" fill="#ecba51"/><circle cx="391" cy="206" r="12" fill="#d47e68"/>
+    <circle cx="303" cy="281" r="12" fill="#d47e68"/><circle cx="365" cy="303" r="13" fill="#ecba51"/><circle cx="444" cy="282" r="10" fill="#b9b9e8"/>
+    <circle cx="250" cy="374" r="11" fill="#b9b9e8"/><circle cx="320" cy="394" r="12" fill="#d47e68"/><circle cx="403" cy="399" r="13" fill="#ecba51"/><circle cx="468" cy="384" r="11" fill="#d47e68"/>
+  </g>
+  <g fill="#fff3cc"><circle cx="319" cy="186" r="2.8"/><circle cx="387" cy="201" r="3"/><circle cx="300" cy="277" r="3"/><circle cx="361" cy="299" r="3"/><circle cx="441" cy="279" r="2.5"/><circle cx="317" cy="390" r="3"/><circle cx="399" cy="395" r="3"/></g>
+  <path d="m357 32 12 28 30 4-23 20 6 30-25-16-25 16 6-30-23-20 30-4z" fill="#dca73f" stroke="#5c5039" stroke-width="2" stroke-linejoin="round"/>
+  <path d="m357 32 12 28 30 4-42 11-12-15z" fill="#f8d474"/>
+  <!-- Gift boxes -->
+  <g stroke="#334b55" stroke-width="2" stroke-linejoin="round">
+    <path d="M103 365h105v79H103z" fill="#d47e68"/><path d="m208 365 25-13v77l-25 15z" fill="#ab584f"/><path d="m103 365 25-13h105l-25 13z" fill="#e5a08b"/>
+    <path d="M143 365h21v79h-21z" fill="#fff0d0"/><path d="m143 365 25-13h21l-25 13z" fill="#f5deb2"/>
+    <path d="M154 365c-32 0-45-30-23-29 13 0 21 13 23 29 4-16 18-28 30-24 12 4 3 21-30 24z" fill="#fff0d0"/>
+    <path d="M468 380h112v64H468z" fill="#b0afe5"/><path d="m580 380 27-14v63l-27 15z" fill="#8483bd"/><path d="m468 380 27-14h112l-27 14z" fill="#d1ccef"/>
+    <path d="M514 380h20v64h-20z" fill="#edba51"/><path d="m514 380 27-14h20l-27 14z" fill="#f9d787"/>
+    <path d="M524 380c-33-1-40-24-26-27 12-3 21 10 26 27 5-17 19-30 30-26 15 6 0 26-30 26z" fill="#edba51"/>
+    <path d="M574 406h64v38h-64z" fill="#edba51"/><path d="m638 406 16-8v37l-16 9z" fill="#c89435"/><path d="m574 406 16-8h64l-16 8z" fill="#f8d787"/>
+    <path d="M600 406h10v38h-10z" fill="#e9eedf"/>
+  </g>
+  <path d="M121 104v25m-12-12h24M584 157v30m-15-15h30M188 163v19m-9-9h18M649 286v21m-10-10h20" stroke="#fff9ec" stroke-width="3" stroke-linecap="round"/>
+  <path d="M48 451h630" stroke="#547481" stroke-width="1.5" stroke-linecap="round"/>
+</svg>

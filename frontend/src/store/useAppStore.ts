@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { Locale } from "../i18n/messages";
 
 export type ThemeMode = "system" | "light";
+export type WorkspaceScene = "default" | "christmas";
 
 export type WorkspaceTabKind = "overview" | "projects" | "targets" | "providers";
 
@@ -14,6 +15,17 @@ export interface WorkspaceTab {
 }
 
 export const THEME_STORAGE_KEY = "vieval_theme_mode";
+const SCENE_STORAGE_KEY = "vieval_login_scene";
+const HOLIDAY_DISMISSED_KEY = "vieval_holiday_banner_dismissed";
+
+function loadInitialScene(): WorkspaceScene {
+  if (typeof window === "undefined") return "christmas";
+  return window.localStorage.getItem(SCENE_STORAGE_KEY) === "default" ? "default" : "christmas";
+}
+
+function loadHolidayDismissed(): boolean {
+  return typeof window !== "undefined" && window.localStorage.getItem(HOLIDAY_DISMISSED_KEY) === "1";
+}
 
 export function normalizeThemeMode(raw: string | null | undefined): ThemeMode {
   if (raw === "light") return "light";
@@ -43,6 +55,8 @@ const DEFAULT_OVERVIEW_TAB: WorkspaceTab = {
 interface AppState {
   locale: Locale;
   theme: ThemeMode;
+  scene: WorkspaceScene;
+  holidayBannerDismissed: boolean;
   csrfToken: string | null;
   sidebarCollapsed: boolean;
   activeProjectId: string | null;
@@ -50,6 +64,8 @@ interface AppState {
   activeTabId: string;
   setLocale: (locale: Locale) => void;
   setTheme: (theme: ThemeMode) => void;
+  setScene: (scene: WorkspaceScene) => void;
+  dismissHolidayBanner: () => void;
   setCsrfToken: (token: string | null) => void;
   toggleSidebar: () => void;
   setActiveProjectId: (projectId: string | null) => void;
@@ -62,6 +78,8 @@ interface AppState {
 export const useAppStore = create<AppState>((set) => ({
   locale: "vi",
   theme: loadInitialTheme(),
+  scene: loadInitialScene(),
+  holidayBannerDismissed: loadHolidayDismissed(),
   csrfToken: null,
   sidebarCollapsed: false,
   activeProjectId: null,
@@ -74,6 +92,17 @@ export const useAppStore = create<AppState>((set) => ({
       window.localStorage.setItem(THEME_STORAGE_KEY, normalized);
     }
     set({ theme: normalized });
+  },
+  setScene: (scene) => {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(SCENE_STORAGE_KEY, scene);
+      if (scene === "christmas") window.localStorage.removeItem(HOLIDAY_DISMISSED_KEY);
+    }
+    set({ scene, ...(scene === "christmas" ? { holidayBannerDismissed: false } : {}) });
+  },
+  dismissHolidayBanner: () => {
+    if (typeof window !== "undefined") window.localStorage.setItem(HOLIDAY_DISMISSED_KEY, "1");
+    set({ holidayBannerDismissed: true });
   },
   setCsrfToken: (csrfToken) => set({ csrfToken }),
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),

@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 480" fill="none">
+  <defs>
+    <pattern id="grain" width="11" height="13" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="3" r=".65" fill="#273665" opacity=".24"/><circle cx="8" cy="9" r=".45" fill="#273665" opacity=".3"/><circle cx="4" cy="12" r=".35" fill="#273665" opacity=".25"/>
+    </pattern>
+    <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+      <path d="M0 0v7" stroke="#314a88" stroke-opacity=".23"/>
+    </pattern>
+  </defs>
+  <!-- An editorial still life of evaluation tools, printed in a limited ink palette. -->
+  <path d="M40 388C50 287 133 182 255 117c64-34 124-60 207-52 116 11 195 95 202 210 4 65-22 128-71 167H75z" fill="#c5c8f7"/>
+  <path d="M40 388C50 287 133 182 255 117c64-34 124-60 207-52 116 11 195 95 202 210 4 65-22 128-71 167H75z" fill="url(#grain)" opacity=".55"/>
+  <path d="M25 442h678" stroke="#2e3657" stroke-width="2" stroke-linecap="round"/>
+  <path d="M90 442c36-24 91-34 158-23 47 7 63 19 102 23H90z" fill="#b6b8eb"/>
+  <!-- Folder behind the score sheet -->
+  <g transform="rotate(-10 237 270)">
+    <path d="M104 166h105l25 24h128v192H104z" fill="#2c4184" stroke="#233668" stroke-width="2.5" stroke-linejoin="round"/>
+    <path d="M104 195h256v187H104z" fill="#556ec6" stroke="#233668" stroke-width="2.5" stroke-linejoin="round"/>
+    <path d="M110 201h244v174H110z" fill="url(#grain)"/>
+    <path d="M125 215h69" stroke="#e7e8ff" stroke-width="3" stroke-linecap="round"/>
+  </g>
+  <!-- Secondary test card -->
+  <g transform="rotate(12 498 254)">
+    <rect x="401" y="117" width="177" height="248" rx="12" fill="#24366d"/>
+    <rect x="391" y="107" width="177" height="248" rx="12" fill="#f9eedb" stroke="#283b70" stroke-width="2.5"/>
+    <path d="M412 132h135" stroke="#283b70" stroke-width="2"/>
+    <circle cx="421" cy="153" r="5" fill="#d88c66"/><path d="M434 153h94" stroke="#a1a5b6" stroke-width="3" stroke-linecap="round"/>
+    <path d="M413 292h134M418 278v-48m28 48v-81m28 81v-61m28 61v-105m28 105v-91" stroke="#b6b9d7" stroke-width="1"/>
+    <path d="M416 274h15v-41h-15zm28 0h15v-64h-15zm28 0h15v-51h-15zm28 0h15v-81h-15zm28 0h15v-62h-15z" fill="#6276be"/>
+    <path d="m419 230 35-24 27 12 27-35 27 18" stroke="#263a76" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M413 315h89m-89 12h59" stroke="#a5a2a1" stroke-width="3" stroke-linecap="round"/>
+  </g>
+  <!-- Main evaluation sheet -->
+  <g transform="rotate(-4 316 256)">
+    <rect x="217" y="97" width="218" height="282" rx="13" fill="#253569"/>
+    <rect x="207" y="88" width="218" height="282" rx="13" fill="#fff9ec" stroke="#263963" stroke-width="2.5"/>
+    <rect x="267" y="75" width="98" height="29" rx="7" fill="#edb944" stroke="#263963" stroke-width="2.5"/>
+    <circle cx="316" cy="89" r="4" fill="#263963"/>
+    <path d="M232 128h112m-112 12h74" stroke="#263963" stroke-width="3" stroke-linecap="round"/>
+    <path d="M232 153h168" stroke="#d8d6d8" stroke-width="1.5"/>
+    <g stroke-linecap="round" stroke-linejoin="round">
+      <rect x="233" y="174" width="29" height="29" rx="5" fill="#d6e9d8" stroke="#43785f" stroke-width="1.5"/>
+      <path d="m240 188 6 6 10-12" stroke="#43785f" stroke-width="3"/>
+      <path d="M274 184h99m-99 10h71" stroke="#afb0bb" stroke-width="3"/>
+      <rect x="233" y="222" width="29" height="29" rx="5" fill="#d6e9d8" stroke="#43785f" stroke-width="1.5"/>
+      <path d="m240 236 6 6 10-12" stroke="#43785f" stroke-width="3"/>
+      <path d="M274 232h113m-113 10h83" stroke="#afb0bb" stroke-width="3"/>
+      <rect x="233" y="270" width="29" height="29" rx="5" fill="#f5d8ca" stroke="#b66b56" stroke-width="1.5"/>
+      <path d="m241 278 13 13m0-13-13 13" stroke="#b66b56" stroke-width="2.5"/>
+      <path d="M274 280h92m-92 10h55" stroke="#afb0bb" stroke-width="3"/>
+    </g>
+    <path d="M232 323h168M232 340h64" stroke="#d8d6d8" stroke-width="2" stroke-linecap="round"/>
+  </g>
+  <!-- Magnifying lens -->
+  <g transform="rotate(-32 480 319)">
+    <rect x="467" y="345" width="27" height="95" rx="13" fill="#263963" stroke="#263963" stroke-width="2"/>
+    <rect x="474" y="356" width="13" height="69" rx="6.5" fill="#637bc6"/>
+    <circle cx="480" cy="299" r="66" fill="#263963"/>
+    <circle cx="480" cy="295" r="60" fill="#edb944" stroke="#263963" stroke-width="2"/>
+    <circle cx="480" cy="295" r="47" fill="#e1e7eb" fill-opacity=".94" stroke="#263963" stroke-width="2"/>
+    <path d="M443 290a38 38 0 0 1 38-33" stroke="#fff9ec" stroke-width="5" stroke-linecap="round"/>
+    <path d="m460 296 15 15 27-30" stroke="#44735b" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <!-- Pencil and small ink accents -->
+  <g transform="rotate(15 149 382)">
+    <path d="M85 373h123v16H85l-27-8z" fill="#e9ae3e" stroke="#263963" stroke-width="2" stroke-linejoin="round"/>
+    <path d="m58 381 10-3v6z" fill="#263963"/><path d="M85 373v16l-27-8z" fill="#f9e3b8" stroke="#263963" stroke-width="1.5"/>
+    <path d="M190 373h18a8 8 0 0 1 0 16h-18z" fill="#d88c66" stroke="#263963" stroke-width="2"/>
+    <path d="M91 381h94" stroke="#a66c27" stroke-width="1.5"/>
+  </g>
+  <path d="M112 90v36m-18-18h36M622 128v30m-15-15h30M611 366v22m-11-11h22" stroke="#263963" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="161" cy="75" r="6" fill="#edb944"/><circle cx="603" cy="208" r="5" fill="#edb944"/>
+  <path d="M549 416h65m-48-9h34" stroke="#263963" stroke-width="2" stroke-linecap="round" opacity=".7"/>
+</svg>
