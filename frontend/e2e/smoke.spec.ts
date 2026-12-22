@@ -1,17 +1,16 @@
 import { expect, test } from "@playwright/test";
 
-test("Phase 1 end-to-end smoke: Light/System rendered style, login, /me, mock job", async ({
+test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sidebar/Tabs, Project, Target, DeepSeek Provider & Smoke Job", async ({
   page,
 }) => {
   const username = process.env.E2E_USERNAME || "phase1_smoke_admin";
   const password = process.env.E2E_PASSWORD || "Phase1SmokePass!99";
 
-  // Start with OS light mode
+  // 1) Verify Light / System actual rendered styles on Login Page (no manual dark)
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/");
-  await expect(page.getByText("ViEvals — Khung Kỹ Thuật Phase 1")).toBeVisible();
+  await expect(page.getByText("Đăng nhập vào workspace")).toBeVisible();
 
-  // F07 / FA06 Revised v2: ONLY system & light options (no manual dark)
   const themeSelect = page.getByLabel("Giao diện");
   const options = await themeSelect.locator("option").evaluateAll((els) =>
     els.map((el) => (el as HTMLOptionElement).value),
@@ -21,29 +20,57 @@ test("Phase 1 end-to-end smoke: Light/System rendered style, login, /me, mock jo
   const mainEl = page.locator("main");
   const lightBg = await mainEl.evaluate((el) => getComputedStyle(el).backgroundColor);
 
-  // Switch OS to dark while theme = system -> actual rendered background changes to dark
   await page.emulateMedia({ colorScheme: "dark" });
   await expect
     .poll(() => mainEl.evaluate((el) => getComputedStyle(el).backgroundColor))
     .not.toBe(lightBg);
-  const darkBg = await mainEl.evaluate((el) => getComputedStyle(el).backgroundColor);
-  expect(darkBg).not.toBe(lightBg);
 
-  // Switch selector to Light while OS is still dark -> actual rendered background reverts to light
   await themeSelect.selectOption("light");
   await expect
     .poll(() => mainEl.evaluate((el) => getComputedStyle(el).backgroundColor))
     .toBe(lightBg);
 
-  // Login, verify /me, enqueue mock job -> persisted completed result
+  // 2) Login via Split 2-column Login Page
   await page.fill('input[name="username"]', username);
   await page.fill('input[name="password"]', password);
   await page.click('button[type="submit"]');
-
   await expect(page.getByTestId("signed-in-user")).toContainText(username);
 
+  // 3) Sidebar collapse 240px <-> 56px
+  const sidebar = page.getByTestId("app-sidebar");
+  await expect(sidebar).toHaveAttribute("data-collapsed", "false");
+  await page.getByTestId("toggle-sidebar").click();
+  await expect(sidebar).toHaveAttribute("data-collapsed", "true");
+  await page.getByTestId("toggle-sidebar").click();
+  await expect(sidebar).toHaveAttribute("data-collapsed", "false");
+
+  // 4) Run Phase 1 Smoke Mock Job from Overview
   await page.getByTestId("run-smoke-job").click();
   await expect(page.getByTestId("mock-job-status")).toContainText("completed", {
     timeout: 15_000,
   });
+
+  // 5) Open Projects IDE Tab & create project with FoodGo Langflow template
+  await page.getByTestId("nav-projects").click();
+  await page.getByTestId("open-create-project").click();
+  const uniqueSlug = `e2e-foodgo-${Date.now()}`;
+  await page.fill('input[name="project_name"]', "E2E FoodGo Project");
+  await page.fill('input[name="project_slug"]', uniqueSlug);
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByRole("button", { name: "E2E FoodGo Project" })).toBeVisible();
+
+  // 6) Open Targets IDE Tab & create synthetic REST target
+  await page.getByTestId("nav-targets").click();
+  await page.getByTestId("open-create-target").click();
+  await page.fill('input[name="target_name"]', "E2E Synthetic REST");
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByText("E2E Synthetic REST")).toBeVisible();
+
+  // 7) Open Shared Providers IDE Tab & create DeepSeek provider profile (no live cloud calls)
+  await page.getByTestId("nav-providers").click();
+  await page.getByTestId("open-create-provider").click();
+  await page.fill('input[name="provider_name"]', "E2E DeepSeek Local");
+  await page.selectOption('select[name="provider_type"]', "deepseek");
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByText("E2E DeepSeek Local").first()).toBeVisible();
 });

@@ -2,6 +2,15 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 2 — Project, Target & Provider Management] - 2026-12-22 (`feature/phase-2-project-target-provider`)
+
+### Added
+- **Official DR-05 UI (`P2.1`):** Triển khai giao diện chính thức theo hướng **AI Eval Precision** (Neutral Slate + Cobalt Blue `#2563EB`, `Inter` + `IBM Plex Mono`, `shadcn/ui` Radix + `TanStack Table v8` + `Lucide icons`, Balanced-Compact `36–40px`), Split 2-column Login local-only, Collapsible Sidebar (`240px↔56px`), IDE-style Workspace Tab Bar (`UX03`), `VI/EN`, chỉ `Light`/`System` (`ADD-UX02-V2`), và WCAG AA Semantic Verdict Badges.
+- **Project Management (`P2.2`):** CRUD & soft-archive Project, templates (`blank`, `foodgo_langflow`, `synthetic_json_rest`), Import JSON config preview/commit fail-closed, per-project provider allowlist & data classification enforcement, và Workspace Overview đọc dữ liệu thực từ PostgreSQL.
+- **Targets & Immutable TargetVersions (`P2.3`, `P2.4`):** Hỗ trợ đa Target (`chatbot`/`agent`/`rag`/`workflow`), REST & Langflow adapters (`vieval_core.target_adapters`) qua HTTPX async với SSRF/DNS-rebinding/redirect guard (`vieval_core.network_guard`) và app-owned safe retry; phiên bản `TargetVersion` bất biến kèm SHA-256 `config_hash` và kiểm tra kết nối.
+- **Shared Provider Profiles & Dynamic Model Discovery (`P2.5`, `P2.6`, `P2.10–P2.12`):** Hỗ trợ đủ 5 loại provider first-class (`openai`, `anthropic`, `gemini`, **`deepseek`**, `openai_compatible`), AES-256-GCM encrypted credentials + key rotation, Dynamic Model Discovery theo schema riêng từng provider (pagination, deduplication, error/unsupported handling), Searchable Model Selector chỉ chọn model đã discover (không hardcode/không nhập tay), per-profile cache & invalidation khi đổi key/endpoint, phân biệt `Discovered` vs `Inference Verified`, Health Check history có fee warning & chính sách `$0` chặn gọi cloud ngoài.
+- **Database, Audit & Verification (`P2.7`, `P2.8`, `P2.9`):** Alembic migration `0002_phase2_ptp` bảo toàn dữ liệu Phase 1, bảng `audit_logs` append-only đã mask secret/PII, tái sinh OpenAPI TS client, cập nhật `ADR-0002`/`DECISION_REGISTER.md`/`ACCEPTANCE_CRITERIA.md` (`P2-AC01–P2-AC33`).
+
 ## [Phase 1 Remediation — Foundation Hardening & Regression Verification] - 2026-12-22 (`feature/phase-1-foundation`)
 
 ### Security & Reliability Hardening (`F01–F09`, `FA01–FA10`)

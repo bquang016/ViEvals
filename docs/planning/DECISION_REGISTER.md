@@ -270,6 +270,8 @@
 | **`DR-03D`** | OpenAPI TS Client (`AR17`) | Chốt **`openapi-typescript` + typed HTTP client** tích hợp cookie auth, CSRF header và error wrapper chuẩn hóa. | [0002-pending-tech-decisions.md](../architecture/adr/0002-pending-tech-decisions.md) |
 | **`ADD-R10`** | Onboarding Dự Án Công Ty (`FIN25`, `R10`) | Cho phép tích hợp dự án công ty (ví dụ tuần 2–3 nếu đủ điều kiện) theo **Onboarding Workstream linh hoạt** ngay khi có quyền truy cập, tài liệu, data policy và adapter phù hợp (REST/Langflow), không bắt buộc chờ tới Phase 9; không tự mở scope hay tiếp cận dữ liệu công ty khi chưa cấp quyền. | [ROADMAP.md](../product/ROADMAP.md), [PHASE_PLAN.md](./PHASE_PLAN.md) |
 | **`ADD-UX02-V2`** | Chế độ Giao diện Light/System (`UX02`, `F07`, `FA06` — duyệt tại Phase 1 Remediation Revised v2) | Giữ nguyên bản ghi gốc `UX02` trong lịch sử quyết định; bổ sung quy định thực thi hiện hành: UI **chỉ cung cấp 2 lựa chọn `Light` và `System`** (bỏ tùy chọn `Dark` thủ công). Chế độ `System` tự động theo dõi `prefers-color-scheme` của OS (có thể tự chuyển dark khi OS chọn dark); cấu hình cũ `"dark"` tự động migrate sang `"system"`; Tailwind v4 `@custom-variant dark` bám `data-theme="dark"`. | [ACCEPTANCE_CRITERIA.md](./ACCEPTANCE_CRITERIA.md), `frontend/src/store/useAppStore.ts`, `frontend/src/index.css` |
+| **`DR-05`** | Visual Design & Component Library (`AR07`, `FIN19`, `SUP-R2-UX` — user chốt trực tiếp HITL sau phiên Mobbin) | Chốt **Hướng A (AI Eval Precision)**, **`shadcn/ui` (Radix UI) + `TanStack Table v8` + `Lucide icons`**, Collapsible Sidebar (`240px↔56px`) + IDE Workspace Tab Bar, Neutral Slate + Cobalt Blue (`#2563EB`), **`Inter` + `IBM Plex Mono`**, chỉ `Light`/`System`, Split 2-col Login local-only, Balanced-Compact (`36–40px`). | [0002-pending-tech-decisions.md](../architecture/adr/0002-pending-tech-decisions.md) |
+| **`DR-04-P2`** | Provider Adapters & `$0` Guard Phase 2 (`P13`, `FIN01–05`, `P2.5`, `P2.10–12`) | `DR04-A`: 5 provider first-class (`openai`, `anthropic`, `gemini`, `deepseek`, `openai_compatible`) kèm Dynamic Model Discovery (không hardcode model list, không nhập tay ID tùy ý); `DR04-B`: chỉ mock/local đã xác minh không phát sinh cloud/phí; `DR04-C`: ngân sách Phase 2 = `$0`, cấm gọi live cloud API. Live cloud allowlist & live smoke budget giữ **Pending**. | [0002-pending-tech-decisions.md](../architecture/adr/0002-pending-tech-decisions.md) |
 
 ---
 
@@ -294,6 +296,6 @@ Các mục sau đây **vẫn ở trạng thái Pending** đúng theo phase liên
 
 | DR-ID | Chủ đề | Trạng thái | Thời điểm cần chốt |
 | :--- | :--- | :--- | :--- |
-| `DR-04` | Danh sách Provider/Model được công ty cho phép & ngân sách Live Smoke (`P13`, `FIN14`) | **Pending** | Trước Phase 2 / Phase 5 |
-| `DR-05` | Visual Design & Component Library (`AR07`, `FIN19`, `SUP-R2-UX`) — chốt riêng cùng Antigravity + MCP Mobbin | **Pending** | Trước khi code UI (Phase 1/2) |
-| `DR-06` | Target JSON AI độc lập cho demo reuse (`FIN09`) & Quality Gate cụ thể từng project (`MET11`) | **Pending** | Trước Phase 4 / Phase 7 |
+| `DR-04` | Live Cloud Provider/Model Allowlist & Ngân sách Live Smoke Test (`P13`, `FIN14`) *(Phase 2 đã chốt phạm vi `$0` / 5 adapters mock-only)* | **Pending (Live Scope)** | Trước Phase 5 Live Smoke |
+| `DR-05` | Visual Design & Component Library (`AR07`, `FIN19`, `SUP-R2-UX`) | **Accepted (Phase 2)** | Đã chốt & triển khai |
+| `DR-06` | Target JSON AI thật độc lập cho demo reuse (`FIN09`) & Quality Gate cụ thể từng project (`MET11`) | **Pending** | Trước Phase 4 / Phase 7 |

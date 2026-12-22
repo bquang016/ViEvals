@@ -3,11 +3,21 @@ import type { Locale } from "../i18n/messages";
 
 export type ThemeMode = "system" | "light";
 
+export type WorkspaceTabKind = "overview" | "projects" | "targets" | "providers";
+
+export interface WorkspaceTab {
+  id: string;
+  kind: WorkspaceTabKind;
+  titleKey: string;
+  projectId?: string;
+  closable: boolean;
+}
+
 export const THEME_STORAGE_KEY = "vieval_theme_mode";
 
 export function normalizeThemeMode(raw: string | null | undefined): ThemeMode {
   if (raw === "light") return "light";
-  // Legacy "dark" preference or unknown values migrate cleanly to "system" (F07 Revised v2).
+  // Legacy "dark" preference or unknown values migrate cleanly to "system" (ADD-UX02-V2).
   return "system";
 }
 
@@ -23,19 +33,40 @@ function loadInitialTheme(): ThemeMode {
   return normalized;
 }
 
+const DEFAULT_OVERVIEW_TAB: WorkspaceTab = {
+  id: "overview",
+  kind: "overview",
+  titleKey: "navOverview",
+  closable: false,
+};
+
 interface AppState {
   locale: Locale;
   theme: ThemeMode;
   csrfToken: string | null;
+  sidebarCollapsed: boolean;
+  activeProjectId: string | null;
+  tabs: WorkspaceTab[];
+  activeTabId: string;
   setLocale: (locale: Locale) => void;
   setTheme: (theme: ThemeMode) => void;
   setCsrfToken: (token: string | null) => void;
+  toggleSidebar: () => void;
+  setActiveProjectId: (projectId: string | null) => void;
+  openTab: (tab: WorkspaceTab) => void;
+  closeTab: (tabId: string) => void;
+  setActiveTab: (tabId: string) => void;
+  resetWorkspace: () => void;
 }
 
 export const useAppStore = create<AppState>((set) => ({
   locale: "vi",
   theme: loadInitialTheme(),
   csrfToken: null,
+  sidebarCollapsed: false,
+  activeProjectId: null,
+  tabs: [DEFAULT_OVERVIEW_TAB],
+  activeTabId: DEFAULT_OVERVIEW_TAB.id,
   setLocale: (locale) => set({ locale }),
   setTheme: (theme) => {
     const normalized = normalizeThemeMode(theme);
@@ -45,4 +76,33 @@ export const useAppStore = create<AppState>((set) => ({
     set({ theme: normalized });
   },
   setCsrfToken: (csrfToken) => set({ csrfToken }),
+  toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
+  setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
+  openTab: (tab) =>
+    set((s) => {
+      const exists = s.tabs.some((t) => t.id === tab.id);
+      return {
+        tabs: exists ? s.tabs : [...s.tabs, tab],
+        activeTabId: tab.id,
+      };
+    }),
+  closeTab: (tabId) =>
+    set((s) => {
+      const target = s.tabs.find((t) => t.id === tabId);
+      if (!target || !target.closable) return s;
+      const nextTabs = s.tabs.filter((t) => t.id !== tabId);
+      const nextActive =
+        s.activeTabId === tabId
+          ? (nextTabs[nextTabs.length - 1]?.id ?? DEFAULT_OVERVIEW_TAB.id)
+          : s.activeTabId;
+      return { tabs: nextTabs, activeTabId: nextActive };
+    }),
+  setActiveTab: (activeTabId) => set({ activeTabId }),
+  resetWorkspace: () =>
+    set({
+      csrfToken: null,
+      activeProjectId: null,
+      tabs: [DEFAULT_OVERVIEW_TAB],
+      activeTabId: DEFAULT_OVERVIEW_TAB.id,
+    }),
 }));
