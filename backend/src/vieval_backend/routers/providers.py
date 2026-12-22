@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 import httpx
@@ -61,10 +61,24 @@ def _get_owned_provider(provider_id: str, db: Session, user: User) -> ProviderPr
     return prov
 
 
+_CATALOG_TTL = timedelta(hours=24)
+
+
 def _is_catalog_stale(prov: ProviderProfile) -> bool:
+    if not prov.is_enabled:
+        return True
     if not prov.discovered_catalog_json:
         return True
-    return prov.catalog_credential_revision != prov.credential_revision
+    if prov.catalog_credential_revision != prov.credential_revision:
+        return True
+    if prov.catalog_refreshed_at is None:
+        return True
+    refreshed = prov.catalog_refreshed_at
+    if refreshed.tzinfo is None:
+        refreshed = refreshed.replace(tzinfo=UTC)
+    if (datetime.now(UTC) - refreshed) > _CATALOG_TTL:
+        return True
+    return False
 
 
 def _serialize_provider(prov: ProviderProfile) -> ProviderProfileResponse:
@@ -279,6 +293,10 @@ def update_provider(
         prov.name = payload.name
     if payload.is_enabled is not None:
         prov.is_enabled = payload.is_enabled
+        if not payload.is_enabled:
+            prov.catalog_credential_revision = None
+            if prov.selected_model_id:
+                prov.selected_model_verification = "stale"
     if payload.base_url is not None and payload.base_url.strip() != prov.base_url:
         prov.base_url = payload.base_url.strip()
         invalidate_catalog = True
@@ -305,8 +323,9 @@ def update_provider(
         invalidate_catalog = True
 
     if invalidate_catalog:
-        # Increment credential_revision so cached catalog & selected model become stale (P2.12)
+        # Increment credential_revision so cached catalog & selected model become stale (P2.12, M05)
         prov.credential_revision += 1
+        prov.catalog_credential_revision = None
         if prov.selected_model_id:
             prov.selected_model_verification = "stale"
 
@@ -412,14 +431,38 @@ async def refresh_provider_models(
             message="Cannot discover models on a disabled provider profile.",
         )
 
+    start_revision = prov.credential_revision
     client = _build_provider_client(request, prov, secret_store)
     result = await client.list_models()
     now = datetime.now(UTC)
 
+    # Re-read provider state to detect concurrent credential/endpoint changes (M05/A05)
+    db.refresh(prov)
+    if not prov.is_enabled or prov.credential_revision != start_revision:
+        prov.catalog_credential_revision = None
+        if prov.selected_model_id:
+            prov.selected_model_verification = "stale"
+        db.commit()
+        db.refresh(prov)
+        return ProviderCatalogResponse(
+            provider_profile_id=prov.id,
+            status="stale",
+            credential_revision=prov.credential_revision,
+            is_stale=True,
+            provenance=result.provenance,
+            refreshed_at=prov.catalog_refreshed_at,
+            models=[],
+            error_code="CATALOG_REVISION_CONFLICT",
+            error_message=(
+                "Provider credentials, endpoint, or enabled state changed during refresh; "
+                "catalog invalidated, retry discovery."
+            ),
+        )
+
     if result.status == "ok":
         serialized_models = [m.model_dump() for m in result.models]
         prov.discovered_catalog_json = json.dumps(serialized_models)
-        prov.catalog_credential_revision = prov.credential_revision
+        prov.catalog_credential_revision = start_revision
         prov.catalog_provenance = result.provenance
         prov.catalog_refreshed_at = now
         # Do NOT auto-switch if previously selected model disappeared; mark stale/unavailable
@@ -428,6 +471,8 @@ async def refresh_provider_models(
             if prov.selected_model_id not in discovered_ids:
                 prov.selected_model_verification = "stale"
     else:
+        # Fail closed: failed/empty/unsupported refresh invalidates prior cached catalog (M05)
+        prov.catalog_credential_revision = None
         prov.catalog_provenance = result.provenance
         if prov.selected_model_id:
             prov.selected_model_verification = "stale"
@@ -502,9 +547,18 @@ def select_provider_model(
             message="Selected model is not eligible for evaluation/generation.",
         )
 
-    # Optional project allowlist enforcement when project_id is provided (P2-AC17, P2-AC29)
+    # Optional project allowlist & data classification revalidation (P2-AC17, P2-AC29, M05)
     if payload.project_id:
-        get_owned_project(payload.project_id, db, user)
+        project = get_owned_project(payload.project_id, db, user)
+        if (
+            project.data_classification == "restricted"
+            and prov.data_classification == "external_restricted"
+        ):
+            raise AppError(
+                status_code=403,
+                code="DATA_POLICY_CONFLICT",
+                message="Restricted project cannot use an external_restricted provider profile.",
+            )
         allow_row = db.scalar(
             select(ProjectProviderAllowlist).where(
                 ProjectProviderAllowlist.project_id == payload.project_id,
@@ -555,9 +609,17 @@ async def run_provider_health_check(
     auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
     secret_store: Annotated[AesGcmSecretStore, Depends(get_secret_store)],
 ) -> ProviderHealthCheckResponse:
-    """Run sanitized health check & append history; enforces fee warning and $0 guard (P2.6)."""
+    """Run sanitized health check & append history; enforces fee warning and $0 guard."""
     user, _ = auth
     prov = _get_owned_provider(provider_id, db, user)
+    if not prov.is_enabled:
+        raise AppError(
+            status_code=400,
+            code="PROVIDER_DISABLED",
+            message="Cannot run health check on a disabled provider profile.",
+        )
+
+    start_revision = prov.credential_revision
     client = _build_provider_client(request, prov, secret_store)
     outcome, discovery = await client.health_check(
         mode=payload.mode,
@@ -573,16 +635,41 @@ async def run_provider_health_check(
         )
 
     now = datetime.now(UTC)
+    db.refresh(prov)
+    if not prov.is_enabled or prov.credential_revision != start_revision:
+        prov.catalog_credential_revision = None
+        if prov.selected_model_id:
+            prov.selected_model_verification = "stale"
+        db.commit()
+        raise AppError(
+            status_code=409,
+            code="PROVIDER_REVISION_CHANGED",
+            message="Provider configuration changed during health check; retry after refresh.",
+        )
+
     if discovery is not None and discovery.status == "ok":
         prov.discovered_catalog_json = json.dumps([m.model_dump() for m in discovery.models])
-        prov.catalog_credential_revision = prov.credential_revision
+        prov.catalog_credential_revision = start_revision
         prov.catalog_provenance = discovery.provenance
         prov.catalog_refreshed_at = now
+        if prov.selected_model_id and outcome.status == "model_unavailable":
+            prov.selected_model_verification = "stale"
+    else:
+        # Fail closed when health check cannot confirm fresh catalog (M05)
+        prov.catalog_credential_revision = None
+        if prov.selected_model_id:
+            prov.selected_model_verification = "stale"
 
     prov.last_health_status = outcome.status
     prov.last_health_checked_at = now
     if outcome.status == "healthy" and prov.selected_model_id:
         prov.selected_model_verification = outcome.verification_level
+    elif outcome.status != "healthy" and prov.selected_model_id:
+        prov.selected_model_verification = (
+            "discovered"
+            if outcome.verification_level == "discovered" and outcome.status != "model_unavailable"
+            else "stale"
+        )
 
     hist = ProviderHealthCheck(
         provider_profile_id=prov.id,

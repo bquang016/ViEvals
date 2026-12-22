@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any, Literal
+from urllib.parse import parse_qsl, urlparse
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from vieval_core.capabilities import AdapterCapabilities
 from vieval_core.interfaces import HealthCheckResult, TargetAdapter, TargetInvocationResult
@@ -19,6 +21,112 @@ from vieval_core.network_guard import (
     is_mock_async_client,
     validate_destination_url,
 )
+
+_FORBIDDEN_AUTH_HEADERS: frozenset[str] = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "x-api-key",
+        "api-key",
+        "x-goog-api-key",
+        "x-auth-token",
+        "cookie",
+        "set-cookie",
+    }
+)
+
+_FORBIDDEN_CREDENTIAL_KEYS: frozenset[str] = frozenset(
+    {
+        "api_key",
+        "apikey",
+        "x_api_key",
+        "x-api-key",
+        "password",
+        "passwd",
+        "plaintext",
+        "secret",
+        "secret_key",
+        "secret_value",
+        "bearer_token",
+        "access_token",
+        "auth_token",
+        "token",
+        "authorization",
+        "private_key",
+        "credential",
+        "credentials",
+    }
+)
+
+_FORBIDDEN_QUERY_PARAMS: frozenset[str] = frozenset(
+    {
+        "api_key",
+        "apikey",
+        "key",
+        "token",
+        "access_token",
+        "auth",
+        "secret",
+        "password",
+        "passwd",
+    }
+)
+
+_CREDENTIAL_VALUE_RE = re.compile(
+    r"(?i)(?:^|\s)(?:bearer\s+\S+|basic\s+\S+|sk-[A-Za-z0-9_\-]{8,}|AIza[0-9A-Za-z\-_]{16,}|ghp_[0-9A-Za-z]{20,})"
+)
+
+
+def _assert_safe_url(url: str, field_name: str) -> str:
+    cleaned = url.strip()
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError(f"{field_name} must be a valid http or https URL.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"{field_name} must not contain embedded credentials.")
+    for k, v in parse_qsl(parsed.query, keep_blank_values=True):
+        if k.lower() in _FORBIDDEN_QUERY_PARAMS or _CREDENTIAL_VALUE_RE.search(v):
+            raise ValueError(
+                f"{field_name} must not contain credential query parameters; use secret_ref_id."
+            )
+    return cleaned
+
+
+def _assert_safe_headers(headers: dict[str, str]) -> dict[str, str]:
+    for k, v in headers.items():
+        if k.strip().lower() in _FORBIDDEN_AUTH_HEADERS:
+            raise ValueError(
+                f"Credential header {k!r} is forbidden in static_headers; use secret_ref_id."
+            )
+        if _CREDENTIAL_VALUE_RE.search(v):
+            raise ValueError(
+                f"Header {k!r} appears to contain a plaintext credential; use secret_ref_id."
+            )
+    return headers
+
+
+def assert_no_embedded_credentials(obj: Any, path: str) -> None:
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            key_str = str(k)
+            key_norm = key_str.strip().lower().replace("-", "_")
+            if (
+                key_norm in _FORBIDDEN_CREDENTIAL_KEYS
+                or key_str.strip().lower() in _FORBIDDEN_CREDENTIAL_KEYS
+            ):
+                raise ValueError(
+                    f"Plaintext credential field at {path}.{key_str} is forbidden; "
+                    "use secret_ref_id."
+                )
+            assert_no_embedded_credentials(v, f"{path}.{key_str}")
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            assert_no_embedded_credentials(item, f"{path}[{idx}]")
+    elif isinstance(obj, str):
+        if _CREDENTIAL_VALUE_RE.search(obj):
+            raise ValueError(
+                f"Plaintext credential value at {path} is forbidden; use secret_ref_id."
+            )
 
 
 def _extract_dot_path(data: Any, path: str | None) -> Any:
@@ -56,7 +164,9 @@ def _render_template(obj: Any, variables: dict[str, Any]) -> Any:
 
 
 class RestTargetConfig(BaseModel):
-    """Shared validation schema for REST target (No-code form + JSON editor — P2.3, P2.4)."""
+    """Shared validation schema for REST target (No-code form + JSON editor — P2.3, P2.4, M04)."""
+
+    model_config = ConfigDict(extra="forbid")
 
     endpoint_url: str = Field(min_length=1, max_length=1000)
     http_method: Literal["POST", "GET"] = "POST"
@@ -73,9 +183,27 @@ class RestTargetConfig(BaseModel):
     max_retries: int = Field(default=1, ge=0, le=3)
     capabilities: AdapterCapabilities = Field(default_factory=AdapterCapabilities)
 
+    @field_validator("endpoint_url")
+    @classmethod
+    def _validate_endpoint_url(cls, value: str) -> str:
+        return _assert_safe_url(value, "endpoint_url")
+
+    @field_validator("static_headers")
+    @classmethod
+    def _validate_static_headers(cls, value: dict[str, str]) -> dict[str, str]:
+        return _assert_safe_headers(value)
+
+    @field_validator("input_template")
+    @classmethod
+    def _validate_input_template(cls, value: dict[str, Any]) -> dict[str, Any]:
+        assert_no_embedded_credentials(value, "input_template")
+        return value
+
 
 class LangflowTargetConfig(BaseModel):
-    """Shared validation schema for Langflow target (No-code form + JSON editor — P2.3, P2.4)."""
+    """Shared strict validation schema for Langflow target (P2.3, P2.4, M04)."""
+
+    model_config = ConfigDict(extra="forbid")
 
     base_url: str = Field(min_length=1, max_length=1000)
     flow_id: str = Field(min_length=1, max_length=200)
@@ -93,6 +221,17 @@ class LangflowTargetConfig(BaseModel):
             exposes_tool_trace=False,
         )
     )
+
+    @field_validator("base_url")
+    @classmethod
+    def _validate_base_url(cls, value: str) -> str:
+        return _assert_safe_url(value, "base_url")
+
+    @field_validator("tweaks")
+    @classmethod
+    def _validate_tweaks(cls, value: dict[str, Any]) -> dict[str, Any]:
+        assert_no_embedded_credentials(value, "tweaks")
+        return value
 
     @property
     def run_url(self) -> str:
@@ -156,7 +295,11 @@ class RestTargetAdapter(TargetAdapter):
         rendered_body = _render_template(self._config.input_template, variables)
 
         owns_client = self._external_client is None
-        client = self._external_client or build_safe_async_client(eff_timeout)
+        client = self._external_client or build_safe_async_client(
+            eff_timeout,
+            policy=self._policy,
+            resolver=self._resolver,
+        )
         attempts = 0
         try:
             while True:
@@ -251,6 +394,8 @@ class RestTargetAdapter(TargetAdapter):
                 normalized_trace=(extracted_trace if isinstance(extracted_trace, dict) else None),
                 missing_evidence_flags=missing_flags,
             )
+        except NetworkPolicyError:
+            raise
         except httpx.ConnectTimeout as exc:
             return TargetInvocationResult(
                 latency_ms=(time.perf_counter() - start) * 1000.0,
@@ -380,7 +525,11 @@ class LangflowTargetAdapter(TargetAdapter):
         }
 
         owns_client = self._external_client is None
-        client = self._external_client or build_safe_async_client(eff_timeout)
+        client = self._external_client or build_safe_async_client(
+            eff_timeout,
+            policy=self._policy,
+            resolver=self._resolver,
+        )
         attempts = 0
         try:
             while True:
@@ -470,6 +619,8 @@ class LangflowTargetAdapter(TargetAdapter):
                 normalized_trace=trace_logs,
                 missing_evidence_flags=missing_flags,
             )
+        except NetworkPolicyError:
+            raise
         except httpx.ConnectTimeout as exc:
             return TargetInvocationResult(
                 latency_ms=(time.perf_counter() - start) * 1000.0,
@@ -535,5 +686,6 @@ __all__ = [
     "NetworkPolicyError",
     "RestTargetAdapter",
     "RestTargetConfig",
+    "assert_no_embedded_credentials",
     "validate_target_config",
 ]

@@ -36,6 +36,10 @@ from vieval_backend.schemas import (
     SyntheticProjectCreateRequest,
     SyntheticProjectResponse,
 )
+from vieval_backend.target_security import (
+    validate_safe_target_config,
+    validate_scoped_secret_ref,
+)
 from vieval_core.target_adapters import validate_target_config
 
 router = APIRouter(tags=["projects"])
@@ -349,11 +353,13 @@ def create_project(
     return _serialize_project(db, project)
 
 
-def _validate_import_payload(raw: dict[str, Any]) -> tuple[list[str], dict[str, Any] | None]:
+def _validate_import_payload(
+    raw: dict[str, Any], db: Session | None = None
+) -> tuple[list[str], dict[str, Any] | None]:
     errors: list[str] = []
-    # Reject any plaintext secrets in imported config (fail closed, P2-AC07)
+    # Reject any plaintext secrets in imported config (fail closed, P2-AC07, M04)
     serialized_lower = json.dumps(raw).lower()
-    for forbidden_key in ("api_key", "plaintext", "password", "secret_value"):
+    for forbidden_key in ("api_key", "plaintext", "password", "secret_value", "bearer_token"):
         if f'"{forbidden_key}"' in serialized_lower:
             errors.append(
                 f"Plaintext secret field '{forbidden_key}' is forbidden in config import."
@@ -402,7 +408,20 @@ def _validate_import_payload(raw: dict[str, Any]) -> tuple[list[str], dict[str, 
             errors.append(f"targets[{idx}].config must be an object.")
             continue
         try:
-            validated_cfg = validate_target_config(adapter_type, cfg_raw)
+            validated_cfg = validate_safe_target_config(adapter_type, cfg_raw)
+            if db is not None:
+                validate_scoped_secret_ref(
+                    db,
+                    project_id=None,
+                    secret_ref_id=validated_cfg.secret_ref_id,
+                    auth_type=validated_cfg.auth_type,
+                    is_new_project_import=True,
+                )
+            elif validated_cfg.secret_ref_id or validated_cfg.auth_type != "none":
+                errors.append(
+                    f"targets[{idx}].config cannot bind cross-project secret_ref_id on import."
+                )
+                continue
             validated_targets.append(
                 {
                     "name": str(t_name).strip(),
@@ -413,6 +432,8 @@ def _validate_import_payload(raw: dict[str, Any]) -> tuple[list[str], dict[str, 
                     "config": validated_cfg.model_dump(),
                 }
             )
+        except AppError as exc:
+            errors.append(f"targets[{idx}].config invalid: {exc.code}")
         except Exception as exc:
             errors.append(f"targets[{idx}].config invalid: {type(exc).__name__}")
 
@@ -434,11 +455,12 @@ def _validate_import_payload(raw: dict[str, Any]) -> tuple[list[str], dict[str, 
 @router.post("/projects/import/preview", response_model=ProjectImportPreviewResponse)
 def preview_project_import(
     payload: ProjectImportPreviewRequest,
+    db: Annotated[Session, Depends(get_db)],
     auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
 ) -> ProjectImportPreviewResponse:
-    """Validate project JSON config import before commit (UX05, P2.2, P2-AC07)."""
+    """Validate project JSON config import before commit (UX05, P2.2, P2-AC07, M03/M04)."""
     _ = auth
-    errors, normalized = _validate_import_payload(payload.config_json)
+    errors, normalized = _validate_import_payload(payload.config_json, db=db)
     return ProjectImportPreviewResponse(
         valid=len(errors) == 0,
         errors=errors,
@@ -453,9 +475,9 @@ def commit_project_import(
     db: Annotated[Session, Depends(get_db)],
     auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
 ) -> SyntheticProjectResponse:
-    """Create project + initial target versions from validated JSON config (fail closed)."""
+    """Create project + initial target versions from validated JSON config atomically."""
     user, _ = auth
-    errors, normalized = _validate_import_payload(payload.config_json)
+    errors, normalized = _validate_import_payload(payload.config_json, db=db)
     if errors or normalized is None:
         raise AppError(
             status_code=400,

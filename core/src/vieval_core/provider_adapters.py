@@ -124,6 +124,57 @@ def _join_models_url(provider_type: ProviderType, base_url: str) -> str:
     return f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
 
 
+def _join_inference_url(provider_type: ProviderType, base_url: str, model_id: str) -> str:
+    base = base_url.strip().rstrip("/")
+    if not base:
+        base = DEFAULT_PROVIDER_BASE_URLS[provider_type].rstrip("/")
+    if not base:
+        raise ValueError("base_url is required for openai_compatible provider.")
+
+    if provider_type == "anthropic":
+        return f"{base}/messages" if base.endswith("/v1") else f"{base}/v1/messages"
+    if provider_type == "gemini":
+        clean_id = model_id.removeprefix("models/")
+        prefix = base if base.endswith("/v1beta") else f"{base}/v1beta"
+        return f"{prefix}/models/{clean_id}:generateContent"
+    if provider_type == "deepseek":
+        return f"{base}/chat/completions"
+    # openai & openai_compatible
+    return f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
+
+
+def _build_minimal_probe_payload(provider_type: ProviderType, model_id: str) -> dict[str, Any]:
+    if provider_type == "anthropic":
+        return {
+            "model": model_id,
+            "max_tokens": 1,
+            "messages": [{"role": "user", "content": "ping"}],
+        }
+    if provider_type == "gemini":
+        return {
+            "contents": [{"parts": [{"text": "ping"}]}],
+            "generationConfig": {"maxOutputTokens": 1},
+        }
+    return {
+        "model": model_id,
+        "messages": [{"role": "user", "content": "ping"}],
+        "max_tokens": 1,
+    }
+
+
+def _validate_minimal_probe_response(provider_type: ProviderType, payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    if provider_type == "anthropic":
+        content = payload.get("content")
+        return isinstance(content, list) and len(content) > 0
+    if provider_type == "gemini":
+        candidates = payload.get("candidates")
+        return isinstance(candidates, list) and len(candidates) > 0
+    choices = payload.get("choices")
+    return isinstance(choices, list) and len(choices) > 0
+
+
 class DynamicProviderClient:
     """Unified provider discovery & health-check client for all 5 first-class providers."""
 
@@ -261,7 +312,11 @@ class DynamicProviderClient:
 
         headers = self._auth_headers()
         owns_client = self._external_client is None
-        client = self._external_client or build_safe_async_client(timeout_sec)
+        client = self._external_client or build_safe_async_client(
+            timeout_sec,
+            policy=self._policy,
+            resolver=self._resolver,
+        )
 
         seen_ids: set[str] = set()
         collected: list[DiscoveredModel] = []
@@ -367,6 +422,15 @@ class DynamicProviderClient:
                 latency_ms=latency_ms,
                 provenance=self.provenance,
             )
+        except NetworkPolicyError as exc:
+            return ModelDiscoveryResult(
+                status="policy_blocked",
+                pages_fetched=pages,
+                latency_ms=(time.perf_counter() - start) * 1000.0,
+                error_code="PROVIDER_POLICY_BLOCKED",
+                error_message=str(exc),
+                provenance=self.provenance,
+            )
         except httpx.TimeoutException:
             return ModelDiscoveryResult(
                 status="timeout",
@@ -389,6 +453,177 @@ class DynamicProviderClient:
             if owns_client:
                 await client.aclose()
 
+    async def _run_minimal_inference_probe(
+        self,
+        *,
+        selected_model_id: str,
+        discovered_count: int,
+        timeout_sec: float = 15.0,
+    ) -> ProviderHealthCheckOutcome:
+        """Execute an actual minimal synthetic inference request to verify inference (M01/A01)."""
+        start = time.perf_counter()
+        is_mock = is_mock_async_client(self._external_client)
+        try:
+            probe_url = _join_inference_url(self._provider_type, self._base_url, selected_model_id)
+            validate_destination_url(
+                probe_url,
+                policy=self._policy,
+                is_mock_transport=is_mock,
+                resolver=self._resolver,
+            )
+        except (NetworkPolicyError, ValueError) as exc:
+            return ProviderHealthCheckOutcome(
+                mode="minimal_probe",
+                status="policy_blocked",
+                verification_level="discovered",
+                latency_ms=(time.perf_counter() - start) * 1000.0,
+                discovered_count=discovered_count,
+                error_code="PROVIDER_POLICY_BLOCKED",
+                error_message=str(exc),
+                provenance=self.provenance,
+            )
+
+        headers = self._auth_headers()
+        headers["Content-Type"] = "application/json"
+        body = _build_minimal_probe_payload(self._provider_type, selected_model_id)
+        owns_client = self._external_client is None
+        client = self._external_client or build_safe_async_client(
+            timeout_sec,
+            policy=self._policy,
+            resolver=self._resolver,
+        )
+        try:
+            resp = await client.post(probe_url, json=body, headers=headers)
+            latency_ms = (time.perf_counter() - start) * 1000.0
+
+            if 300 <= resp.status_code < 400:
+                return ProviderHealthCheckOutcome(
+                    mode="minimal_probe",
+                    status="policy_blocked",
+                    verification_level="discovered",
+                    latency_ms=latency_ms,
+                    discovered_count=discovered_count,
+                    error_code="REDIRECT_BLOCKED",
+                    error_message="Provider redirect blocked by SSRF policy.",
+                    provenance=self.provenance,
+                )
+            if resp.status_code in {401, 403}:
+                return ProviderHealthCheckOutcome(
+                    mode="minimal_probe",
+                    status="auth_failed",
+                    verification_level="discovered",
+                    latency_ms=latency_ms,
+                    discovered_count=discovered_count,
+                    error_code=f"HTTP_{resp.status_code}",
+                    error_message="Provider authentication failed during inference probe.",
+                    provenance=self.provenance,
+                )
+            if resp.status_code == 404:
+                return ProviderHealthCheckOutcome(
+                    mode="minimal_probe",
+                    status="model_unavailable",
+                    verification_level="discovered",
+                    latency_ms=latency_ms,
+                    discovered_count=discovered_count,
+                    error_code="HTTP_404",
+                    error_message="Selected model or inference endpoint was not found.",
+                    provenance=self.provenance,
+                )
+            if resp.status_code == 429:
+                return ProviderHealthCheckOutcome(
+                    mode="minimal_probe",
+                    status="rate_limited",
+                    verification_level="discovered",
+                    latency_ms=latency_ms,
+                    discovered_count=discovered_count,
+                    error_code="HTTP_429",
+                    error_message="Provider rate limit exceeded during inference probe.",
+                    provenance=self.provenance,
+                )
+            if resp.status_code in {405, 501}:
+                return ProviderHealthCheckOutcome(
+                    mode="minimal_probe",
+                    status="unsupported",
+                    verification_level="discovered",
+                    latency_ms=latency_ms,
+                    discovered_count=discovered_count,
+                    error_code=f"HTTP_{resp.status_code}",
+                    error_message="Provider endpoint does not support minimal inference probe.",
+                    provenance=self.provenance,
+                )
+            if resp.status_code >= 400:
+                return ProviderHealthCheckOutcome(
+                    mode="minimal_probe",
+                    status="unreachable",
+                    verification_level="discovered",
+                    latency_ms=latency_ms,
+                    discovered_count=discovered_count,
+                    error_code=f"HTTP_{resp.status_code}",
+                    error_message=f"Inference probe returned HTTP {resp.status_code}.",
+                    provenance=self.provenance,
+                )
+
+            try:
+                parsed = resp.json()
+            except Exception:
+                parsed = None
+            if not _validate_minimal_probe_response(self._provider_type, parsed):
+                return ProviderHealthCheckOutcome(
+                    mode="minimal_probe",
+                    status="unsupported",
+                    verification_level="discovered",
+                    latency_ms=latency_ms,
+                    discovered_count=discovered_count,
+                    error_code="MALFORMED_INFERENCE_RESPONSE",
+                    error_message="Inference probe response did not match expected schema.",
+                    provenance=self.provenance,
+                )
+
+            return ProviderHealthCheckOutcome(
+                mode="minimal_probe",
+                status="healthy",
+                verification_level="inference_verified",
+                latency_ms=latency_ms,
+                discovered_count=discovered_count,
+                provenance=self.provenance,
+            )
+        except NetworkPolicyError as exc:
+            return ProviderHealthCheckOutcome(
+                mode="minimal_probe",
+                status="policy_blocked",
+                verification_level="discovered",
+                latency_ms=(time.perf_counter() - start) * 1000.0,
+                discovered_count=discovered_count,
+                error_code="PROVIDER_POLICY_BLOCKED",
+                error_message=str(exc),
+                provenance=self.provenance,
+            )
+        except httpx.TimeoutException:
+            return ProviderHealthCheckOutcome(
+                mode="minimal_probe",
+                status="timeout",
+                verification_level="discovered",
+                latency_ms=(time.perf_counter() - start) * 1000.0,
+                discovered_count=discovered_count,
+                error_code="INFERENCE_PROBE_TIMEOUT",
+                error_message="Minimal inference probe timed out.",
+                provenance=self.provenance,
+            )
+        except httpx.RequestError:
+            return ProviderHealthCheckOutcome(
+                mode="minimal_probe",
+                status="unreachable",
+                verification_level="discovered",
+                latency_ms=(time.perf_counter() - start) * 1000.0,
+                discovered_count=discovered_count,
+                error_code="PROVIDER_UNREACHABLE",
+                error_message="Unable to reach provider inference endpoint.",
+                provenance=self.provenance,
+            )
+        finally:
+            if owns_client:
+                await client.aclose()
+
     async def health_check(
         self,
         *,
@@ -397,7 +632,7 @@ class DynamicProviderClient:
         fee_warning_acknowledged: bool = False,
         timeout_sec: float = 15.0,
     ) -> tuple[ProviderHealthCheckOutcome, ModelDiscoveryResult | None]:
-        """Run sanitized provider health check (never sends dataset/doc data — RES05, P2.6)."""
+        """Run sanitized provider health check (never sends dataset/doc data — RES05, P2.6, M01)."""
         if mode == "minimal_probe":
             if not fee_warning_acknowledged:
                 return (
@@ -409,6 +644,21 @@ class DynamicProviderClient:
                         error_message=(
                             "Minimal inference probe may incur provider fees; "
                             "explicit fee_warning_acknowledged=true is required."
+                        ),
+                        provenance=self.provenance,
+                    ),
+                    None,
+                )
+            if not selected_model_id or not selected_model_id.strip():
+                return (
+                    ProviderHealthCheckOutcome(
+                        mode=mode,
+                        status="model_unavailable",
+                        verification_level="not_checked",
+                        error_code="SELECTED_MODEL_REQUIRED",
+                        error_message=(
+                            "A discovered model must be selected before running "
+                            "a minimal inference probe."
                         ),
                         provenance=self.provenance,
                     ),
@@ -453,13 +703,20 @@ class DynamicProviderClient:
                         ),
                         discovery,
                     )
+
+            if mode == "minimal_probe" and selected_model_id:
+                probe_outcome = await self._run_minimal_inference_probe(
+                    selected_model_id=selected_model_id,
+                    discovered_count=len(discovery.models),
+                    timeout_sec=timeout_sec,
+                )
+                return probe_outcome, discovery
+
             return (
                 ProviderHealthCheckOutcome(
                     mode=mode,
                     status="healthy",
-                    verification_level=(
-                        "inference_verified" if mode == "minimal_probe" else "discovered"
-                    ),
+                    verification_level="discovered",
                     latency_ms=discovery.latency_ms,
                     discovered_count=len(discovery.models),
                     provenance=discovery.provenance,

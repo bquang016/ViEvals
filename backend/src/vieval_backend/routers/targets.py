@@ -8,7 +8,6 @@ from typing import Annotated, Any, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, Request
-from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -21,7 +20,7 @@ from vieval_backend.deps import (
     require_session_csrf,
 )
 from vieval_backend.errors import AppError
-from vieval_backend.models import EncryptedSecret, Target, TargetVersion, User, UserSession
+from vieval_backend.models import Target, TargetVersion, User, UserSession
 from vieval_backend.schemas import (
     TargetConnectionTestResponse,
     TargetCreateRequest,
@@ -30,14 +29,17 @@ from vieval_backend.schemas import (
     TargetVersionCreateRequest,
     TargetVersionResponse,
 )
+from vieval_backend.target_security import (
+    resolve_scoped_target_secret,
+    validate_safe_target_config,
+    validate_scoped_secret_ref,
+)
 from vieval_core.network_guard import NetworkPolicy, NetworkPolicyError, is_mock_async_client
-from vieval_core.secrets import AesGcmSecretStore, EncryptedSecretRecord
+from vieval_core.secrets import AesGcmSecretStore
 from vieval_core.target_adapters import (
     LangflowTargetAdapter,
     LangflowTargetConfig,
     RestTargetAdapter,
-    RestTargetConfig,
-    validate_target_config,
 )
 
 router = APIRouter(tags=["targets"])
@@ -95,38 +97,18 @@ def _create_immutable_version(
     raw_config: dict[str, Any],
     user: User,
 ) -> TargetVersion:
-    # Reject any plaintext credentials in target config (secret_ref_id only — P2.3)
-    lowered = json.dumps(raw_config).lower()
-    for bad in ('"api_key"', '"password"', '"plaintext"', '"bearer_token"'):
-        if bad in lowered:
-            raise AppError(
-                status_code=400,
-                code="TARGET_PLAINTEXT_SECRET_FORBIDDEN",
-                message="Target config must use secret_ref_id, never plaintext secrets.",
-            )
-
     adapter_type: Literal["rest", "langflow"] = (
         "langflow" if target.adapter_type == "langflow" else "rest"
     )
-    try:
-        validated = validate_target_config(adapter_type, raw_config)
-    except ValidationError as exc:
-        raise AppError(
-            status_code=422,
-            code="TARGET_CONFIG_INVALID",
-            message="Target configuration validation failed.",
-            details={"error_count": len(exc.errors())},
-        ) from exc
-
+    validated = validate_safe_target_config(adapter_type, raw_config)
+    validate_scoped_secret_ref(
+        db,
+        project_id=target.project_id,
+        secret_ref_id=validated.secret_ref_id,
+        auth_type=validated.auth_type,
+        is_new_project_import=False,
+    )
     secret_ref_id = validated.secret_ref_id
-    if secret_ref_id:
-        sec = db.get(EncryptedSecret, secret_ref_id)
-        if sec is None or sec.project_id != target.project_id:
-            raise AppError(
-                status_code=400,
-                code="TARGET_SECRET_REF_INVALID",
-                message="Referenced secret does not exist in this project.",
-            )
 
     max_ver = (
         db.scalar(
@@ -301,27 +283,6 @@ def create_target_version(
     return _serialize_version(version)
 
 
-def _resolve_target_secret(
-    db: Session, *, secret_ref_id: str | None, secret_store: AesGcmSecretStore
-) -> str | None:
-    if not secret_ref_id:
-        return None
-    row = db.get(EncryptedSecret, secret_ref_id)
-    if row is None:
-        return None
-    if row.secret_source == "env_ref" and row.secret_ref:  # noqa: S105
-        return secret_store.resolve_env_ref(row.secret_ref)
-    if row.ciphertext_b64 and row.nonce_b64:
-        rec = EncryptedSecretRecord(
-            ciphertext_b64=row.ciphertext_b64,
-            nonce_b64=row.nonce_b64,
-            key_version=row.key_version,
-            masked_preview=row.masked_key_preview,
-        )
-        return secret_store.decrypt_secret(rec, aad=row.aad)
-    return None
-
-
 @router.post(
     "/targets/{target_id}/versions/{version_id}/test-connection",
     response_model=TargetConnectionTestResponse,
@@ -363,15 +324,34 @@ async def test_target_version_connection(
     provenance: Literal["mock_transport", "local_authorized"] = (
         "mock_transport" if is_mock_async_client(injected_client) else "local_authorized"
     )
-    secret_val = _resolve_target_secret(
-        db, secret_ref_id=version.secret_ref_id, secret_store=secret_store
-    )
     raw_cfg = json.loads(version.config_json)
+    try:
+        validated_cfg = validate_safe_target_config(
+            "langflow" if target.adapter_type == "langflow" else "rest",
+            raw_cfg,
+        )
+    except AppError:
+        raise AppError(
+            status_code=400,
+            code="TARGET_VERSION_CONFIG_UNSAFE",
+            message=(
+                "Historical target version failed credential-safety validation; "
+                "create a new credential-safe TargetVersion before testing."
+            ),
+        ) from None
+
+    secret_val = resolve_scoped_target_secret(
+        db,
+        project_id=target.project_id,
+        secret_ref_id=version.secret_ref_id,
+        auth_type=validated_cfg.auth_type,
+        secret_store=secret_store,
+    )
 
     try:
-        if target.adapter_type == "langflow":
+        if isinstance(validated_cfg, LangflowTargetConfig):
             lf_adapter = LangflowTargetAdapter(
-                config=LangflowTargetConfig.model_validate(raw_cfg),
+                config=validated_cfg,
                 policy=policy,
                 secret_value=secret_val,
                 client=injected_client,
@@ -379,7 +359,7 @@ async def test_target_version_connection(
             outcome = await lf_adapter.test_connection()
         else:
             rest_adapter = RestTargetAdapter(
-                config=RestTargetConfig.model_validate(raw_cfg),
+                config=validated_cfg,
                 policy=policy,
                 secret_value=secret_val,
                 client=injected_client,

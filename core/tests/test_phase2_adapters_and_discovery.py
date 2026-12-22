@@ -335,6 +335,181 @@ async def test_five_first_class_providers_dynamic_discovery_and_edge_cases() -> 
         policy=NetworkPolicy(allow_external_cloud=False),
     )
     blocked_outcome, _ = await live_cloud_client.health_check(
-        mode="minimal_probe", fee_warning_acknowledged=True
+        mode="minimal_probe",
+        selected_model_id="deepseek-chat",
+        fee_warning_acknowledged=True,
     )
     assert blocked_outcome.status == "policy_blocked"
+    assert blocked_outcome.verification_level == "not_checked"
+
+
+async def test_m01_minimal_probe_requires_actual_inference_not_catalog_only() -> None:
+    """A01/M01 regression: GET /models alone can NEVER yield inference_verified."""
+    # 1) Missing selected_model_id -> fail closed
+    no_model_client = DynamicProviderClient(
+        provider_type="deepseek",
+        api_key="syn-ds",
+        client=httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _r: httpx.Response(200, json={"data": [{"id": "deepseek-chat"}]})
+            )
+        ),
+    )
+    out_missing, _ = await no_model_client.health_check(
+        mode="minimal_probe", selected_model_id=None, fee_warning_acknowledged=True
+    )
+    assert out_missing.status == "model_unavailable"
+    assert out_missing.error_code == "SELECTED_MODEL_REQUIRED"
+    assert out_missing.verification_level == "not_checked"
+
+    # 2) GET /models succeeds, POST /chat/completions returns 404 -> NOT inference_verified
+    def catalog_only_handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET" and req.url.path == "/models":
+            return httpx.Response(200, json={"data": [{"id": "deepseek-chat"}]})
+        return httpx.Response(404, json={"error": "not found"})
+
+    cat_only_client = DynamicProviderClient(
+        provider_type="deepseek",
+        api_key="syn-ds",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(catalog_only_handler)),
+    )
+    out_404, _ = await cat_only_client.health_check(
+        mode="minimal_probe", selected_model_id="deepseek-chat", fee_warning_acknowledged=True
+    )
+    assert out_404.status == "model_unavailable"
+    assert out_404.verification_level == "discovered"
+
+    # 3) GET /models ok, POST /chat/completions malformed JSON -> NOT inference_verified
+    def malformed_inf_handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET":
+            return httpx.Response(200, json={"data": [{"id": "deepseek-chat"}]})
+        return httpx.Response(200, json={"unexpected": True})
+
+    bad_inf_client = DynamicProviderClient(
+        provider_type="deepseek",
+        api_key="syn-ds",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(malformed_inf_handler)),
+    )
+    out_bad, _ = await bad_inf_client.health_check(
+        mode="minimal_probe", selected_model_id="deepseek-chat", fee_warning_acknowledged=True
+    )
+    assert out_bad.status == "unsupported"
+    assert out_bad.error_code == "MALFORMED_INFERENCE_RESPONSE"
+    assert out_bad.verification_level == "discovered"
+
+    # 4) GET /models + POST /chat/completions valid inference -> inference_verified (mock_transport)
+    seen_methods: list[tuple[str, str]] = []
+
+    def full_probe_handler(req: httpx.Request) -> httpx.Response:
+        seen_methods.append((req.method, req.url.path))
+        if req.method == "GET" and req.url.path == "/models":
+            return httpx.Response(200, json={"data": [{"id": "deepseek-chat"}]})
+        if req.method == "POST" and req.url.path == "/chat/completions":
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]},
+            )
+        return httpx.Response(404)
+
+    ok_client = DynamicProviderClient(
+        provider_type="deepseek",
+        api_key="syn-ds",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(full_probe_handler)),
+    )
+    out_ok, _ = await ok_client.health_check(
+        mode="minimal_probe", selected_model_id="deepseek-chat", fee_warning_acknowledged=True
+    )
+    assert out_ok.status == "healthy"
+    assert out_ok.verification_level == "inference_verified"
+    assert out_ok.provenance == "mock_transport"
+    assert ("GET", "/models") in seen_methods
+    assert ("POST", "/chat/completions") in seen_methods
+
+
+async def test_m02_network_guard_destination_binding_ipv6_proxy_and_rebind() -> None:
+    """A02/M02/R04 regression: IP pinning, DNS rebinding, IPv4-mapped IPv6, no proxy env."""
+    from vieval_core.network_guard import build_safe_async_client
+
+    policy = NetworkPolicy(
+        allow_external_cloud=False,
+        allowed_origins=["http://local-synth.internal:7860"],
+    )
+
+    # Reject IPv4-mapped IPv6 metadata, URL credentials, and non-http schemes
+    for bad_url in (
+        "http://[::ffff:169.254.169.254]/latest/meta-data/",
+        "http://user:pass@local-synth.internal:7860/api",
+        "file:///etc/passwd",
+        "gopher://127.0.0.1:6379/",
+    ):
+        with pytest.raises(NetworkPolicyError):
+            validate_destination_url(bad_url, policy=policy, is_mock_transport=False)
+
+    # PinnedNetworkTransport binds connect host to resolved IP, preserves Host, disables trust_env
+    captured: list[tuple[str, str | None]] = []
+    dns_answers = iter([["127.0.0.1"], ["169.254.169.254"]])
+
+    class _CaptureTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            captured.append((request.url.host, request.headers.get("host")))
+            return httpx.Response(200, json={"ok": True})
+
+    client = build_safe_async_client(
+        policy=policy,
+        resolver=lambda _h, _p: next(dns_answers),
+        inner_transport=_CaptureTransport(),
+    )
+    assert client._trust_env is False  # noqa: SLF001
+    async with client:
+        resp = await client.get("http://local-synth.internal:7860/api/v1/health")
+        assert resp.status_code == 200
+        assert captured == [("127.0.0.1", "local-synth.internal:7860")]
+
+        # Second call where DNS rebinds to metadata IP -> blocked before reaching transport!
+        with pytest.raises(NetworkPolicyError, match="forbidden"):
+            await client.get("http://local-synth.internal:7860/api/v1/health")
+
+
+def test_m04_credential_safe_target_config_rejects_embedded_secrets() -> None:
+    """A04/M04 regression: reject credentials in URL, headers, templates, tweaks, extras."""
+    from pydantic import ValidationError
+
+    # Valid non-secret headers & mappings preserved
+    ok_cfg = RestTargetConfig(
+        endpoint_url="http://127.0.0.1:8199/v1/chat",
+        static_headers={"Accept": "application/json", "X-Request-Source": "vieval-qa"},
+        input_template={"message": "{{input}}", "session_id": "{{session_id}}"},
+    )
+    assert ok_cfg.static_headers["X-Request-Source"] == "vieval-qa"
+
+    for bad_kwargs in (
+        {"endpoint_url": "http://admin:secret@127.0.0.1:8199/v1/chat"},
+        {"endpoint_url": "http://127.0.0.1:8199/v1/chat?api_key=syn-12345"},
+        {
+            "endpoint_url": "http://127.0.0.1:8199/v1/chat",
+            "static_headers": {"Authorization": "Bearer syn-token-12345"},
+        },
+        {
+            "endpoint_url": "http://127.0.0.1:8199/v1/chat",
+            "static_headers": {"X-Custom": "Bearer syn-token-12345"},
+        },
+        {
+            "endpoint_url": "http://127.0.0.1:8199/v1/chat",
+            "input_template": {"message": "{{input}}", "token": "syn-secret"},
+        },
+        {
+            "endpoint_url": "http://127.0.0.1:8199/v1/chat",
+            "extra_sensitive_field": "sk-1234567890abcdef",
+        },
+    ):
+        with pytest.raises(ValidationError):
+            RestTargetConfig.model_validate(bad_kwargs)
+
+    with pytest.raises(ValidationError):
+        LangflowTargetConfig.model_validate(
+            {
+                "base_url": "http://127.0.0.1:7860",
+                "flow_id": "flow-1",
+                "tweaks": {"OpenAIModel-1": {"api_key": "sk-1234567890abcdef"}},
+            }
+        )

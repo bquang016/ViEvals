@@ -323,3 +323,267 @@ def test_providers_deepseek_discovery_cache_invalidation_allowlist_and_audit(
     ov = client.get("/api/v1/overview").json()
     assert ov["active_project_count"] == 1
     assert ov["provider_count"] == 1
+
+
+def test_m03_m04_scoped_secret_authz_and_atomic_import(client: TestClient) -> None:
+    """A03/A04 regression: scoped secret authz on create/import/use + credential-safe config."""
+    from vieval_backend.models import EncryptedSecret
+
+    seed_user(client, username="sec_user", email="secu@example.local", password="StrongPassword1!")
+    csrf = login_client(client, username="sec_user", password="StrongPassword1!")
+
+    p_a = client.post(
+        "/api/v1/projects",
+        json={"name": "Project A", "slug": "sec-proj-a"},
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    ).json()["id"]
+    p_b = client.post(
+        "/api/v1/projects",
+        json={"name": "Project B", "slug": "sec-proj-b"},
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    ).json()["id"]
+
+    # Create a secret scoped to Project A
+    r_sec = client.post(
+        f"/api/v1/projects/{p_a}/secrets",
+        json={
+            "name": "Target Bearer",
+            "secret_source": "encrypted_db",
+            "plaintext": "syn-project-a-secret-999",
+        },
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_sec.status_code == 201
+    sec_a_id = r_sec.json()["id"]
+
+    # Cross-project secret_ref_id on Target creation in Project B -> rejected
+    r_cross = client.post(
+        f"/api/v1/projects/{p_b}/targets",
+        json={
+            "name": "CrossSecretTarget",
+            "adapter_type": "rest",
+            "initial_config": {
+                "endpoint_url": "http://127.0.0.1:8199/chat",
+                "auth_type": "bearer",
+                "secret_ref_id": sec_a_id,
+            },
+        },
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_cross.status_code == 400
+    assert r_cross.json()["error"]["code"] == "TARGET_SECRET_REF_INVALID"
+
+    # Import new project referencing Project A's secret -> rejected atomically (no partial project!)
+    bad_import = {
+        "name": "Imported Stealer",
+        "slug": "imported-stealer",
+        "targets": [
+            {
+                "name": "Stolen Secret Target",
+                "adapter_type": "rest",
+                "config": {
+                    "endpoint_url": "http://127.0.0.1:8199/chat",
+                    "auth_type": "bearer",
+                    "secret_ref_id": sec_a_id,
+                },
+            }
+        ],
+    }
+    r_prev = client.post(
+        "/api/v1/projects/import/preview",
+        json={"config_json": bad_import},
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_prev.status_code == 200
+    assert r_prev.json()["valid"] is False
+
+    r_imp = client.post(
+        "/api/v1/projects/import/commit",
+        json={"config_json": bad_import},
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_imp.status_code == 400
+    # Verify atomic rollback: no project with slug "imported-stealer" exists
+    all_slugs = [p["slug"] for p in client.get("/api/v1/projects").json()]
+    assert "imported-stealer" not in all_slugs
+
+    # Credential-bearing header rejected without echoing the secret
+    leak_val = "Bearer syn-do-not-echo-987654"
+    r_hdr = client.post(
+        f"/api/v1/projects/{p_a}/targets",
+        json={
+            "name": "HeaderLeak",
+            "adapter_type": "rest",
+            "initial_config": {
+                "endpoint_url": "http://127.0.0.1:8199/chat",
+                "static_headers": {"Authorization": leak_val},
+            },
+        },
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_hdr.status_code == 400
+    assert r_hdr.json()["error"]["code"] == "TARGET_PLAINTEXT_SECRET_FORBIDDEN"
+    assert leak_val not in r_hdr.text
+
+    # Valid Project A target using Project A secret -> succeeds, then fails closed if secret revoked
+    r_ok = client.post(
+        f"/api/v1/projects/{p_a}/targets",
+        json={
+            "name": "ScopedSecretTarget",
+            "adapter_type": "rest",
+            "initial_config": {
+                "endpoint_url": "http://127.0.0.1:8199/chat",
+                "auth_type": "bearer",
+                "secret_ref_id": sec_a_id,
+            },
+        },
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_ok.status_code == 201
+    tid = r_ok.json()["id"]
+    vid = r_ok.json()["latest_version_id"]
+
+    # Simulate secret deletion/revocation -> test-connection fails closed
+    with client.app.state.session_factory() as db:  # type: ignore[attr-defined]
+        sec_row = db.get(EncryptedSecret, sec_a_id)
+        assert sec_row is not None
+        db.delete(sec_row)
+        db.commit()
+
+    r_revoked = client.post(
+        f"/api/v1/targets/{tid}/versions/{vid}/test-connection",
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_revoked.status_code in {400, 403}
+
+
+def test_m01_m05_catalog_fail_closed_and_policy_revalidation(client: TestClient) -> None:
+    """A01/A05 regression: failed refresh invalidates cache, probe checks inference, policy."""
+    seed_user(client, username="m05_user", email="m05@example.local", password="StrongPassword1!")
+    csrf = login_client(client, username="m05_user", password="StrongPassword1!")
+
+    p_id = client.post(
+        "/api/v1/projects",
+        json={"name": "RestrictedP", "slug": "restricted-m05", "data_classification": "restricted"},
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    ).json()["id"]
+
+    prov_id = client.post(
+        "/api/v1/providers",
+        json={
+            "name": "DeepSeek M05",
+            "provider_type": "deepseek",
+            "secret_source": "encrypted_db",
+            "plaintext_api_key": "syn-m05-key-123456",
+            "data_classification": "local_only",
+        },
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    ).json()["id"]
+
+    client.post(
+        f"/api/v1/projects/{p_id}/provider-allowlist",
+        json={"provider_profile_id": prov_id},
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+
+    # 1) Refresh succeeds & select model
+    client.app.state.provider_http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+        transport=httpx.MockTransport(
+            lambda req: (
+                httpx.Response(200, json={"data": [{"id": "deepseek-chat"}]})
+                if req.method == "GET"
+                else httpx.Response(
+                    200,
+                    json={"choices": [{"message": {"role": "assistant", "content": "pong"}}]},
+                )
+            )
+        )
+    )
+    assert (
+        client.post(
+            f"/api/v1/providers/{prov_id}/models/refresh",
+            headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+        ).status_code
+        == 200
+    )
+    r_sel = client.post(
+        f"/api/v1/providers/{prov_id}/select-model",
+        json={"model_id": "deepseek-chat", "project_id": p_id},
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_sel.status_code == 200
+
+    # 2) Actual synthetic minimal_probe -> inference_verified
+    r_probe = client.post(
+        f"/api/v1/providers/{prov_id}/health-check",
+        json={"mode": "minimal_probe", "fee_warning_acknowledged": True},
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_probe.status_code == 200
+    assert r_probe.json()["verification_level"] == "inference_verified"
+
+    # 3) Failed refresh invalidates catalog -> subsequent select-model fails closed
+    client.app.state.provider_http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+        transport=httpx.MockTransport(lambda _r: httpx.Response(503))
+    )
+    r_fail_ref = client.post(
+        f"/api/v1/providers/{prov_id}/models/refresh",
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_fail_ref.status_code == 200
+    assert r_fail_ref.json()["is_stale"] is True
+
+    r_stale_sel = client.post(
+        f"/api/v1/providers/{prov_id}/select-model",
+        json={"model_id": "deepseek-chat"},
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_stale_sel.status_code == 400
+    assert r_stale_sel.json()["error"]["code"] == "MODEL_CATALOG_STALE_OR_MISSING"
+
+    # 4) Re-refresh ok, then escalate provider data_classification -> project-bound select rejected
+    client.app.state.provider_http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(200, json={"data": [{"id": "deepseek-chat"}]})
+        )
+    )
+    assert (
+        client.post(
+            f"/api/v1/providers/{prov_id}/models/refresh",
+            headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            f"/api/v1/providers/{prov_id}",
+            json={"data_classification": "external_restricted"},
+            headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+        ).status_code
+        == 200
+    )
+    r_policy_conflict = client.post(
+        f"/api/v1/providers/{prov_id}/select-model",
+        json={"model_id": "deepseek-chat", "project_id": p_id},
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_policy_conflict.status_code == 403
+    assert r_policy_conflict.json()["error"]["code"] == "DATA_POLICY_CONFLICT"
+
+    # 5) Disable provider -> blocks refresh, select, and health-check
+    assert (
+        client.patch(
+            f"/api/v1/providers/{prov_id}",
+            json={"is_enabled": False},
+            headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/providers/{prov_id}/health-check",
+            json={"mode": "model_list"},
+            headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+        ).status_code
+        == 400
+    )
