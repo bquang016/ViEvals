@@ -224,22 +224,34 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await page.getByRole("menuitem", { name: "Enable Provider" }).click();
   await expect(page.getByText("Disabled", { exact: true })).toHaveCount(0);
 
-  // 8) Project Provider Allowlist with allowed_model_ids UI + real local API enforcement & remove (M06, FH05/IA01)
+  // 7b) Create local openai_compatible mock provider and refresh fresh synthetic catalog (OC03/IA10)
+  const localMockBaseUrl = process.env.E2E_LOCAL_MOCK_PROVIDER_URL || "http://127.0.0.1:8196/v1";
+  await page.getByTestId("open-create-provider").click();
+  await page.fill('input[name="provider_name"]', "E2E Local Mock Provider");
+  await page.selectOption('select[name="provider_type"]', "openai_compatible");
+  await page.fill("#prov-url", localMockBaseUrl);
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByText("E2E Local Mock Provider").first()).toBeVisible();
+  await page.getByTestId("refresh-models-btn").click();
+  await expect(page.getByText("Stale — Refresh Required")).toHaveCount(0);
+
+  // 8) Project Provider Allowlist with fresh catalog: allowed 200 + denied exact 403 MODEL_NOT_ALLOWLISTED_FOR_PROJECT (OC03/IA10)
   await page.getByTestId("nav-projects").click();
   const allowlistBtn = page
     .locator("tr", { hasText: "E2E FoodGo Edited" })
     .getByRole("button", { name: "Allowlist" });
   await allowlistBtn.click();
-  await page.fill("#allow-models-input", "deepseek-chat");
-  await page.getByRole("button", { name: /\+ E2E DeepSeek Updated/ }).click();
+  await page.fill("#allow-models-input", "syn-allowed-model");
+  await page.getByRole("button", { name: /\+ E2E Local Mock Provider/ }).click();
   await expect(page.getByText("Allowed", { exact: true })).toBeVisible();
-  await expect(page.getByText("Models: deepseek-chat")).toBeVisible();
+  await expect(page.getByText("Models: syn-allowed-model")).toBeVisible();
 
-  // Verify allowed_model_ids persisted on actual local API and enforced on select-model
+  // Verify fresh catalog + exact allowed (200) and disallowed (403 MODEL_NOT_ALLOWLISTED_FOR_PROJECT)
   const apiBase = process.env.VITE_API_BASE_URL || "http://127.0.0.1:8100";
   const allowlistCheck = await page.evaluate(async (baseUrl) => {
-    const meRes = await fetch(`${baseUrl}/api/v1/auth/me`, { credentials: "include" });
-    const me = (await meRes.json()) as { csrf_token?: string };
+    const csrfRes = await fetch(`${baseUrl}/api/v1/auth/csrf`, { credentials: "include" });
+    const csrfData = (await csrfRes.json()) as { csrf_token?: string };
+    const csrfToken = csrfData.csrf_token || "";
     const projsRes = await fetch(`${baseUrl}/api/v1/projects`, { credentials: "include" });
     const projs = (await projsRes.json()) as Array<{ id: string; name: string }>;
     const proj = projs.find((p) => p.name === "E2E FoodGo Edited");
@@ -253,27 +265,66 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
     }>;
     const entry = al[0];
     if (!entry) return { ok: false, reason: "allowlist_empty" };
-    const selRes = await fetch(
+    const catRes = await fetch(
+      `${baseUrl}/api/v1/providers/${entry.provider_profile_id}/models`,
+      { credentials: "include" },
+    );
+    const cat = (await catRes.json()) as {
+      is_stale: boolean;
+      models: Array<{ model_id: string }>;
+    };
+    const deniedRes = await fetch(
       `${baseUrl}/api/v1/providers/${entry.provider_profile_id}/select-model`,
       {
         method: "POST",
         credentials: "include",
         headers: {
           "Content-Type": "application/json",
-          "X-CSRF-Token": me.csrf_token || "",
+          "X-CSRF-Token": csrfToken,
         },
-        body: JSON.stringify({ model_id: "deepseek-reasoner", project_id: proj.id }),
+        body: JSON.stringify({ model_id: "syn-blocked-model", project_id: proj.id }),
       },
     );
+    const deniedBody = (await deniedRes.json()) as { error?: { code?: string } };
+    const allowedRes = await fetch(
+      `${baseUrl}/api/v1/providers/${entry.provider_profile_id}/select-model`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken,
+        },
+        body: JSON.stringify({ model_id: "syn-allowed-model", project_id: proj.id }),
+      },
+    );
+    const allowedBody = (await allowedRes.json()) as {
+      selected_model_id?: string;
+      selected_model_verification?: string;
+    };
     return {
       ok: true,
+      catalogIsStale: cat.is_stale,
+      discoveredIds: cat.models.map((m) => m.model_id),
       allowedModelIds: entry.allowed_model_ids,
-      disallowedSelectStatus: selRes.status,
+      deniedStatus: deniedRes.status,
+      deniedErrorCode: deniedBody.error?.code,
+      allowedStatus: allowedRes.status,
+      allowedSelectedModelId: allowedBody.selected_model_id,
+      allowedVerification: allowedBody.selected_model_verification,
     };
   }, apiBase);
   expect(allowlistCheck.ok).toBe(true);
-  expect(allowlistCheck.allowedModelIds).toEqual(["deepseek-chat"]);
-  expect(allowlistCheck.disallowedSelectStatus).toBeGreaterThanOrEqual(400);
+  expect(allowlistCheck.catalogIsStale).toBe(false);
+  expect(allowlistCheck.discoveredIds).toEqual(
+    expect.arrayContaining(["syn-allowed-model", "syn-blocked-model"]),
+  );
+  expect(allowlistCheck.allowedModelIds).toEqual(["syn-allowed-model"]);
+  expect(allowlistCheck.deniedStatus).toBe(403);
+  expect(allowlistCheck.deniedErrorCode).toBe("MODEL_NOT_ALLOWLISTED_FOR_PROJECT");
+  expect(allowlistCheck.allowedStatus).toBe(200);
+  expect(allowlistCheck.allowedSelectedModelId).toBe("syn-allowed-model");
+  expect(allowlistCheck.allowedVerification).toBe("discovered");
 
   await page.getByRole("button", { name: "Remove" }).click();
   await expect(page.getByText("No providers allowlisted for this project yet.")).toBeVisible();

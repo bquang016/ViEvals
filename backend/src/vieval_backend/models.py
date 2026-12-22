@@ -243,6 +243,7 @@ class ProviderProfile(Base):
     key_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     masked_key_preview: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     credential_revision: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    state_generation: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
 
     selected_model_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     selected_model_display_name: Mapped[str | None] = mapped_column(String(200), nullable=True)

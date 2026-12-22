@@ -886,3 +886,247 @@ def test_fh03_provider_base_url_and_target_custom_auth_header_hardening(client: 
     )
     assert r_nested_url.status_code == 400
     assert opaque_secret not in r_nested_url.text
+
+
+async def test_oc01_oc02_provider_occ_interleaving_and_aba_races(client: TestClient) -> None:
+    """OC01/OC02/IA09: interleaved HTTP races (probe vs select, ABA, disable, refresh)."""
+    seed_user(client, username="oc01_user", email="oc01@example.local", password="StrongPassword1!")
+    csrf = login_client(client, username="oc01_user", password="StrongPassword1!")
+    headers = {"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf}
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=client.app),  # type: ignore[arg-type]
+        base_url="http://testserver",
+        cookies=client.cookies,
+    ) as ac:
+        prov_id = (
+            await ac.post(
+                "/api/v1/providers",
+                json={
+                    "name": "DeepSeek OC01",
+                    "provider_type": "deepseek",
+                    "secret_source": "encrypted_db",
+                    "plaintext_api_key": "syn-oc01-key-123456",
+                    "data_classification": "local_only",
+                },
+                headers=headers,
+            )
+        ).json()["id"]
+
+        async def _get_prov() -> dict[str, object]:
+            rows = (await ac.get("/api/v1/providers")).json()
+            return next(r for r in rows if r["id"] == prov_id)
+
+        async def _fresh_refresh() -> None:
+            client.app.state.provider_http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+                transport=httpx.MockTransport(
+                    lambda req: (
+                        httpx.Response(
+                            200,
+                            json={
+                                "data": [
+                                    {"id": "deepseek-chat"},
+                                    {"id": "deepseek-reasoner"},
+                                ]
+                            },
+                        )
+                        if req.method == "GET"
+                        else httpx.Response(
+                            200,
+                            json={
+                                "model": "deepseek-chat",
+                                "choices": [{"message": {"role": "assistant", "content": "pong"}}],
+                            },
+                        )
+                    )
+                )
+            )
+            r = await ac.post(f"/api/v1/providers/{prov_id}/models/refresh", headers=headers)
+            assert r.status_code == 200 and r.json()["status"] == "ok"
+
+        # 1) IA09 reproduction: probe starts on model A, user selects model B mid-flight -> 409!
+        await _fresh_refresh()
+        assert (
+            await ac.post(
+                f"/api/v1/providers/{prov_id}/select-model",
+                json={"model_id": "deepseek-chat"},
+                headers=headers,
+            )
+        ).status_code == 200
+
+        switched_to_b = False
+
+        async def probe_vs_select_b_handler(req: httpx.Request) -> httpx.Response:
+            nonlocal switched_to_b
+            if req.method == "GET":
+                return httpx.Response(
+                    200,
+                    json={"data": [{"id": "deepseek-chat"}, {"id": "deepseek-reasoner"}]},
+                )
+            if not switched_to_b:
+                switched_to_b = True
+                r_sel = await ac.post(
+                    f"/api/v1/providers/{prov_id}/select-model",
+                    json={"model_id": "deepseek-reasoner"},
+                    headers=headers,
+                )
+                assert r_sel.status_code == 200
+            return httpx.Response(
+                200,
+                json={
+                    "model": "deepseek-chat",
+                    "choices": [{"message": {"role": "assistant", "content": "pong"}}],
+                },
+            )
+
+        client.app.state.provider_http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+            transport=httpx.MockTransport(probe_vs_select_b_handler)
+        )
+        r_probe_b = await ac.post(
+            f"/api/v1/providers/{prov_id}/health-check",
+            json={"mode": "minimal_probe", "fee_warning_acknowledged": True},
+            headers=headers,
+        )
+        assert r_probe_b.status_code == 409
+        assert r_probe_b.json()["error"]["code"] == "PROVIDER_REVISION_CHANGED"
+        # Model B MUST stay 'discovered', NEVER falsely labeled 'inference_verified'!
+        p_after_b = await _get_prov()
+        assert p_after_b["selected_model_id"] == "deepseek-reasoner"
+        assert p_after_b["selected_model_verification"] == "discovered"
+
+        # 2) ABA race: probe starts on model A, mid-flight A -> B -> A -> STILL 409!
+        assert (
+            await ac.post(
+                f"/api/v1/providers/{prov_id}/select-model",
+                json={"model_id": "deepseek-chat"},
+                headers=headers,
+            )
+        ).status_code == 200
+
+        aba_done = False
+
+        async def probe_aba_handler(req: httpx.Request) -> httpx.Response:
+            nonlocal aba_done
+            if req.method == "GET":
+                return httpx.Response(
+                    200,
+                    json={"data": [{"id": "deepseek-chat"}, {"id": "deepseek-reasoner"}]},
+                )
+            if not aba_done:
+                aba_done = True
+                assert (
+                    await ac.post(
+                        f"/api/v1/providers/{prov_id}/select-model",
+                        json={"model_id": "deepseek-reasoner"},
+                        headers=headers,
+                    )
+                ).status_code == 200
+                assert (
+                    await ac.post(
+                        f"/api/v1/providers/{prov_id}/select-model",
+                        json={"model_id": "deepseek-chat"},
+                        headers=headers,
+                    )
+                ).status_code == 200
+            return httpx.Response(
+                200,
+                json={
+                    "model": "deepseek-chat",
+                    "choices": [{"message": {"role": "assistant", "content": "pong"}}],
+                },
+            )
+
+        client.app.state.provider_http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+            transport=httpx.MockTransport(probe_aba_handler)
+        )
+        r_aba = await ac.post(
+            f"/api/v1/providers/{prov_id}/health-check",
+            json={"mode": "minimal_probe", "fee_warning_acknowledged": True},
+            headers=headers,
+        )
+        assert r_aba.status_code == 409
+        assert r_aba.json()["error"]["code"] == "PROVIDER_REVISION_CHANGED"
+        p_after_aba = await _get_prov()
+        assert p_after_aba["selected_model_id"] == "deepseek-chat"
+        assert p_after_aba["selected_model_verification"] == "discovered"
+
+        # 3) Disable -> re-enable race during health-probe -> 409 & catalog stays stale!
+        toggled = False
+
+        async def disable_reenable_handler(req: httpx.Request) -> httpx.Response:
+            nonlocal toggled
+            if req.method == "GET":
+                return httpx.Response(200, json={"data": [{"id": "deepseek-chat"}]})
+            if not toggled:
+                toggled = True
+                assert (
+                    await ac.patch(
+                        f"/api/v1/providers/{prov_id}",
+                        json={"is_enabled": False},
+                        headers=headers,
+                    )
+                ).status_code == 200
+                assert (
+                    await ac.patch(
+                        f"/api/v1/providers/{prov_id}",
+                        json={"is_enabled": True},
+                        headers=headers,
+                    )
+                ).status_code == 200
+            return httpx.Response(
+                200,
+                json={
+                    "model": "deepseek-chat",
+                    "choices": [{"message": {"role": "assistant", "content": "pong"}}],
+                },
+            )
+
+        client.app.state.provider_http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+            transport=httpx.MockTransport(disable_reenable_handler)
+        )
+        r_toggle = await ac.post(
+            f"/api/v1/providers/{prov_id}/health-check",
+            json={"mode": "minimal_probe", "fee_warning_acknowledged": True},
+            headers=headers,
+        )
+        assert r_toggle.status_code == 409
+        assert (await _get_prov())["catalog_is_stale"] is True
+
+        # 4) Refresh vs concurrent selection -> stale refresh discarded, newer selection kept!
+        await _fresh_refresh()
+        assert (
+            await ac.post(
+                f"/api/v1/providers/{prov_id}/select-model",
+                json={"model_id": "deepseek-chat"},
+                headers=headers,
+            )
+        ).status_code == 200
+
+        selected_during_refresh = False
+
+        async def refresh_vs_select_handler(req: httpx.Request) -> httpx.Response:
+            nonlocal selected_during_refresh
+            if not selected_during_refresh:
+                selected_during_refresh = True
+                assert (
+                    await ac.post(
+                        f"/api/v1/providers/{prov_id}/select-model",
+                        json={"model_id": "deepseek-reasoner"},
+                        headers=headers,
+                    )
+                ).status_code == 200
+            # Return stale catalog without deepseek-reasoner; must NOT clobber newer selection!
+            return httpx.Response(200, json={"data": [{"id": "only-old-model"}]})
+
+        client.app.state.provider_http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+            transport=httpx.MockTransport(refresh_vs_select_handler)
+        )
+        r_ref_race = await ac.post(
+            f"/api/v1/providers/{prov_id}/models/refresh",
+            headers=headers,
+        )
+        assert r_ref_race.status_code == 200
+        assert r_ref_race.json()["error_code"] == "CATALOG_REVISION_CONFLICT"
+        p_after_ref = await _get_prov()
+        assert p_after_ref["selected_model_id"] == "deepseek-reasoner"
+        assert p_after_ref["selected_model_verification"] == "discovered"

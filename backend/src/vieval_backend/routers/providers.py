@@ -108,6 +108,7 @@ def _validate_provider_base_url(base_url: str) -> str:
 
 def _invalidate_provider_cache_fail_closed(db: Session, prov: ProviderProfile) -> None:
     prov.catalog_credential_revision = None
+    prov.state_generation = prov.state_generation + 1
     if prov.selected_model_id:
         prov.selected_model_verification = "stale"
     db.commit()
@@ -388,6 +389,9 @@ def update_provider(
         if prov.selected_model_id:
             prov.selected_model_verification = "stale"
 
+    # Always advance monotonic state_generation on any config/enable/credential change (OC01/IA09)
+    prov.state_generation += 1
+
     record_audit_event(
         db,
         actor_user_id=user.id,
@@ -436,6 +440,7 @@ def rotate_provider_key_encryption(
     prov.ciphertext_b64 = rotated.ciphertext_b64
     prov.nonce_b64 = rotated.nonce_b64
     prov.key_version = rotated.key_version
+    prov.state_generation += 1
     record_audit_event(
         db,
         actor_user_id=user.id,
@@ -491,6 +496,7 @@ async def refresh_provider_models(
         )
 
     start_revision = prov.credential_revision
+    start_generation = prov.state_generation
     start_catalog_rev = prov.catalog_credential_revision
     start_catalog_refreshed_at = prov.catalog_refreshed_at
     start_selected_model_id = prov.selected_model_id
@@ -505,13 +511,19 @@ async def refresh_provider_models(
     result = await client.list_models()
     now = _next_monotonic_utc(start_catalog_refreshed_at)
 
-    # Atomic conditional OCC update: prevents stale refresh from overwriting concurrent
-    # refresh, credential/endpoint revision bump, or disable (FH02/IA06)
+    # Atomic conditional OCC update tied to state_generation, selected model, catalog & config
+    # Prevents ABA, refresh-vs-selection, refresh-vs-refresh, disable-reenable & key races (OC01)
     where_clauses = [
         ProviderProfile.id == prov.id,
         ProviderProfile.owner_id == user.id,
         ProviderProfile.is_enabled.is_(True),
         ProviderProfile.credential_revision == start_revision,
+        ProviderProfile.state_generation == start_generation,
+        (
+            ProviderProfile.selected_model_id == start_selected_model_id
+            if start_selected_model_id is not None
+            else ProviderProfile.selected_model_id.is_(None)
+        ),
         (
             ProviderProfile.catalog_credential_revision == start_catalog_rev
             if start_catalog_rev is not None
@@ -537,6 +549,7 @@ async def refresh_provider_models(
             "catalog_provenance": result.provenance,
             "catalog_refreshed_at": now,
             "selected_model_verification": new_verification,
+            "state_generation": start_generation + 1,
             "updated_at": now,
         }
     else:
@@ -547,6 +560,7 @@ async def refresh_provider_models(
             "catalog_provenance": result.provenance,
             "catalog_refreshed_at": now,
             "selected_model_verification": new_verification,
+            "state_generation": start_generation + 1,
             "updated_at": now,
         }
 
@@ -674,6 +688,9 @@ def select_provider_model(
                 )
 
     start_revision = prov.credential_revision
+    start_generation = prov.state_generation
+    start_catalog_refreshed_at = prov.catalog_refreshed_at
+    start_data_classification = prov.data_classification
     exec_res = db.execute(
         update(ProviderProfile)
         .where(
@@ -682,11 +699,19 @@ def select_provider_model(
             ProviderProfile.is_enabled.is_(True),
             ProviderProfile.credential_revision == start_revision,
             ProviderProfile.catalog_credential_revision == start_revision,
+            ProviderProfile.state_generation == start_generation,
+            ProviderProfile.data_classification == start_data_classification,
+            (
+                ProviderProfile.catalog_refreshed_at == start_catalog_refreshed_at
+                if start_catalog_refreshed_at is not None
+                else ProviderProfile.catalog_refreshed_at.is_(None)
+            ),
         )
         .values(
             selected_model_id=matched.model_id,
             selected_model_display_name=matched.display_name,
             selected_model_verification="discovered",
+            state_generation=start_generation + 1,
             updated_at=datetime.now(UTC),
         )
     )
@@ -736,8 +761,10 @@ async def run_provider_health_check(
         )
 
     start_revision = prov.credential_revision
+    start_generation = prov.state_generation
     start_selected_model_id = prov.selected_model_id
     start_selected_verification = prov.selected_model_verification
+    start_catalog_rev = prov.catalog_credential_revision
     start_catalog_refreshed_at = prov.catalog_refreshed_at
 
     try:
@@ -763,6 +790,7 @@ async def run_provider_health_check(
     hc_values: dict[str, object] = {
         "last_health_status": outcome.status,
         "last_health_checked_at": now,
+        "state_generation": start_generation + 1,
         "updated_at": now,
     }
     if discovery is not None and discovery.status == "ok" and outcome.status == "healthy":
@@ -793,6 +821,22 @@ async def run_provider_health_check(
             ProviderProfile.owner_id == user.id,
             ProviderProfile.is_enabled.is_(True),
             ProviderProfile.credential_revision == start_revision,
+            ProviderProfile.state_generation == start_generation,
+            (
+                ProviderProfile.selected_model_id == start_selected_model_id
+                if start_selected_model_id is not None
+                else ProviderProfile.selected_model_id.is_(None)
+            ),
+            (
+                ProviderProfile.catalog_credential_revision == start_catalog_rev
+                if start_catalog_rev is not None
+                else ProviderProfile.catalog_credential_revision.is_(None)
+            ),
+            (
+                ProviderProfile.catalog_refreshed_at == start_catalog_refreshed_at
+                if start_catalog_refreshed_at is not None
+                else ProviderProfile.catalog_refreshed_at.is_(None)
+            ),
         )
         .values(**hc_values)
     )
