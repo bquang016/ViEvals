@@ -1,11 +1,127 @@
 @import "tailwindcss";
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
+/* Centralized ViEvals Design Tokens (DR-05, ADD-UX02-V2, U01, U05)
+ * Typography: Self-hosted Inter Variable + IBM Plex Mono (SIL OFL 1.1)
+ * Theme modes: Light and System (OS-adaptive via data-theme="dark"; no manual Dark)
+ * Density: Balanced-Compact (36–40px rows, 32–36px controls)
+ */
 @theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
   --color-brand-600: #2563eb;
   --color-brand-700: #1d4ed8;
+  --color-brand-500: #3b82f6;
+
+  --radius-sm: 0.25rem;
+  --radius-md: 0.375rem;
+  --radius-lg: 0.5rem;
+}
+
+:root {
+  /* Surfaces */
+  --ve-bg-canvas: #ffffff;
+  --ve-bg-subtle: #f8fafc;
+  --ve-bg-muted: #f1f5f9;
+  --ve-bg-elevated: #ffffff;
+
+  /* Text */
+  --ve-text-primary: #0f172a;
+  --ve-text-secondary: #475569;
+  --ve-text-muted: #64748b;
+  --ve-text-inverse: #ffffff;
+
+  /* Borders & Focus */
+  --ve-border-default: #e2e8f0;
+  --ve-border-subtle: #f1f5f9;
+  --ve-border-strong: #cbd5e1;
+  --ve-focus-ring: #2563eb;
+
+  /* Brand & Interactive */
+  --ve-brand-primary: #2563eb;
+  --ve-brand-hover: #1d4ed8;
+  --ve-danger-bg: #fff1f2;
+  --ve-danger-border: #fecdd3;
+  --ve-danger-text: #be123c;
+
+  /* Density tokens (Balanced-Compact 36–40px) */
+  --ve-control-sm: 2rem;      /* 32px */
+  --ve-control-md: 2.25rem;   /* 36px */
+  --ve-row-header: 2.25rem;   /* 36px */
+  --ve-row-data: 2.5rem;      /* 40px */
+
+  /* Semantic Verdict Tokens (WCAG AA contrast) */
+  --ve-verdict-pass-bg: #ecfdf5;
+  --ve-verdict-pass-border: #a7f3d0;
+  --ve-verdict-pass-text: #065f46;
+
+  --ve-verdict-fail-bg: #fff1f2;
+  --ve-verdict-fail-border: #fecdd3;
+  --ve-verdict-fail-text: #9f1239;
+
+  --ve-verdict-blocked-bg: #fffbeb;
+  --ve-verdict-blocked-border: #fde68a;
+  --ve-verdict-blocked-text: #92400e;
+
+  --ve-verdict-not-eval-bg: #f1f5f9;
+  --ve-verdict-not-eval-border: #cbd5e1;
+  --ve-verdict-not-eval-text: #334155;
+
+  --ve-verdict-uncertain-bg: #f5f3ff;
+  --ve-verdict-uncertain-border: #c4b5fd;
+  --ve-verdict-uncertain-text: #5b21b6;
+
+  --ve-verdict-running-bg: #eff6ff;
+  --ve-verdict-running-border: #bfdbfe;
+  --ve-verdict-running-text: #1e40af;
+}
+
+:root[data-theme="dark"] {
+  --ve-bg-canvas: #020617;
+  --ve-bg-subtle: #0f172a;
+  --ve-bg-muted: #1e293b;
+  --ve-bg-elevated: #0f172a;
+
+  --ve-text-primary: #f8fafc;
+  --ve-text-secondary: #cbd5e1;
+  --ve-text-muted: #94a3b8;
+  --ve-text-inverse: #0f172a;
+
+  --ve-border-default: #1e293b;
+  --ve-border-subtle: #0f172a;
+  --ve-border-strong: #334155;
+  --ve-focus-ring: #3b82f6;
+
+  --ve-brand-primary: #3b82f6;
+  --ve-brand-hover: #2563eb;
+  --ve-danger-bg: rgba(136, 19, 55, 0.45);
+  --ve-danger-border: #881337;
+  --ve-danger-text: #fda4af;
+
+  --ve-verdict-pass-bg: rgba(6, 78, 59, 0.55);
+  --ve-verdict-pass-border: #065f46;
+  --ve-verdict-pass-text: #6ee7b7;
+
+  --ve-verdict-fail-bg: rgba(136, 19, 55, 0.55);
+  --ve-verdict-fail-border: #9f1239;
+  --ve-verdict-fail-text: #fda4af;
+
+  --ve-verdict-blocked-bg: rgba(120, 53, 15, 0.55);
+  --ve-verdict-blocked-border: #92400e;
+  --ve-verdict-blocked-text: #fcd34d;
+
+  --ve-verdict-not-eval-bg: #1e293b;
+  --ve-verdict-not-eval-border: #334155;
+  --ve-verdict-not-eval-text: #cbd5e1;
+
+  --ve-verdict-uncertain-bg: rgba(76, 29, 149, 0.55);
+  --ve-verdict-uncertain-border: #6d28d9;
+  --ve-verdict-uncertain-text: #c4b5fd;
+
+  --ve-verdict-running-bg: rgba(30, 58, 138, 0.55);
+  --ve-verdict-running-border: #1d4ed8;
+  --ve-verdict-running-text: #93c5fd;
 }
 
 @layer base {
@@ -14,6 +130,8 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     letter-spacing: -0.01em;
+    background-color: var(--ve-bg-canvas);
+    color: var(--ve-text-primary);
   }
 
   h1,
@@ -29,7 +147,7 @@
   }
 
   :focus-visible {
-    outline: 2px solid #2563eb;
+    outline: 2px solid var(--ve-focus-ring);
     outline-offset: 2px;
   }
 }

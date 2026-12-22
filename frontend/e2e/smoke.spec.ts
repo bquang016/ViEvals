@@ -1,8 +1,59 @@
 import { expect, test } from "@playwright/test";
 
+const isProdPreview = process.env.E2E_PROD_PREVIEW === "1";
+
+test("Phase 2.1 UI Kit: /dev/ui-kit availability matches build mode and makes zero external font requests", async ({
+  page,
+}) => {
+  const externalRequests: string[] = [];
+  page.on("request", (req) => {
+    const url = req.url();
+    if (
+      url.includes("fonts.googleapis.com") ||
+      url.includes("fonts.gstatic.com") ||
+      (!url.startsWith("http://127.0.0.1") &&
+        !url.startsWith("http://localhost") &&
+        !url.startsWith("data:") &&
+        !url.startsWith("blob:"))
+    ) {
+      externalRequests.push(url);
+    }
+  });
+
+  await page.goto("/dev/ui-kit");
+
+  if (isProdPreview) {
+    // Production build MUST exclude the dev-only UI Kit Gallery
+    await expect(page.getByTestId("dev-ui-kit-gallery")).toHaveCount(0);
+    await expect(page.getByText("Đăng nhập vào workspace")).toBeVisible();
+  } else {
+    // Development build renders the interactive Component Gallery with synthetic data
+    await expect(page.getByTestId("dev-ui-kit-gallery")).toBeVisible();
+    await expect(page.getByText(/Inter \+ IBM Plex Mono/)).toBeVisible();
+
+    const themeSelect = page.getByLabel("Giao diện");
+    const options = await themeSelect.locator("option").evaluateAll((els) =>
+      els.map((el) => (el as HTMLOptionElement).value),
+    );
+    expect(options).toEqual(["system", "light"]);
+  }
+
+  expect(externalRequests).toEqual([]);
+});
+
 test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sidebar/Tabs, Project, Target, DeepSeek Provider & Smoke Job", async ({
   page,
 }) => {
+  test.skip(isProdPreview, "Full stack auth E2E runs against live dev+API stack");
+
+  const externalFontRequests: string[] = [];
+  page.on("request", (req) => {
+    const url = req.url();
+    if (url.includes("fonts.googleapis.com") || url.includes("fonts.gstatic.com")) {
+      externalFontRequests.push(url);
+    }
+  });
+
   const username = process.env.E2E_USERNAME || "phase1_smoke_admin";
   const password = process.env.E2E_PASSWORD || "Phase1SmokePass!99";
 
@@ -73,4 +124,7 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await page.selectOption('select[name="provider_type"]', "deepseek");
   await page.locator('button[type="submit"]').click();
   await expect(page.getByText("E2E DeepSeek Local").first()).toBeVisible();
+
+  // 8) Verify zero external font requests across the entire session (UAC05)
+  expect(externalFontRequests).toEqual([]);
 });

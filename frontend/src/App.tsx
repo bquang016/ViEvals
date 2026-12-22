@@ -11,16 +11,23 @@ import {
   Target,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { apiClient, bootstrapCsrfToken, normalizeApiError } from "./api/client";
 import { LoginPage } from "./components/LoginPage";
 import { OverviewView } from "./components/OverviewView";
 import { ProjectsView } from "./components/ProjectsView";
 import { ProvidersView } from "./components/ProvidersView";
 import { TargetsView } from "./components/TargetsView";
-import { Button } from "./components/ui";
+import { Button, Select, Tooltip } from "./components/ui";
 import { messages, type Locale } from "./i18n/messages";
 import { useAppStore, type ThemeMode, type WorkspaceTabKind } from "./store/useAppStore";
+
+// Strictly dev-only lazy import; dead-code eliminated in production builds (U04, UAC04).
+const DevUiKitGallery = import.meta.env.DEV
+  ? lazy(() =>
+      import("./components/dev/UiKitGallery").then((m) => ({ default: m.UiKitGallery })),
+    )
+  : null;
 
 export function App() {
   const queryClient = useQueryClient();
@@ -45,6 +52,11 @@ export function App() {
 
   const [loginError, setLoginError] = useState<string | null>(null);
   const [notifOpen, setNotifOpen] = useState(false);
+
+  const isDevGalleryRoute =
+    import.meta.env.DEV &&
+    typeof window !== "undefined" &&
+    window.location.pathname === "/dev/ui-kit";
 
   useEffect(() => {
     const root = document.documentElement;
@@ -75,6 +87,7 @@ export function App() {
 
   const meQuery = useQuery({
     queryKey: ["auth", "me"],
+    enabled: !isDevGalleryRoute,
     retry: false,
     queryFn: async () => {
       const { data, error } = await apiClient.GET("/api/v1/auth/me");
@@ -85,7 +98,7 @@ export function App() {
 
   const projectsQuery = useQuery({
     queryKey: ["projects"],
-    enabled: Boolean(meQuery.data),
+    enabled: !isDevGalleryRoute && Boolean(meQuery.data),
     queryFn: async () => {
       const { data, error } = await apiClient.GET("/api/v1/projects");
       if (error || !data) return [];
@@ -132,6 +145,14 @@ export function App() {
     },
   });
 
+  if (isDevGalleryRoute && DevUiKitGallery) {
+    return (
+      <Suspense fallback={<div className="p-6 text-xs">Loading UI Kit Gallery...</div>}>
+        <DevUiKitGallery />
+      </Suspense>
+    );
+  }
+
   if (!meQuery.data) {
     return (
       <LoginPage
@@ -155,49 +176,51 @@ export function App() {
   };
 
   return (
-    <div className="flex min-h-screen bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="flex min-h-screen bg-[var(--ve-bg-canvas)] text-[var(--ve-text-primary)]">
       {/* Collapsible Left Sidebar: 240px <-> 56px icon rail (DR-05) */}
       <aside
         data-testid="app-sidebar"
         data-collapsed={sidebarCollapsed ? "true" : "false"}
-        className={`flex shrink-0 flex-col border-r border-slate-200 bg-slate-50 transition-[width] duration-150 dark:border-slate-800 dark:bg-slate-900/60 ${
+        className={`flex shrink-0 flex-col border-r border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] transition-[width] duration-150 ${
           sidebarCollapsed ? "w-14" : "w-60"
         }`}
       >
-        <div className="flex h-12 items-center justify-between border-b border-slate-200 px-3 dark:border-slate-800">
+        <div className="flex h-12 items-center justify-between border-b border-[var(--ve-border-default)] px-3">
           <div className="flex items-center gap-2 overflow-hidden">
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#2563EB] text-white">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[var(--ve-brand-primary)] text-white">
               <ShieldCheck className="h-4 w-4" aria-hidden="true" />
             </div>
             {!sidebarCollapsed && (
               <span className="truncate text-sm font-semibold">{t.appName}</span>
             )}
           </div>
-          <button
-            type="button"
-            data-testid="toggle-sidebar"
-            aria-label={sidebarCollapsed ? t.expandSidebar : t.collapseSidebar}
-            onClick={toggleSidebar}
-            className="rounded p-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-          >
-            {sidebarCollapsed ? (
-              <PanelLeftOpen className="h-4 w-4" />
-            ) : (
-              <PanelLeftClose className="h-4 w-4" />
-            )}
-          </button>
+          <Tooltip content={sidebarCollapsed ? t.expandSidebar : t.collapseSidebar}>
+            <button
+              type="button"
+              data-testid="toggle-sidebar"
+              aria-label={sidebarCollapsed ? t.expandSidebar : t.collapseSidebar}
+              onClick={toggleSidebar}
+              className="rounded p-1 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)] hover:text-[var(--ve-text-primary)]"
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="h-4 w-4" />
+              ) : (
+                <PanelLeftClose className="h-4 w-4" />
+              )}
+            </button>
+          </Tooltip>
         </div>
 
-        {/* Project Switcher */}
         {!sidebarCollapsed && (
-          <div className="border-b border-slate-200 p-2.5 dark:border-slate-800">
-            <label className="block text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+          <div className="border-b border-[var(--ve-border-default)] p-2.5">
+            <label className="block text-[10px] font-semibold tracking-wider text-[var(--ve-text-muted)] uppercase">
               {t.navProject}
-              <select
+              <Select
+                controlSize="sm"
                 aria-label={t.selectProject}
                 value={activeProjectId ?? ""}
                 onChange={(e) => setActiveProjectId(e.target.value || null)}
-                className="mt-1 h-8 w-full rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                className="mt-1 w-full font-medium"
               >
                 <option value="">{t.selectProject}</option>
                 {(projectsQuery.data ?? []).map((p) => (
@@ -205,74 +228,41 @@ export function App() {
                     {p.name}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
           </div>
         )}
 
         <nav className="flex-1 space-y-1 p-2 text-xs">
-          <button
-            type="button"
-            data-testid="nav-overview"
-            onClick={() => handleNav("overview", "navOverview")}
-            className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 font-medium ${
-              activeTab?.kind === "overview"
-                ? "bg-white text-[#2563EB] shadow-2xs ring-1 ring-slate-200 dark:bg-slate-800 dark:text-blue-400 dark:ring-slate-700"
-                : "text-slate-600 hover:bg-slate-200/60 dark:text-slate-300 dark:hover:bg-slate-800/60"
-            }`}
-          >
-            <LayoutDashboard className="h-4 w-4 shrink-0" />
-            {!sidebarCollapsed && <span>{t.navOverview}</span>}
-          </button>
-
-          <button
-            type="button"
-            data-testid="nav-projects"
-            onClick={() => handleNav("projects", "navProjects")}
-            className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 font-medium ${
-              activeTab?.kind === "projects"
-                ? "bg-white text-[#2563EB] shadow-2xs ring-1 ring-slate-200 dark:bg-slate-800 dark:text-blue-400 dark:ring-slate-700"
-                : "text-slate-600 hover:bg-slate-200/60 dark:text-slate-300 dark:hover:bg-slate-800/60"
-            }`}
-          >
-            <FolderKanban className="h-4 w-4 shrink-0" />
-            {!sidebarCollapsed && <span>{t.navProjects}</span>}
-          </button>
-
-          <button
-            type="button"
-            data-testid="nav-targets"
-            onClick={() => handleNav("targets", "navTargets")}
-            className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 font-medium ${
-              activeTab?.kind === "targets"
-                ? "bg-white text-[#2563EB] shadow-2xs ring-1 ring-slate-200 dark:bg-slate-800 dark:text-blue-400 dark:ring-slate-700"
-                : "text-slate-600 hover:bg-slate-200/60 dark:text-slate-300 dark:hover:bg-slate-800/60"
-            }`}
-          >
-            <Target className="h-4 w-4 shrink-0" />
-            {!sidebarCollapsed && <span>{t.navTargets}</span>}
-          </button>
-
-          <button
-            type="button"
-            data-testid="nav-providers"
-            onClick={() => handleNav("providers", "navProviders")}
-            className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 font-medium ${
-              activeTab?.kind === "providers"
-                ? "bg-white text-[#2563EB] shadow-2xs ring-1 ring-slate-200 dark:bg-slate-800 dark:text-blue-400 dark:ring-slate-700"
-                : "text-slate-600 hover:bg-slate-200/60 dark:text-slate-300 dark:hover:bg-slate-800/60"
-            }`}
-          >
-            <Server className="h-4 w-4 shrink-0" />
-            {!sidebarCollapsed && <span>{t.navProviders}</span>}
-          </button>
+          {(
+            [
+              { kind: "overview", key: "navOverview", icon: LayoutDashboard },
+              { kind: "projects", key: "navProjects", icon: FolderKanban },
+              { kind: "targets", key: "navTargets", icon: Target },
+              { kind: "providers", key: "navProviders", icon: Server },
+            ] as const
+          ).map(({ kind, key, icon: Icon }) => (
+            <button
+              key={kind}
+              type="button"
+              data-testid={`nav-${kind}`}
+              onClick={() => handleNav(kind, key)}
+              className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 font-medium ${
+                activeTab?.kind === kind
+                  ? "bg-[var(--ve-bg-elevated)] text-[var(--ve-brand-primary)] shadow-2xs ring-1 ring-[var(--ve-border-default)]"
+                  : "text-[var(--ve-text-secondary)] hover:bg-[var(--ve-bg-muted)]"
+              }`}
+            >
+              <Icon className="h-4 w-4 shrink-0" />
+              {!sidebarCollapsed && <span>{t[key]}</span>}
+            </button>
+          ))}
         </nav>
       </aside>
 
       {/* Main Content Area: IDE Tab Bar + Top Bar + Active View */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-12 items-center justify-between border-b border-slate-200 bg-white px-4 dark:border-slate-800 dark:bg-slate-950">
-          {/* IDE-style Workspace Tab Bar (UX03) */}
+        <header className="flex h-12 items-center justify-between border-b border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] px-4">
           <div role="tablist" className="flex items-center gap-1 overflow-x-auto">
             {tabs.map((tab) => (
               <div
@@ -281,8 +271,8 @@ export function App() {
                 aria-selected={tab.id === activeTab?.id}
                 className={`flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium ${
                   tab.id === activeTab?.id
-                    ? "border-slate-200 bg-slate-100 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                    : "border-transparent text-slate-500 hover:bg-slate-50 dark:text-slate-400 dark:hover:bg-slate-900"
+                    ? "border-[var(--ve-border-default)] bg-[var(--ve-bg-muted)] text-[var(--ve-text-primary)]"
+                    : "border-transparent text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-subtle)]"
                 }`}
               >
                 <button type="button" onClick={() => setActiveTab(tab.id)}>
@@ -293,7 +283,7 @@ export function App() {
                     type="button"
                     aria-label={t.closeTab}
                     onClick={() => closeTab(tab.id)}
-                    className="rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    className="rounded p-0.5 text-[var(--ve-text-muted)] hover:text-[var(--ve-text-primary)]"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -302,43 +292,42 @@ export function App() {
             ))}
           </div>
 
-          {/* Right Top Bar Controls: VI/EN, Light/System, Notifications, User */}
           <div className="relative flex items-center gap-2 text-xs">
-            <select
+            <Select
+              controlSize="sm"
               aria-label={t.language}
               value={locale}
               onChange={(e) => setLocale(e.target.value as Locale)}
-              className="h-8 rounded-md border border-slate-200 bg-white px-2 dark:border-slate-700 dark:bg-slate-900"
             >
               <option value="vi">VI</option>
               <option value="en">EN</option>
-            </select>
-            <select
+            </Select>
+            <Select
+              controlSize="sm"
               aria-label={t.theme}
               value={theme}
               onChange={(e) => setTheme(e.target.value as ThemeMode)}
-              className="h-8 rounded-md border border-slate-200 bg-white px-2 dark:border-slate-700 dark:bg-slate-900"
             >
               <option value="system">{t.themeSystem}</option>
               <option value="light">{t.themeLight}</option>
-            </select>
+            </Select>
             <button
               type="button"
               aria-label={t.notifications}
               onClick={() => setNotifOpen((v) => !v)}
-              className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-900"
+              className="rounded-md border border-[var(--ve-border-default)] p-1.5 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-subtle)]"
             >
               <Bell className="h-4 w-4" />
             </button>
             {notifOpen && (
-              <div className="absolute top-10 right-0 z-30 w-64 rounded-lg border border-slate-200 bg-white p-3 text-xs shadow-md dark:border-slate-800 dark:bg-slate-900">
+              <div className="absolute top-10 right-0 z-30 w-64 rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-3 text-xs shadow-md">
                 <p className="font-semibold">{t.notifications}</p>
-                <p className="mt-1.5 text-slate-500">{t.noNotifications}</p>
+                <p className="mt-1.5 text-[var(--ve-text-muted)]">{t.noNotifications}</p>
               </div>
             )}
             <span
               data-testid="signed-in-user"
-              className="hidden border-l border-slate-200 pl-2 font-medium sm:inline dark:border-slate-800"
+              className="hidden border-l border-[var(--ve-border-default)] pl-2 font-medium sm:inline"
             >
               {meQuery.data.username}
             </span>
@@ -349,7 +338,7 @@ export function App() {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto bg-slate-50/50 p-5 dark:bg-slate-950">
+        <main className="flex-1 overflow-y-auto bg-[var(--ve-bg-subtle)] p-5">
           {activeTab?.kind === "overview" && <OverviewView />}
           {activeTab?.kind === "projects" && <ProjectsView />}
           {activeTab?.kind === "targets" && <TargetsView />}

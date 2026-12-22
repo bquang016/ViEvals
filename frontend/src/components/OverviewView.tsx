@@ -4,7 +4,8 @@ import { useState } from "react";
 import { apiClient, normalizeApiError } from "../api/client";
 import { messages } from "../i18n/messages";
 import { useAppStore } from "../store/useAppStore";
-import { Button, Card, ErrorBanner, SemanticBadge } from "./ui";
+import { ErrorBanner, LoadingSkeleton, PageHeader } from "./shared";
+import { Button, Card, SemanticBadge } from "./ui";
 
 export function OverviewView() {
   const queryClient = useQueryClient();
@@ -89,29 +90,29 @@ export function OverviewView() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-semibold">{t.navOverview}</h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400">{t.judgeDefaultOffNote}</p>
-        </div>
-        <Button
-          size="sm"
-          variant="secondary"
-          data-testid="run-smoke-job"
-          onClick={() => smokeJobMutation.mutate()}
-          disabled={smokeJobMutation.isPending}
-        >
-          <Play className="h-3.5 w-3.5" />
-          {t.runSmokeJob}
-        </Button>
-      </div>
+      <PageHeader
+        title={t.navOverview}
+        subtitle={t.judgeDefaultOffNote}
+        actions={
+          <Button
+            size="sm"
+            variant="secondary"
+            data-testid="run-smoke-job"
+            onClick={() => smokeJobMutation.mutate()}
+            loading={smokeJobMutation.isPending}
+          >
+            <Play className="h-3.5 w-3.5" />
+            {t.runSmokeJob}
+          </Button>
+        }
+      />
 
       <ErrorBanner message={errorMsg} />
 
       {jobQuery.data && (
         <div
           data-testid="mock-job-status"
-          className="flex items-center justify-between rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-900"
+          className="flex items-center justify-between rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] px-3 py-2 text-xs"
         >
           <span>
             {t.jobStatus}: <strong className="font-mono">{jobQuery.data.status}</strong> (id:{" "}
@@ -123,30 +124,29 @@ export function OverviewView() {
         </div>
       )}
 
-      {/* Actual DB metrics (zero fabricated stats) */}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
         <Card className="p-4">
-          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex items-center justify-between text-xs text-[var(--ve-text-muted)]">
             <span>{t.overviewProjects}</span>
-            <FolderKanban className="h-4 w-4 text-slate-400" />
+            <FolderKanban className="h-4 w-4" />
           </div>
           <p className="mt-2 font-mono text-2xl font-semibold tabular-nums">
             {data ? data.active_project_count : "—"}
           </p>
         </Card>
         <Card className="p-4">
-          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex items-center justify-between text-xs text-[var(--ve-text-muted)]">
             <span>{t.overviewTargets}</span>
-            <Target className="h-4 w-4 text-slate-400" />
+            <Target className="h-4 w-4" />
           </div>
           <p className="mt-2 font-mono text-2xl font-semibold tabular-nums">
             {data ? data.target_count : "—"}
           </p>
         </Card>
         <Card className="p-4">
-          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex items-center justify-between text-xs text-[var(--ve-text-muted)]">
             <span>{t.overviewProviders}</span>
-            <Server className="h-4 w-4 text-slate-400" />
+            <Server className="h-4 w-4" />
           </div>
           <p className="mt-2 font-mono text-2xl font-semibold tabular-nums">
             {data ? `${data.enabled_provider_count}/${data.provider_count}` : "—"}
@@ -156,21 +156,23 @@ export function OverviewView() {
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="p-4">
-          <div className="mb-3 flex items-center gap-2 border-b border-slate-100 pb-2 text-xs font-semibold dark:border-slate-800">
-            <Activity className="h-3.5 w-3.5 text-slate-400" />
+          <div className="mb-3 flex items-center gap-2 border-b border-[var(--ve-border-subtle)] pb-2 text-xs font-semibold">
+            <Activity className="h-3.5 w-3.5 text-[var(--ve-text-muted)]" />
             <span>{t.overviewRecentAudit}</span>
           </div>
-          {!data || (data.recent_audit_logs ?? []).length === 0 ? (
-            <p className="text-xs text-slate-500">{t.noNotifications}</p>
+          {overviewQuery.isLoading ? (
+            <LoadingSkeleton rows={3} />
+          ) : !data || (data.recent_audit_logs ?? []).length === 0 ? (
+            <p className="text-xs text-[var(--ve-text-muted)]">{t.noNotifications}</p>
           ) : (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            <div className="divide-y divide-[var(--ve-border-subtle)]">
               {(data.recent_audit_logs ?? []).slice(0, 8).map((log) => (
                 <div key={log.id} className="flex items-center justify-between py-2 text-xs">
                   <div className="min-w-0">
                     <span className="font-medium">{log.entity_type}</span>{" "}
-                    <span className="text-slate-500">· {log.action}</span>
+                    <span className="text-[var(--ve-text-muted)]">· {log.action}</span>
                   </div>
-                  <span className="font-mono text-[11px] text-slate-400">
+                  <span className="font-mono text-[11px] text-[var(--ve-text-muted)]">
                     {log.correlation_id}
                   </span>
                 </div>
@@ -180,17 +182,19 @@ export function OverviewView() {
         </Card>
 
         <Card className="p-4">
-          <div className="mb-3 flex items-center gap-2 border-b border-slate-100 pb-2 text-xs font-semibold dark:border-slate-800">
-            <Play className="h-3.5 w-3.5 text-slate-400" />
+          <div className="mb-3 flex items-center gap-2 border-b border-[var(--ve-border-subtle)] pb-2 text-xs font-semibold">
+            <Play className="h-3.5 w-3.5 text-[var(--ve-text-muted)]" />
             <span>{t.overviewRecentJobs}</span>
           </div>
-          {!data || (data.recent_mock_jobs ?? []).length === 0 ? (
-            <p className="text-xs text-slate-500">{t.noNotifications}</p>
+          {overviewQuery.isLoading ? (
+            <LoadingSkeleton rows={3} />
+          ) : !data || (data.recent_mock_jobs ?? []).length === 0 ? (
+            <p className="text-xs text-[var(--ve-text-muted)]">{t.noNotifications}</p>
           ) : (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            <div className="divide-y divide-[var(--ve-border-subtle)]">
               {(data.recent_mock_jobs ?? []).slice(0, 8).map((job) => (
                 <div key={job.id} className="flex items-center justify-between py-2 text-xs">
-                  <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                  <span className="font-mono text-[11px] text-[var(--ve-text-secondary)]">
                     {job.queue_name} · {job.id.slice(0, 8)}
                   </span>
                   <SemanticBadge

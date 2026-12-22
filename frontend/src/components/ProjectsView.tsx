@@ -1,17 +1,22 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  createColumnHelper,
-  flexRender,
-  getCoreRowModel,
-  useReactTable,
-} from "@tanstack/react-table";
+import { createColumnHelper } from "@tanstack/react-table";
 import { Archive, FileJson, Plus, Shield } from "lucide-react";
 import { useMemo, useState } from "react";
 import { apiClient, normalizeApiError } from "../api/client";
 import type { components } from "../api/schema";
 import { messages } from "../i18n/messages";
 import { useAppStore } from "../store/useAppStore";
-import { Button, Card, ErrorBanner, ModalDialog, SemanticBadge } from "./ui";
+import { DataTable, ErrorBanner, PageHeader } from "./shared";
+import {
+  Button,
+  FormField,
+  Input,
+  ModalDialog,
+  Select,
+  SemanticBadge,
+  Textarea,
+  useToast,
+} from "./ui";
 
 type ProjectRow = components["schemas"]["SyntheticProjectResponse"];
 const colHelper = createColumnHelper<ProjectRow>();
@@ -19,6 +24,7 @@ const colHelper = createColumnHelper<ProjectRow>();
 export function ProjectsView() {
   const queryClient = useQueryClient();
   const { locale, setActiveProjectId, openTab } = useAppStore();
+  const { pushToast } = useToast();
   const t = messages[locale];
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -26,7 +32,6 @@ export function ProjectsView() {
   const [allowlistProjectId, setAllowlistProjectId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Create form state
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
   const [description, setDescription] = useState("");
@@ -38,7 +43,6 @@ export function ProjectsView() {
   );
   const [retentionDays, setRetentionDays] = useState(90);
 
-  // Import JSON state
   const [importText, setImportText] = useState(
     JSON.stringify(
       {
@@ -126,6 +130,7 @@ export function ProjectsView() {
       setSlug("");
       setDescription("");
       setActiveProjectId(created.id);
+      pushToast({ tone: "success", title: created.name, description: "Project created." });
       void queryClient.invalidateQueries({ queryKey: ["projects"] });
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
     },
@@ -228,7 +233,7 @@ export function ProjectsView() {
                 closable: true,
               });
             }}
-            className="font-medium text-[#2563EB] hover:underline dark:text-blue-400"
+            className="font-medium text-[var(--ve-brand-primary)] hover:underline"
           >
             {info.getValue()}
           </button>
@@ -236,7 +241,9 @@ export function ProjectsView() {
       }),
       colHelper.accessor("slug", {
         header: t.projectSlug,
-        cell: (info) => <span className="font-mono text-xs text-slate-500">{info.getValue()}</span>,
+        cell: (info) => (
+          <span className="font-mono text-xs text-[var(--ve-text-muted)]">{info.getValue()}</span>
+        ),
       }),
       colHelper.accessor("data_classification", {
         header: t.dataClassification,
@@ -278,85 +285,45 @@ export function ProjectsView() {
     [t, setActiveProjectId, openTab, archiveMutation],
   );
 
-  const table = useReactTable({
-    data: projectsQuery.data ?? [],
-    columns,
-    getCoreRowModel: getCoreRowModel(),
-  });
-
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-lg font-semibold">{t.navProjects}</h1>
-        <div className="flex items-center gap-2">
-          <Button size="sm" variant="secondary" onClick={() => setImportOpen(true)}>
-            <FileJson className="h-3.5 w-3.5" />
-            {t.importProjectJson}
-          </Button>
-          <Button
-            size="sm"
-            data-testid="open-create-project"
-            onClick={() => setCreateOpen(true)}
-          >
-            <Plus className="h-3.5 w-3.5" />
-            {t.createProject}
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        title={t.navProjects}
+        actions={
+          <>
+            <Button size="sm" variant="secondary" onClick={() => setImportOpen(true)}>
+              <FileJson className="h-3.5 w-3.5" />
+              {t.importProjectJson}
+            </Button>
+            <Button size="sm" data-testid="open-create-project" onClick={() => setCreateOpen(true)}>
+              <Plus className="h-3.5 w-3.5" />
+              {t.createProject}
+            </Button>
+          </>
+        }
+      />
 
       <ErrorBanner message={errorMsg} />
 
-      {/* Balanced-Compact TanStack Table v8 (36–40px rows per DR-05) */}
-      <Card className="overflow-hidden">
-        <table className="w-full border-collapse text-left text-xs">
-          <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-400">
-            {table.getHeaderGroups().map((hg) => (
-              <tr key={hg.id} className="h-9">
-                {hg.headers.map((h) => (
-                  <th key={h.id} className="px-3 font-medium">
-                    {flexRender(h.column.columnDef.header, h.getContext())}
-                  </th>
-                ))}
-              </tr>
-            ))}
-          </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {table.getRowModel().rows.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="px-3 py-8 text-center text-slate-500">
-                  {t.noProjects}
-                </td>
-              </tr>
-            ) : (
-              table.getRowModel().rows.map((row) => (
-                <tr
-                  key={row.id}
-                  className="h-10 hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
-                >
-                  {row.getVisibleCells().map((cell) => (
-                    <td key={cell.id} className="px-3">
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </td>
-                  ))}
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </Card>
+      <DataTable
+        data={projectsQuery.data ?? []}
+        columns={columns}
+        loading={projectsQuery.isLoading}
+        emptyMessage={t.noProjects}
+        getRowId={(r) => r.id}
+      />
 
-      {/* Create Project Dialog */}
       <ModalDialog open={createOpen} onOpenChange={setCreateOpen} title={t.createProject}>
         <form
           onSubmit={(e) => {
             e.preventDefault();
             createMutation.mutate();
           }}
-          className="space-y-3 text-xs"
+          className="space-y-3"
         >
-          <label className="block">
-            <span className="font-medium">{t.projectName}</span>
-            <input
+          <FormField label={t.projectName} htmlFor="proj-name" required>
+            <Input
+              id="proj-name"
               name="project_name"
               value={name}
               onChange={(e) => {
@@ -371,87 +338,85 @@ export function ProjectsView() {
                 }
               }}
               required
-              className="mt-1 h-9 w-full rounded-md border border-slate-200 bg-white px-2.5 text-sm dark:border-slate-700 dark:bg-slate-950"
             />
-          </label>
-          <label className="block">
-            <span className="font-medium">{t.projectSlug}</span>
-            <input
+          </FormField>
+          <FormField label={t.projectSlug} htmlFor="proj-slug" required>
+            <Input
+              id="proj-slug"
               name="project_slug"
+              mono
               value={slug}
               onChange={(e) => setSlug(e.target.value)}
               required
-              className="mt-1 h-9 w-full rounded-md border border-slate-200 bg-white px-2.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
             />
-          </label>
+          </FormField>
           <div className="grid grid-cols-2 gap-3">
-            <label className="block">
-              <span className="font-medium">{t.projectTemplate}</span>
-              <select
+            <FormField label={t.projectTemplate} htmlFor="proj-tpl">
+              <Select
+                id="proj-tpl"
+                className="w-full"
                 value={templateId}
                 onChange={(e) =>
                   setTemplateId(
                     e.target.value as "blank" | "foodgo_langflow" | "synthetic_json_rest",
                   )
                 }
-                className="mt-1 h-9 w-full rounded-md border border-slate-200 bg-white px-2 dark:border-slate-700 dark:bg-slate-950"
               >
                 <option value="blank">Blank</option>
                 <option value="foodgo_langflow">FoodGo Langflow Template</option>
                 <option value="synthetic_json_rest">Synthetic JSON REST Target</option>
-              </select>
-            </label>
-            <label className="block">
-              <span className="font-medium">{t.dataClassification}</span>
-              <select
+              </Select>
+            </FormField>
+            <FormField label={t.dataClassification} htmlFor="proj-cls">
+              <Select
+                id="proj-cls"
+                className="w-full"
                 value={dataCls}
                 onChange={(e) =>
                   setDataCls(e.target.value as "internal" | "restricted" | "public_synthetic")
                 }
-                className="mt-1 h-9 w-full rounded-md border border-slate-200 bg-white px-2 dark:border-slate-700 dark:bg-slate-950"
               >
                 <option value="internal">internal</option>
                 <option value="restricted">restricted</option>
                 <option value="public_synthetic">public_synthetic</option>
-              </select>
-            </label>
+              </Select>
+            </FormField>
           </div>
-          <label className="block">
-            <span className="font-medium">{t.retentionDays}</span>
-            <input
+          <FormField label={t.retentionDays} htmlFor="proj-ret">
+            <Input
+              id="proj-ret"
               type="number"
+              mono
               min={1}
               max={3650}
               value={retentionDays}
               onChange={(e) => setRetentionDays(Number(e.target.value))}
-              className="mt-1 h-9 w-full rounded-md border border-slate-200 bg-white px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
             />
-          </label>
+          </FormField>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="secondary" size="sm" onClick={() => setCreateOpen(false)}>
               {t.cancel}
             </Button>
-            <Button type="submit" size="sm" disabled={createMutation.isPending}>
+            <Button type="submit" size="sm" loading={createMutation.isPending}>
               {t.save}
             </Button>
           </div>
         </form>
       </ModalDialog>
 
-      {/* Import JSON Config Dialog */}
       <ModalDialog open={importOpen} onOpenChange={setImportOpen} title={t.importProjectJson}>
         <div className="space-y-3 text-xs">
-          <textarea
+          <Textarea
             rows={10}
+            mono
             value={importText}
             onChange={(e) => {
               setImportText(e.target.value);
               setPreviewResult(null);
             }}
-            className="w-full rounded-md border border-slate-200 bg-slate-50 p-2.5 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950"
           />
           {previewResult && (
-            <div className="rounded-md border border-slate-200 p-2.5 dark:border-slate-700">
+            <div className="rounded-md border border-[var(--ve-border-default)] p-2.5">
               {previewResult.valid ? (
                 <SemanticBadge tone="pass">
                   Valid ({previewResult.targetCount} target(s))
@@ -471,7 +436,8 @@ export function ProjectsView() {
             </Button>
             <Button
               size="sm"
-              disabled={!previewResult?.valid || commitImportMutation.isPending}
+              disabled={!previewResult?.valid}
+              loading={commitImportMutation.isPending}
               onClick={() => commitImportMutation.mutate()}
             >
               {t.commitImport}
@@ -480,7 +446,6 @@ export function ProjectsView() {
         </div>
       </ModalDialog>
 
-      {/* Project Provider Allowlist Dialog */}
       <ModalDialog
         open={Boolean(allowlistProjectId)}
         onOpenChange={(open) => !open && setAllowlistProjectId(null)}
@@ -491,7 +456,7 @@ export function ProjectsView() {
             {(allowlistQuery.data ?? []).map((item) => (
               <div
                 key={item.id}
-                className="flex items-center justify-between rounded border border-slate-200 px-2.5 py-1.5 dark:border-slate-700"
+                className="flex items-center justify-between rounded border border-[var(--ve-border-default)] px-2.5 py-1.5"
               >
                 <span>
                   <strong>{item.provider_name}</strong> ({item.provider_type})
@@ -500,7 +465,7 @@ export function ProjectsView() {
               </div>
             ))}
           </div>
-          <div className="border-t border-slate-200 pt-2 dark:border-slate-800">
+          <div className="border-t border-[var(--ve-border-default)] pt-2">
             <p className="mb-1.5 font-medium">Add Shared Provider:</p>
             <div className="flex flex-wrap gap-1.5">
               {(providersQuery.data ?? []).map((p) => (
