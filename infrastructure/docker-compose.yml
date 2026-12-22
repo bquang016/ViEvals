@@ -37,14 +37,20 @@ services:
     restart: unless-stopped
     environment:
       VIEVALS_ENV: ${VIEVALS_ENV:-development}
-      VIEVALS_DATABASE_URL: ${VIEVALS_DATABASE_URL:-postgresql+psycopg://vieval_user:vieval_local_dev_only@postgres:5432/vieval_dev}
-      VIEVALS_REDIS_URL: ${VIEVALS_REDIS_URL:-redis://redis:6379/0}
+      VIEVALS_LOG_LEVEL: ${VIEVALS_LOG_LEVEL:-INFO}
+      VIEVALS_DATABASE_URL: ${VIEVALS_DOCKER_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-vieval_user}:${POSTGRES_PASSWORD:-vieval_local_dev_only}@postgres:5432/${POSTGRES_DB:-vieval_dev}}
+      VIEVALS_REDIS_URL: ${VIEVALS_DOCKER_REDIS_URL:-redis://redis:6379/0}
       VIEVALS_MASTER_KEY: ${VIEVALS_MASTER_KEY:?Set VIEVALS_MASTER_KEY in .env}
       VIEVALS_MASTER_KEY_VERSION: ${VIEVALS_MASTER_KEY_VERSION:-1}
       VIEVALS_LEGACY_MASTER_KEYS: ${VIEVALS_LEGACY_MASTER_KEYS:-{}}
+      VIEVALS_ALLOWED_ENV_SECRET_REFS: ${VIEVALS_ALLOWED_ENV_SECRET_REFS:-}
+      VIEVALS_ALLOWED_MOCK_ENDPOINTS: ${VIEVALS_ALLOWED_MOCK_ENDPOINTS:-}
       VIEVALS_COOKIE_SECURE: ${VIEVALS_COOKIE_SECURE:-false}
+      VIEVALS_SESSION_IDLE_MINUTES: ${VIEVALS_SESSION_IDLE_MINUTES:-60}
+      VIEVALS_SESSION_ABSOLUTE_HOURS: ${VIEVALS_SESSION_ABSOLUTE_HOURS:-24}
       VIEVALS_ALLOWED_ORIGINS: ${VIEVALS_ALLOWED_ORIGINS:-http://127.0.0.1:5178,http://localhost:5178}
       VIEVALS_ARTIFACT_ROOT: /var/lib/vieval/artifacts
+      VIEVALS_ARTIFACT_MAX_BYTES: ${VIEVALS_ARTIFACT_MAX_BYTES:-10485760}
     ports:
       - "127.0.0.1:${VIEVALS_API_PORT:-8100}:8000"
     volumes:
@@ -55,7 +61,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready')"]
+      test: ["CMD", "python", "-c", "import urllib.request, sys; r = urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=3); sys.exit(0 if r.status == 200 else 1)"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -69,9 +75,11 @@ services:
     restart: unless-stopped
     environment:
       VIEVALS_ENV: ${VIEVALS_ENV:-development}
-      VIEVALS_DATABASE_URL: ${VIEVALS_DATABASE_URL:-postgresql+psycopg://vieval_user:vieval_local_dev_only@postgres:5432/vieval_dev}
-      VIEVALS_REDIS_URL: ${VIEVALS_REDIS_URL:-redis://redis:6379/0}
+      VIEVALS_LOG_LEVEL: ${VIEVALS_LOG_LEVEL:-INFO}
+      VIEVALS_DATABASE_URL: ${VIEVALS_DOCKER_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-vieval_user}:${POSTGRES_PASSWORD:-vieval_local_dev_only}@postgres:5432/${POSTGRES_DB:-vieval_dev}}
+      VIEVALS_REDIS_URL: ${VIEVALS_DOCKER_REDIS_URL:-redis://redis:6379/0}
       VIEVALS_MASTER_KEY: ${VIEVALS_MASTER_KEY:?Set VIEVALS_MASTER_KEY in .env}
+      VIEVALS_ALLOWED_MOCK_ENDPOINTS: ${VIEVALS_ALLOWED_MOCK_ENDPOINTS:-}
       VIEVALS_ARTIFACT_ROOT: /var/lib/vieval/artifacts
     volumes:
       - vieval_artifacts:/var/lib/vieval/artifacts
@@ -80,6 +88,11 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "uv", "run", "--no-sync", "python", "-c", "import os, redis; r = redis.Redis.from_url(os.environ['VIEVALS_REDIS_URL'], socket_connect_timeout=2); r.ping()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     networks:
       - vieval_internal
 
@@ -95,6 +108,11 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5173/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     networks:
       - vieval_internal
 

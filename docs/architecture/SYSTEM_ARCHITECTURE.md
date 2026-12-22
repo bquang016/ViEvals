@@ -11,11 +11,12 @@ ViEvals áp dụng kiến trúc **Modular Monolith + Background Workers** (`AR01
 
 ```text
 ViEvals/
-├── frontend/          # React + TypeScript + Vite + TailwindCSS (AR05–07, AR17)
-├── backend/           # FastAPI HTTP/SSE API layer + Auth + OpenAPI (AR04, AR15–16)
-│   └── core/          # Python Core độc lập hoàn toàn với FastAPI (AR03)
+├── core/              # Python Core độc lập hoàn toàn với FastAPI/Starlette (vieval-core, AR03)
+├── backend/           # FastAPI HTTP/SSE API layer + Auth + OpenAPI + Alembic (AR04, AR15–16)
 ├── worker/            # Background Worker processes (Execution & Evaluation queues) (AR10–13)
+├── frontend/          # React + TypeScript + Vite + TailwindCSS (AR05–07, AR17)
 ├── infrastructure/    # Docker Compose (PostgreSQL, Redis, services) (DEV01–02)
+├── scripts/           # OpenAPI schema export & fail-fast manual quality gates (DEV07)
 └── docs/              # PRD, SRS, Architecture, ERD, API Contract, ADRs, Evaluation (DEV08, FIN18)
 ```
 

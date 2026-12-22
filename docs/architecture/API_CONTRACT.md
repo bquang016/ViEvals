@@ -13,7 +13,8 @@
 - **Correlation ID (`AR22`):** Mọi response đính kèm header `X-Correlation-ID`.
 - **Pagination chuẩn:** `?page=1&page_size=50` trả về `{ "items": [...], "total": 120, "page": 1, "page_size": 50 }`.
 
-### Error Schema Chuẩn Hóa (`AR16`)
+### Error Schema Chuẩn Hóa & Validation Redaction (`AR16`, `F02`)
+- Mọi lỗi 422 (`VALIDATION_ERROR`) chỉ trả danh sách `{ "code", "loc", "message" }` đã chuẩn hóa — **tuyệt đối không trả `input` gốc, `ctx`, hay raw exception** để tránh lộ mật khẩu/API key/token/PII qua response hoặc log; luôn bảo toàn `correlation_id` trong body và header `X-Correlation-ID`.
 ```json
 {
   "error": {
@@ -36,10 +37,12 @@
 ### 2.1. Auth & System (`SEC01`)
 | Method | Endpoint | Mô tả |
 | :--- | :--- | :--- |
-| `POST` | `/api/v1/auth/login` | Đăng nhập local account. |
+| `GET` | `/api/v1/auth/csrf` | Cấp hoặc bảo toàn CSRF token (không ghi đè làm hỏng session đang hoạt động — `F05`). |
+| `POST` | `/api/v1/auth/login` | Đăng nhập local account (thu hồi session cũ nếu có, xoay session + CSRF token). |
+| `POST` | `/api/v1/auth/change-password` | Đổi mật khẩu, thu hồi mọi session cũ và cấp session + CSRF mới. |
 | `POST` | `/api/v1/auth/logout` | Đăng xuất / thu hồi session. |
 | `GET` | `/api/v1/auth/me` | Lấy thông tin user hiện tại & locale (`vi`/`en`). |
-| `GET` | `/api/v1/health` | Liveness/Readiness check (PostgreSQL, Redis, Storage). |
+| `GET` | `/api/v1/health` & `/api/v1/health/ready` | Liveness & Readiness check (PostgreSQL, Redis, SecretStore). |
 
 ### 2.2. Projects, Targets & Versions (`P05`, `UX05–06`, `EX12`)
 | Method | Endpoint | Mô tả |
@@ -94,7 +97,7 @@
 | `GET` | `/api/v1/evaluations/{eval_run_id}/review-queue` | Lấy danh sách case cần Blind Review (`channel`: `calibration_random_stratified` hoặc `triage_critical_fail`). **Chặn filter/sort theo `ai_verdict` trên kênh calibration và cắt bỏ hoàn toàn nhãn/lý do AI khi chưa submit** (`HV01`, `R04`). |
 | `POST` | `/api/v1/evaluations/{eval_run_id}/human-reviews` | Submit Blind Review (lưu `is_original_blind=true` bất biến cho calibration; chỉnh sửa sau reveal tạo bản ghi `is_post_reveal_edit=true` riêng; kiểm tra `required_evidence_verified=true` nếu chọn `PASS` — `R04`). |
 | `GET` | `/api/v1/case-executions/{case_exec_id}/human-reviews` | Truy vấn đầy đủ lịch sử `HumanReview` (append-only, gắn `evaluation_run_id` và `criterion_code`) của một case (`R09`). |
-| `GET` | `/api/v1/artifacts/{artifact_id}` | Tải/xem artifact có xác thực session + `project_id` ownership + kiểm tra quyền `read_raw_artifacts` (nếu raw) + path-safe lookup bằng UUID (`R06`, `R09`). |
+| `GET` | `/api/v1/artifacts/{artifact_id}` | Tải/xem artifact có xác thực session + `project_id` ownership + kiểm tra quyền `read_raw_artifacts` (nếu raw) + path-safe lookup bằng UUID + xác minh SHA-256 checksum khi đọc + header tải an toàn (`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`) (`R06`, `R09`, `F04`). |
 
 ### 2.7. Reports, Metrics, Calibration & Comparison (`MET07–MET12`, `HV04–HV06`, `UX17`)
 | Method | Endpoint | Mô tả |

@@ -55,10 +55,27 @@
 | **P1-AC09** | ArtifactStore PG metadata read/write/auth/raw guard & canonical path safety. | `core/tests/test_artifact_store.py` + `backend/tests/test_secrets_artifacts_api.py` | Verified |
 | **P1-AC10** | Two Dramatiq queues (`execution_jobs`, `evaluation_jobs`) Redis→PG + HTTPX mock & app-owned retry. | `worker/tests/test_worker_queues.py` + real Redis 7 → Dramatiq 2.2.1 → PG 16 roundtrip | Verified |
 | **P1-AC11** | OpenAPI types generation + typed client credentials/CSRF/typecheck. | `scripts/export_openapi.py` → `openapi-typescript` → `frontend/src/api/schema.d.ts` + `tsc --noEmit` | Verified |
-| **P1-AC12** | Frontend foundation `vi`/`en`, `system`/`light`/`dark`, build & smoke. | `vitest run` (2/2), `vite build`, Playwright E2E smoke (1/1 passed) | Verified |
+| **P1-AC12** | Frontend foundation `vi`/`en`, **`system`/`light`** *(xem Addendum `ADD-UX02-V2`, bỏ Dark thủ công)*, build & smoke. | `vitest run` (3/3), `vite build`, Playwright E2E smoke xác minh actual computed `backgroundColor` theo OS & Light | Verified |
 | **P1-AC13** | `DR-05` giữ HITL riêng trước UI chính thức; hiện là technical scaffold. | `frontend/src/App.tsx` hiển thị rõ thông báo technical scaffold (`DR-05` Pending) | Verified |
-| **P1-AC14** | Output thực tế Ruff, mypy, pytest, migration, ESLint, TS, Vitest, build, OpenAPI, Playwright, Docker/worker/secret scan. | Toàn bộ lệnh đã chạy thực tế & ghi nhận trong báo cáo Phase 1 | Verified |
-| **P1-AC15** | Kiến trúc nhất quán & bảo toàn 161 IDs, SUP, 12 RES, data policy. | Kiểm tra tự động 161/161 IDs, 0 broken links, 0 secret hits | Verified |
-| **P1-AC16** | `README.md` fresh setup, `CHANGELOG.md`, docs, test evidence, limitations, next action. | `README.md`, `CHANGELOG.md`, docs đồng bộ | Verified |
+| **P1-AC14** | Output thực tế Ruff, mypy, pytest, migration, ESLint, TS, Vitest, build, OpenAPI, Playwright, Docker/worker/secret scan. | Toàn bộ lệnh đã chạy thực tế & fail-fast qua `scripts/verify_phase1.ps1` | Verified |
+| **P1-AC15** | Kiến trúc nhất quán (đồng bộ `core/` tại root) & bảo toàn 161 IDs, SUP, 12 RES, data policy. | Kiểm tra tự động 161/161 IDs, 0 broken links, 0 secret hits | Verified |
+| **P1-AC16** | `README.md` fresh setup (Native & Docker), `CHANGELOG.md`, docs, test evidence, limitations, next action. | `README.md`, `CHANGELOG.md`, docs đồng bộ | Verified |
 | **P1-AC17** | `L01–L06` trace đúng phase: `L06` verified, `L01–L05` pending. | [DECISION_REGISTER.md](./DECISION_REGISTER.md) §5 | Verified |
-| **P1-AC18** | Commit theo nhóm & push thông thường duy nhất lên `origin/feature/phase-1-foundation`; `dev`/`main` giữ nguyên. | Xác minh Git remote SHA, `ahead/behind`, clean working tree | Thực hiện ở bước cuối |
+| **P1-AC18** | Commit theo nhóm & push thông thường duy nhất lên `origin/feature/phase-1-foundation`; `dev`/`main` giữ nguyên. | Xác minh Git remote SHA, `ahead/behind`, clean working tree | Verified |
+
+---
+
+## Ma Trận Nghiệm Thu Phase 1 Remediation (`VIEVALS-P01-REMEDIATION` — `F01–F09` & `FA01–FA10`)
+
+| FA ID | Tiêu chí nghiệm thu Remediation | Findings liên quan | Tệp / Kiểm chứng chính | Trạng thái |
+| :--- | :--- | :--- | :--- | :--- |
+| **FA01** | `F01–F09` được xử lý đầy đủ, từng finding liên kết file/line/test/evidence. | `F01–F09` | Bảng traceability dưới đây & báo cáo remediation | Verified |
+| **FA02** | Mock worker/API không gọi arbitrary endpoint; chỉ dùng MockTransport hoặc allowlist cấu hình tường minh (fail-closed). | `F01` | `core/src/vieval_core/mock_adapters.py`, `backend/src/vieval_backend/routers/mock_jobs.py`, `worker/src/vieval_worker/actors.py`, `backend/tests/test_mock_jobs_api.py`, `worker/tests/test_worker_queues.py` | Verified |
+| **FA03** | Không lộ plaintext password/API key/secret trong success/error response hoặc logs; validation redaction & `env_ref` allowlist synthetic tests. | `F02`, `F03` | `backend/src/vieval_backend/errors.py`, `core/src/vieval_core/secrets.py`, `backend/src/vieval_backend/routers/secrets.py`, `backend/tests/test_health_and_errors.py`, `core/tests/test_secret_store.py`, `backend/tests/test_secrets_artifacts_api.py` | Verified |
+| **FA04** | Auth/session/CSRF/SecretStore/ArtifactStore security regression pass: rotation, multi-tab CSRF, ownership, safe download/size/checksum/path. | `F03`, `F04`, `F05` | `core/src/vieval_core/artifacts.py`, `backend/src/vieval_backend/routers/artifacts.py`, `backend/src/vieval_backend/routers/auth.py`, `frontend/src/api/client.ts`, `backend/tests/test_auth_csrf_authz.py`, `backend/tests/test_secrets_artifacts_api.py`, `frontend/src/__tests__/App.test.tsx` | Verified |
+| **FA05** | Worker retry policy an toàn cho HTTP/transport/timeout mơ hồ, không replay mù side-effect; không triển khai sớm Phase 4. | `F06` | `core/src/vieval_core/mock_adapters.py` (`decide_mock_retry_action`), `worker/src/vieval_worker/actors.py`, `worker/tests/test_worker_queues.py` | Verified |
+| **FA06** | **Revised v2:** CHỈ `Light` và `System` (không có `Dark` thủ công); `System` theo OS change; kiểm chứng actual rendered style trong browser; ghi addendum `ADD-UX02-V2`. | `F07` | `frontend/src/index.css`, `frontend/src/store/useAppStore.ts`, `frontend/src/App.tsx`, `frontend/src/i18n/messages.ts`, `frontend/src/__tests__/App.test.tsx`, `frontend/e2e/smoke.spec.ts`, `docs/planning/DECISION_REGISTER.md` | Verified |
+| **FA07** | Docker và Native fresh setup reproducible; tách hostname/port/artifact path, health/migration/bootstrap thực tế trong môi trường test riêng, không xóa volumes hiện có. | `F08` | `.env.example`, `infrastructure/docker-compose.yml`, `frontend/vite.config.ts`, `README.md` | Verified |
+| **FA08** | Manual quality gate `scripts/verify_phase1.ps1` fail-fast theo exit code từng lệnh, chứng minh lệnh thất bại không thể in `PASS`. | `F09` | `scripts/verify_phase1.ps1`, `backend/tests/test_verify_script_failfast.py` | Verified |
+| **FA09** | Chạy lại toàn bộ `P1-AC01–18` với output lệnh/test thực tế, đồng bộ docs root `core/`, `L06` verified có bằng chứng, `L01–L05` pending. | Docs & Evidence | `docs/architecture/SYSTEM_ARCHITECTURE.md`, `SECURITY_ARCHITECTURE.md`, `API_CONTRACT.md`, `CHANGELOG.md`, full suite output | Verified |
+| **FA10** | Commit theo nhóm và push thông thường duy nhất lên `origin/feature/phase-1-foundation`; `dev`/`main` giữ nguyên; không tự chuyển Phase 2. | Git & Report | Verified remote SHA, `git status`, `git branch -vv` | Thực hiện ở bước cuối |

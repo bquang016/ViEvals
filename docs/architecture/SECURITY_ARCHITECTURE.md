@@ -21,8 +21,9 @@
    - **Session Expiry & Revocation:** Lưu phiên tại `user_sessions` với `expires_at` (absolute timeout) và `last_seen_at` (idle timeout); thu hồi tức thì (`revoked_at`) khi logout hoặc đổi mật khẩu.
    - **Session Rotation:** Sinh `session_id` mới hoàn toàn ngay sau khi đăng nhập thành công (chống session fixation).
    - **Bootstrap an toàn:** Không hardcode mật khẩu mặc định trong source code; tạo tài khoản admin cục bộ lần đầu qua lệnh CLI bootstrap hoặc biến môi trường một lần rồi xóa sau khởi tạo.
-2. **CSRF Protection (`R06`):**
+2. **CSRF Protection (`R06`, `F05`):**
    - Mọi request thay đổi trạng thái (`POST`, `PUT`, `PATCH`, `DELETE`) yêu cầu xác thực **Double-Submit CSRF Token** (`X-CSRF-Token` khớp token gắn session) kết hợp kiểm tra header `Origin`/`Referer` nằm trong danh sách origin cục bộ/nội bộ cho phép.
+   - `GET /api/v1/auth/csrf` bảo toàn token của session đang hoạt động (không ghi đè làm hỏng tab khác khi multi-tab) và frontend ưu tiên đọc live cookie `vieval_csrf` để đồng bộ sau refresh/rotation.
 3. **Project Authorization & RBAC-Ready Boundary (`SEC02`, `R06`):**
    - Mọi endpoint (bao gồm REST, SSE và Artifact download) bắt buộc kiểm tra `project_id` thuộc `owner_id` hoặc `project_members` có vai trò hợp lệ (`Owner/Admin`, `QA`, `Reviewer`, `Viewer`).
 
@@ -33,7 +34,7 @@
 | Vùng | Quy định bắt buộc |
 | :--- | :--- |
 | **Browser / UI** | Nhập API key qua `<input type="password">` (masked). Chấp nhận tồn tại tạm thời trong RAM input khi user gõ và gửi thẳng tới backend; **cấm** lưu vào `localStorage`, `sessionStorage`, cookie không HttpOnly, Zustand persisted store, hay `console.log`. |
-| **Backend & Secret Store (`DR-03B`, `R06`, `L06`)** | Hỗ trợ `env_ref` và **Encrypted DB** dùng **AES-256-GCM** *(không dùng Fernet)* với nonce 96-bit ngẫu nhiên + AAD gắn định danh secret/provider. **`VIEVALS_MASTER_KEY` lưu hoàn toàn ngoài DB** và fail-closed nếu thiếu/sai. Lưu `key_version` để hỗ trợ key rotation an toàn. Không bao giờ trả lại plaintext qua API/export/log; chỉ trả `masked_key_preview`. |
+| **Backend & Secret Store (`DR-03B`, `R06`, `L06`, `F03`)** | Hỗ trợ `env_ref` (bắt buộc nằm trong **allowlist tường minh** `VIEVALS_ALLOWED_ENV_SECRET_REFS`, chặn tuyệt đối master key / DB credentials / biến hệ thống, fail-closed mặc định) và **Encrypted DB** dùng **AES-256-GCM** *(không dùng Fernet)* với nonce 96-bit ngẫu nhiên + AAD gắn định danh secret/provider. **`VIEVALS_MASTER_KEY` lưu hoàn toàn ngoài DB** và fail-closed nếu thiếu/sai. Lưu `key_version` để hỗ trợ key rotation an toàn. Không bao giờ trả lại plaintext qua API/export/log/validation error (`F02`); chỉ trả `masked_key_preview`. |
 | **Health Check** | Chỉ gửi kết nối/xác thực/model check hoặc probe tối thiểu tới provider đã cấu hình (có cảnh báo phí trước khi probe); **tuyệt đối không gửi dữ liệu dataset thật** trong health check (`RES05`). |
 
 ---
@@ -56,9 +57,10 @@
    - **Chống DNS Rebinding:** Resolve DNS ngay trước khi tạo kết nối, kiểm tra IP đích chống lại dải cấm (chặn tuyệt đối cloud metadata `169.254.169.254`, `169.254.170.2`, `fd00:ec2::254`, link-local ngoài allowlist) và kết nối trực tiếp tới IP đã xác minh kèm header `Host`/SNI chuẩn để tránh TOCTOU DNS rebinding.
 2. **Redirect Revalidation & No Cross-Origin Auth Forwarding (`SEC06`, `R06`):**
    - Mặc định tắt `follow_redirects` trên HTTPX client. Nếu target bật redirect có kiểm soát, bắt buộc **revalidate từng hop** qua cùng bộ kiểm tra allowlist + DNS/IP và **tuyệt đối không chuyển tiếp `Authorization`, `Cookie`, hay API key headers sang origin khác**.
-3. **Authorized & Path-Safe Artifact Access (`DR-03C`, `R06`):**
+3. **Authorized & Path-Safe Artifact Access (`DR-03C`, `R06`, `F04`):**
    - Không serve thư mục artifact trực tiếp qua static file server.
-   - Mọi truy cập đi qua `GET /api/v1/artifacts/{artifact_id}` (lookup bằng UUID trong PostgreSQL, kiểm tra `project_id` ownership, kiểm tra canonical path nằm gọn trong `artifact_root` chống path traversal `../`).
+   - Giới hạn kích thước upload (`VIEVALS_ARTIFACT_MAX_BYTES`, mặc định 10 MiB), chỉ chấp nhận content-type allowlist (`application/json`, `application/x-ndjson`, `text/plain`, `text/csv`, `application/octet-stream`) kèm xác thực cấu trúc nội dung (không tin mù MIME từ client).
+   - Mọi truy cập đi qua `GET /api/v1/artifacts/{artifact_id}` (lookup bằng UUID trong PostgreSQL, kiểm tra `project_id` ownership, kiểm tra canonical path nằm gọn trong `artifact_root` chống path traversal `../`, **xác minh SHA-256 checksum khi đọc** chống tampering, và trả header an toàn `Content-Disposition: attachment` + `X-Content-Type-Options: nosniff` + `Cache-Control: no-store`).
 4. **Production Execution Guard (`EX12`):**
    - Môi trường mặc định là `test`. Target gắn nhãn `production` yêu cầu bật cờ `allow_production_run` ở cấp target và xác nhận tường minh (`production_confirmed: true`) cho mỗi Run.
 

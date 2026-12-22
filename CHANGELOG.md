@@ -2,6 +2,20 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 1 Remediation — Foundation Hardening & Regression Verification] - 2026-12-22 (`feature/phase-1-foundation`)
+
+### Security & Reliability Hardening (`F01–F09`, `FA01–FA10`)
+- **`F01` (Fail-Closed Mock Endpoint Guard):** Chặn URL tùy ý từ payload tại cả API (`backend/src/vieval_backend/routers/mock_jobs.py`), worker (`worker/src/vieval_worker/actors.py`) và `core` (`validate_mock_endpoint_url`); chỉ cho phép `MockTransport` synthetic (`mock.local`) hoặc URL khai báo tường minh trong `VIEVALS_ALLOWED_MOCK_ENDPOINTS`.
+- **`F02` (Sanitized Validation Errors):** Chuẩn hóa handler 422 trong `backend/src/vieval_backend/errors.py`, loại bỏ hoàn toàn `input`/`ctx`/raw exception khỏi response và logs, bảo toàn `X-Correlation-ID` trên cả error responses.
+- **`F03` (`env_ref` Allowlist):** `AesGcmSecretStore` chỉ cho phép `env_ref` nằm trong allowlist tường minh (`VIEVALS_ALLOWED_ENV_SECRET_REFS`), mặc định fail-closed và luôn chặn master key / DB credentials / biến hệ thống.
+- **`F04` (ArtifactStore Hardening):** Bổ sung giới hạn kích thước (`VIEVALS_ARTIFACT_MAX_BYTES`, mặc định 10 MiB), allowlist content-type + xác thực cấu trúc nội dung, xác minh SHA-256 checksum khi đọc (`ARTIFACT_INTEGRITY_FAILED` nếu bị sửa đổi), và header tải an toàn (`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`).
+- **`F05` (CSRF Lifecycle Consistency):** `GET /api/v1/auth/csrf` bảo toàn token của session đang hoạt động (multi-tab safe), `POST /api/v1/auth/login` thu hồi session cũ nếu có, và `frontend/src/api/client.ts` ưu tiên đọc live cookie `vieval_csrf` trước in-memory store.
+- **`F06` (Safe App-Owned Retry Policy):** Tách rõ lỗi trước khi thực thi (`CONNECT_TIMEOUT`/`CONNECT_ERROR`), lỗi mơ hồ (`TIMEOUT_UNKNOWN`/`TRANSPORT_UNKNOWN`/`HTTP_502`/`HTTP_504`) và lỗi HTTP tạm thời (`HTTP_429`/`HTTP_503`); chỉ retry khi chắc chắn chưa thực thi hoặc có `supports_idempotency_key=true`, tuyệt đối không replay mù side-effect.
+- **`F07` Revised v2 (Light / System Theme Only — `ADD-UX02-V2`):** Bỏ tùy chọn `Dark` thủ công, chỉ giữ `Light` và `System` (theo dõi OS `prefers-color-scheme` live + migrate preference `"dark"` cũ sang `"system"`), bổ sung Tailwind v4 `@custom-variant dark` bám `data-theme="dark"` và kiểm chứng actual computed styles trong Playwright.
+- **`F08` (Native vs Docker Config Separation):** Tách rõ mặc định Native (`127.0.0.1:5438`/`6388`, `./.vieval_data/artifacts`) trong `.env.example` với cấu hình nội bộ container trong `infrastructure/docker-compose.yml` + bổ sung healthcheck cho `backend`, `worker`, `frontend`, cập nhật `vite.config.ts` (`127.0.0.1:5178`) và `README.md`.
+- **`F09` (Fail-Fast Quality Gate Script):** Nâng cấp `scripts/verify_phase1.ps1` kiểm tra exit code từng external command và dừng ngay khi lỗi (không bao giờ in `PASS`), kèm regression test `backend/tests/test_verify_script_failfast.py`.
+- **Docs Sync:** Đồng bộ cấu trúc `core/` tại root trong `SYSTEM_ARCHITECTURE.md`, cập nhật `DECISION_REGISTER.md` (`ADD-UX02-V2`), `ACCEPTANCE_CRITERIA.md` (`FA01–FA10`), `SECURITY_ARCHITECTURE.md`, và `API_CONTRACT.md`.
+
 ## [Phase 1 — Foundation & Monorepo Setup] - 2026-12-21 (`feature/phase-1-foundation`)
 
 ### Added
