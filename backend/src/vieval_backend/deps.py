@@ -44,6 +44,7 @@ def get_secret_store(request: Request) -> AesGcmSecretStore:
                 active_key_b64=settings.master_key,
                 active_key_version=settings.master_key_version,
                 legacy_keys_b64=settings.legacy_master_keys_map,
+                allowed_env_refs=settings.allowed_env_secret_refs_set,
             )
             request.app.state.secret_store = store
         except SecretStoreError as exc:

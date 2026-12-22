@@ -1,4 +1,4 @@
-"""Authorized, path-safe ArtifactStore API (DR-03C, P1-AC09, R06)."""
+"""Authorized, path-safe ArtifactStore API (DR-03C, P1-AC09, R06, F04)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,14 @@ from vieval_backend.deps import (
 from vieval_backend.errors import AppError
 from vieval_backend.models import ArtifactRef, User, UserSession
 from vieval_backend.schemas import ArtifactCreateRequest, ArtifactResponse
-from vieval_core.artifacts import ArtifactPathError, LocalFilesystemArtifactStore
+from vieval_core.artifacts import (
+    CONTENT_TYPE_EXTENSIONS,
+    ArtifactIntegrityError,
+    ArtifactPathError,
+    ArtifactSizeLimitError,
+    ArtifactValidationError,
+    LocalFilesystemArtifactStore,
+)
 
 router = APIRouter(tags=["artifacts-foundation"])
 
@@ -39,6 +46,15 @@ def upload_artifact(
     user, _ = auth
     get_owned_project(project_id, db, user)
 
+    # Pre-decode base64 bound to prevent memory exhaustion before decoding (F04).
+    max_b64_chars = ((artifact_store.max_bytes + 2) // 3) * 4 + 16
+    if len(payload.content_base64) > max_b64_chars:
+        raise AppError(
+            status_code=413,
+            code="ARTIFACT_TOO_LARGE",
+            message=f"Artifact exceeds maximum allowed size of {artifact_store.max_bytes} bytes.",
+        )
+
     try:
         raw_bytes = base64.b64decode(payload.content_base64, validate=True)
     except Exception as exc:
@@ -49,13 +65,26 @@ def upload_artifact(
         ) from exc
 
     artifact_id = str(uuid.uuid4())
-    meta = artifact_store.write_bytes(
-        project_id=project_id,
-        run_id="phase1-synthetic",
-        artifact_id=artifact_id,
-        data=raw_bytes,
-        content_type=payload.content_type,
-    )
+    try:
+        meta = artifact_store.write_bytes(
+            project_id=project_id,
+            run_id="phase1-synthetic",
+            artifact_id=artifact_id,
+            data=raw_bytes,
+            content_type=payload.content_type,
+        )
+    except ArtifactSizeLimitError as exc:
+        raise AppError(
+            status_code=413,
+            code="ARTIFACT_TOO_LARGE",
+            message=str(exc),
+        ) from exc
+    except ArtifactValidationError as exc:
+        raise AppError(
+            status_code=400,
+            code="ARTIFACT_VALIDATION_FAILED",
+            message=str(exc),
+        ) from exc
     row = ArtifactRef(
         id=artifact_id,
         project_id=project_id,
@@ -104,7 +133,16 @@ def download_artifact(
         )
 
     try:
-        data = artifact_store.read_bytes(relative_uri=row.artifact_uri)
+        data = artifact_store.read_bytes(
+            relative_uri=row.artifact_uri,
+            expected_sha256=row.sha256,
+        )
+    except ArtifactIntegrityError as exc:
+        raise AppError(
+            status_code=500,
+            code="ARTIFACT_INTEGRITY_FAILED",
+            message="Artifact failed checksum verification.",
+        ) from exc
     except (ArtifactPathError, FileNotFoundError) as exc:
         raise AppError(
             status_code=404,
@@ -112,4 +150,13 @@ def download_artifact(
             message="Artifact blob is unavailable.",
         ) from exc
 
-    return Response(content=data, media_type=row.content_type)
+    ext = CONTENT_TYPE_EXTENSIONS.get(row.content_type, ".bin")
+    return Response(
+        content=data,
+        media_type=row.content_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{row.id}{ext}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )

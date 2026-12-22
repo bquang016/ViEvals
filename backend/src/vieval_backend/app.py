@@ -34,7 +34,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = cfg
     app.state.engine = engine
     app.state.session_factory = build_session_factory(engine)
-    app.state.artifact_store = LocalFilesystemArtifactStore(cfg.artifact_root)
+    app.state.artifact_store = LocalFilesystemArtifactStore(
+        cfg.artifact_root,
+        max_bytes=cfg.artifact_max_bytes,
+    )
 
     app.add_middleware(
         CORSMiddleware,

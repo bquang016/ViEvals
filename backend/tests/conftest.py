@@ -36,11 +36,14 @@ def test_settings(tmp_path: Path) -> Settings:
         master_key=key_v2,
         master_key_version=2,
         legacy_master_keys=json.dumps({"1": key_v1}),
+        allowed_env_secret_refs="SYNTHETIC_ALLOWED_PROVIDER_KEY",
         cookie_secure=False,
         session_idle_minutes=30,
         session_absolute_hours=12,
         allowed_origins=TEST_ORIGIN,
         artifact_root=str(tmp_path / "artifacts"),
+        artifact_max_bytes=4096,
+        allowed_mock_endpoints="http://127.0.0.1:8199/mock-chat",
     )
 
 

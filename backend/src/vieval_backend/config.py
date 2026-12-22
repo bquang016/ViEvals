@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     master_key: str = ""
     master_key_version: int = 1
     legacy_master_keys: str = "{}"
+    allowed_env_secret_refs: str = ""
 
     cookie_secure: bool = False
     session_cookie_name: str = "vieval_session"
@@ -34,10 +35,23 @@ class Settings(BaseSettings):
     allowed_origins: str = "http://127.0.0.1:5178,http://localhost:5178"
 
     artifact_root: str = "./.vieval_data/artifacts"
+    artifact_max_bytes: int = 10 * 1024 * 1024  # 10 MiB default cap (F04)
+
+    allowed_mock_endpoints: str = ""  # Fail-closed allowlist for Phase 1 mock HTTP targets (F01)
 
     @property
     def allowed_origins_list(self) -> list[str]:
         return [o.strip().rstrip("/") for o in self.allowed_origins.split(",") if o.strip()]
+
+    @property
+    def allowed_env_secret_refs_set(self) -> frozenset[str]:
+        return frozenset(
+            item.strip() for item in self.allowed_env_secret_refs.split(",") if item.strip()
+        )
+
+    @property
+    def allowed_mock_endpoints_list(self) -> list[str]:
+        return [u.strip() for u in self.allowed_mock_endpoints.split(",") if u.strip()]
 
     @property
     def legacy_master_keys_map(self) -> dict[int, str]:

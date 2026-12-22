@@ -1,10 +1,11 @@
-"""Dramatiq actors for execution_jobs and evaluation_jobs queues (P1.5, P1-AC10)."""
+"""Dramatiq actors for execution_jobs and evaluation_jobs queues (P1.5, P1-AC10, F01, F06)."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 import dramatiq
@@ -17,7 +18,12 @@ from vieval_backend.models import MockJob
 from vieval_core.capabilities import AdapterCapabilities
 from vieval_core.interfaces import EvaluationContext
 from vieval_core.logging import configure_structured_logging
-from vieval_core.mock_adapters import ContainsKeywordEvaluator, MockHttpTargetAdapter
+from vieval_core.mock_adapters import (
+    ContainsKeywordEvaluator,
+    MockEndpointNotAllowedError,
+    MockHttpTargetAdapter,
+    decide_mock_retry_action,
+)
 from vieval_worker.broker import EVALUATION_QUEUE, EXECUTION_QUEUE
 
 logger = logging.getLogger("vieval_worker.actors")
@@ -34,10 +40,16 @@ def execute_mock_execution_job(
     *,
     session_factory: sessionmaker[Session] | None = None,
     http_client: httpx.AsyncClient | None = None,
+    allowed_mock_endpoints: Sequence[str] | None = None,
     max_app_retries: int = 2,
 ) -> str:
-    """Process a Phase 1 execution_jobs mock job with app-owned side-effect-safe retry."""
+    """Process a Phase 1 execution_jobs mock job with fail-closed endpoint guard & safe retry."""
     sf = session_factory or _get_session_factory()
+    allowlist = (
+        list(allowed_mock_endpoints)
+        if allowed_mock_endpoints is not None
+        else get_settings().allowed_mock_endpoints_list
+    )
     with sf() as db:
         job = db.get(MockJob, job_id)
         if job is None:
@@ -51,16 +63,36 @@ def execute_mock_execution_job(
         payload: dict[str, Any] = json.loads(job.payload_json)
         endpoint_url: str | None = payload.get("mock_endpoint_url")
 
-        if endpoint_url:
+        if endpoint_url is not None:
+            if not isinstance(endpoint_url, str):
+                job.attempt_count += 1
+                job.status = "error"
+                job.error_code = "MOCK_ENDPOINT_NOT_ALLOWED"
+                job.result_json = json.dumps({"error": "Invalid mock_endpoint_url type"})
+                db.commit()
+                return job.status
+
             caps = AdapterCapabilities(
                 has_business_side_effects=job.has_business_side_effects,
                 supports_idempotency_key=bool(payload.get("supports_idempotency_key", False)),
             )
-            adapter = MockHttpTargetAdapter(
-                endpoint_url=endpoint_url,
-                capabilities=caps,
-                client=http_client,
-            )
+            try:
+                adapter = MockHttpTargetAdapter(
+                    endpoint_url=endpoint_url,
+                    capabilities=caps,
+                    client=http_client,
+                    allowed_endpoints=allowlist,
+                )
+            except MockEndpointNotAllowedError:
+                job.attempt_count += 1
+                job.status = "error"
+                job.error_code = "MOCK_ENDPOINT_NOT_ALLOWED"
+                job.result_json = json.dumps(
+                    {"error": "Mock endpoint URL rejected by worker allowlist"}
+                )
+                db.commit()
+                logger.warning("Rejected unconfigured mock endpoint for job %s", job.id)
+                return job.status
 
             async def _run_with_app_retry() -> tuple[str, dict[str, Any] | None, str | None, int]:
                 attempts = 0
@@ -74,23 +106,21 @@ def execute_mock_execution_job(
                     if res.error_code is None:
                         return "completed", res.model_dump(), None, attempts
 
-                    # App-owned side-effect safety (R03, DR-02):
-                    # Never blindly replay unknown timeout on business side-effect target
-                    if (
-                        res.error_code == "TIMEOUT_UNKNOWN"
-                        and caps.has_business_side_effects
-                        and not caps.supports_idempotency_key
-                    ):
+                    action = decide_mock_retry_action(
+                        error_code=res.error_code,
+                        capabilities=caps,
+                        attempt=attempts,
+                        max_app_retries=max_app_retries,
+                    )
+                    if action == "retry":
+                        continue
+                    if action == "uncertain":
                         return (
                             "uncertain",
                             res.model_dump(),
-                            "SIDE_EFFECT_TIMEOUT_UNCERTAIN",
+                            "SIDE_EFFECT_OUTCOME_UNCERTAIN",
                             attempts,
                         )
-
-                    retryable = res.error_code in {"HTTP_429", "HTTP_503", "TRANSPORT_ERROR"}
-                    if retryable and attempts <= max_app_retries:
-                        continue
                     return "error", res.model_dump(), res.error_code, attempts
 
             status, result_data, error_code, attempts = asyncio.run(_run_with_app_retry())

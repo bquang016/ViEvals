@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import time
-from typing import Any
+from collections.abc import Sequence
+from typing import Any, Literal
+from urllib.parse import urlparse
 
 import httpx
 
@@ -16,6 +18,77 @@ from vieval_core.interfaces import (
     TargetInvocationResult,
 )
 
+RetryAction = Literal["retry", "uncertain", "error"]
+
+PRE_EXECUTION_ERROR_CODES: frozenset[str] = frozenset({"CONNECT_TIMEOUT", "CONNECT_ERROR"})
+AMBIGUOUS_OUTCOME_ERROR_CODES: frozenset[str] = frozenset(
+    {"TIMEOUT_UNKNOWN", "TRANSPORT_UNKNOWN", "HTTP_502", "HTTP_504"}
+)
+TRANSIENT_HTTP_ERROR_CODES: frozenset[str] = frozenset({"HTTP_429", "HTTP_503"})
+RETRYABLE_TRANSIENT_CODES: frozenset[str] = (
+    PRE_EXECUTION_ERROR_CODES | AMBIGUOUS_OUTCOME_ERROR_CODES | TRANSIENT_HTTP_ERROR_CODES
+)
+
+
+class MockEndpointNotAllowedError(ValueError):
+    """Raised when a mock job attempts to invoke an unconfigured or disallowed endpoint."""
+
+
+def validate_mock_endpoint_url(
+    endpoint_url: str,
+    *,
+    allowed_endpoints: Sequence[str] = (),
+    allow_mock_transport: bool = False,
+) -> str:
+    """Fail-closed validation for Phase 1 mock target endpoints (F01, FA02)."""
+    normalized = endpoint_url.strip()
+    if not normalized:
+        raise MockEndpointNotAllowedError("Mock endpoint URL must not be empty.")
+    parsed = urlparse(normalized)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise MockEndpointNotAllowedError("Mock endpoint URL must be a valid HTTP(S) URL.")
+
+    allowed_set = {u.strip() for u in allowed_endpoints if u.strip()}
+    if normalized in allowed_set:
+        return normalized
+    if allow_mock_transport and parsed.hostname == "mock.local":
+        return normalized
+
+    raise MockEndpointNotAllowedError(
+        "Mock endpoint URL is not in the configured allowlist (fail closed)."
+    )
+
+
+def decide_mock_retry_action(
+    *,
+    error_code: str,
+    capabilities: AdapterCapabilities,
+    attempt: int,
+    max_app_retries: int,
+) -> RetryAction:
+    """App-owned side-effect-safe retry policy (F06, FA05, R03, DR-02).
+
+    Only retries when:
+    1. Error happened strictly before target execution (CONNECT_TIMEOUT / CONNECT_ERROR), OR
+    2. Target has no business side effects and error is transient, OR
+    3. Target explicitly guarantees idempotency_key support and error is transient.
+    Never blindly replays ambiguous outcomes on non-idempotent side-effect targets.
+    """
+    can_retry_more = attempt <= max_app_retries
+
+    if error_code in PRE_EXECUTION_ERROR_CODES:
+        return "retry" if can_retry_more else "error"
+
+    if capabilities.has_business_side_effects and not capabilities.supports_idempotency_key:
+        if error_code in AMBIGUOUS_OUTCOME_ERROR_CODES:
+            return "uncertain"
+        return "error"
+
+    if error_code in RETRYABLE_TRANSIENT_CODES and can_retry_more:
+        return "retry"
+
+    return "error"
+
 
 class MockHttpTargetAdapter(TargetAdapter):
     """Async HTTPX TargetAdapter used in Phase 1 mock server integration tests (AR14, P1.5)."""
@@ -26,8 +99,16 @@ class MockHttpTargetAdapter(TargetAdapter):
         endpoint_url: str,
         capabilities: AdapterCapabilities | None = None,
         client: httpx.AsyncClient | None = None,
+        allowed_endpoints: Sequence[str] = (),
     ) -> None:
-        self._endpoint_url = endpoint_url
+        is_mock_transport = client is not None and isinstance(
+            getattr(client, "_transport", None), httpx.MockTransport
+        )
+        self._endpoint_url = validate_mock_endpoint_url(
+            endpoint_url,
+            allowed_endpoints=allowed_endpoints,
+            allow_mock_transport=is_mock_transport,
+        )
         self._capabilities = capabilities or AdapterCapabilities(
             supports_multi_turn=True,
             supports_idempotency_key=False,
@@ -86,6 +167,22 @@ class MockHttpTargetAdapter(TargetAdapter):
                 latency_ms=latency_ms,
                 session_id=session_id,
             )
+        except httpx.ConnectTimeout as exc:
+            latency_ms = (time.perf_counter() - start) * 1000.0
+            return TargetInvocationResult(
+                latency_ms=latency_ms,
+                session_id=session_id,
+                error_code="CONNECT_TIMEOUT",
+                error_message=str(exc),
+            )
+        except httpx.ConnectError as exc:
+            latency_ms = (time.perf_counter() - start) * 1000.0
+            return TargetInvocationResult(
+                latency_ms=latency_ms,
+                session_id=session_id,
+                error_code="CONNECT_ERROR",
+                error_message=str(exc),
+            )
         except httpx.TimeoutException as exc:
             latency_ms = (time.perf_counter() - start) * 1000.0
             return TargetInvocationResult(
@@ -99,7 +196,7 @@ class MockHttpTargetAdapter(TargetAdapter):
             return TargetInvocationResult(
                 latency_ms=latency_ms,
                 session_id=session_id,
-                error_code="TRANSPORT_ERROR",
+                error_code="TRANSPORT_UNKNOWN",
                 error_message=str(exc),
             )
         finally:

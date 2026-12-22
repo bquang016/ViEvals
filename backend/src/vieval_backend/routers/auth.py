@@ -1,10 +1,10 @@
-"""Local account authentication & CSRF lifecycle endpoints (L06, P1-AC06, P1-AC07)."""
+"""Local account authentication & CSRF lifecycle endpoints (L06, P1-AC06, P1-AC07, F05)."""
 
 from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.orm import Session
 
 from vieval_backend.config import Settings
@@ -28,9 +28,12 @@ from vieval_backend.security import (
     authenticate_user,
     create_user_session,
     generate_token,
+    hash_csrf_token,
     hash_password,
     revoke_all_user_sessions,
     revoke_session,
+    validate_active_session,
+    verify_csrf_token_hash,
     verify_password,
 )
 
@@ -61,10 +64,35 @@ def _set_session_cookie(response: Response, *, session_id: str, settings: Settin
 
 @router.get("/csrf", response_model=CsrfBootstrapResponse)
 def bootstrap_csrf(
+    request: Request,
     response: Response,
+    db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> CsrfBootstrapResponse:
-    """Issue a pre-login CSRF bootstrap token cookie (L06)."""
+    """Issue or preserve CSRF token without breaking an active authenticated session (F05)."""
+    existing_csrf = request.cookies.get(settings.csrf_cookie_name)
+    session_id = request.cookies.get(settings.session_cookie_name)
+
+    if session_id:
+        try:
+            _user, session = validate_active_session(db, session_id=session_id, settings=settings)
+        except AppError:
+            session = None
+        if session is not None:
+            if existing_csrf and verify_csrf_token_hash(session.csrf_token_hash, existing_csrf):
+                # Active session already has a valid CSRF cookie: preserve it for multi-tab safety.
+                return CsrfBootstrapResponse(csrf_token=existing_csrf)
+            # Active session exists but CSRF cookie is missing/stale: re-sync safely.
+            refreshed = generate_token(32)
+            session.csrf_token_hash = hash_csrf_token(refreshed)
+            db.commit()
+            _set_csrf_cookie(response, token=refreshed, settings=settings)
+            return CsrfBootstrapResponse(csrf_token=refreshed)
+
+    # Unauthenticated bootstrap: reuse existing pre-login cookie if present to avoid multi-tab race.
+    if existing_csrf:
+        return CsrfBootstrapResponse(csrf_token=existing_csrf)
+
     token = generate_token(32)
     _set_csrf_cookie(response, token=token, settings=settings)
     return CsrfBootstrapResponse(csrf_token=token)
@@ -73,12 +101,18 @@ def bootstrap_csrf(
 @router.post("/login", response_model=UserProfileResponse)
 def login(
     payload: LoginRequest,
+    request: Request,
     response: Response,
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_app_settings)],
     _csrf: Annotated[None, Depends(require_pre_login_csrf)],
 ) -> UserProfileResponse:
     user = authenticate_user(db, username=payload.username, password=payload.password)
+    # Revoke any prior session carried on the request to prevent session fixation/orphans.
+    prior_session_id = request.cookies.get(settings.session_cookie_name)
+    if prior_session_id:
+        revoke_session(db, session_id=prior_session_id)
+
     session, rotated_csrf = create_user_session(db, user=user, settings=settings)
     db.commit()
 

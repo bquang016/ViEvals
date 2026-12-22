@@ -13,8 +13,38 @@ from vieval_backend.deps import get_current_auth, get_db, get_owned_project, req
 from vieval_backend.errors import AppError
 from vieval_backend.models import MockJob, User, UserSession
 from vieval_backend.schemas import MockJobCreateRequest, MockJobResponse
+from vieval_core.mock_adapters import MockEndpointNotAllowedError, validate_mock_endpoint_url
 
 router = APIRouter(prefix="/projects/{project_id}/mock-jobs", tags=["mock-jobs-foundation"])
+
+_ENDPOINT_PAYLOAD_KEYS: tuple[str, ...] = (
+    "mock_endpoint_url",
+    "endpoint_url",
+    "target_url",
+    "url",
+)
+
+
+def _validate_mock_job_payload(payload: dict[str, Any], allowed_endpoints: list[str]) -> None:
+    """Reject arbitrary target URLs from API payload (F01, FA02 fail-closed)."""
+    for key in _ENDPOINT_PAYLOAD_KEYS:
+        if key not in payload or payload[key] is None:
+            continue
+        raw_url = payload[key]
+        if not isinstance(raw_url, str):
+            raise AppError(
+                status_code=400,
+                code="MOCK_ENDPOINT_NOT_ALLOWED",
+                message="Mock endpoint URL must be a configured allowlisted string.",
+            )
+        try:
+            validate_mock_endpoint_url(raw_url, allowed_endpoints=allowed_endpoints)
+        except MockEndpointNotAllowedError as exc:
+            raise AppError(
+                status_code=400,
+                code="MOCK_ENDPOINT_NOT_ALLOWED",
+                message="Arbitrary or unconfigured mock endpoint URLs are not permitted.",
+            ) from exc
 
 
 def _to_response(row: MockJob) -> MockJobResponse:
@@ -76,6 +106,10 @@ def enqueue_mock_job(
 ) -> MockJobResponse:
     user, _ = auth
     get_owned_project(project_id, db, user)
+    _validate_mock_job_payload(
+        payload.payload,
+        request.app.state.settings.allowed_mock_endpoints_list,
+    )
 
     row = MockJob(
         project_id=project_id,

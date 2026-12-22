@@ -71,14 +71,44 @@ def test_fail_closed_when_master_key_missing_or_invalid(monkeypatch: pytest.Monk
         AesGcmSecretStore(active_key_b64=base64.urlsafe_b64encode(b"too-short").decode())
 
 
-def test_env_ref_resolution_and_log_redaction(monkeypatch: pytest.MonkeyPatch) -> None:
-    store = AesGcmSecretStore(active_key_b64=_gen_key_b64(), active_key_version=1)
+def test_env_ref_allowlist_and_log_redaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Default allowlist is empty -> fail closed
+    store_default = AesGcmSecretStore(active_key_b64=_gen_key_b64(), active_key_version=1)
     monkeypatch.setenv("SYNTHETIC_TEST_PROVIDER_KEY", "sk-synthetic1234567890abcdef")
+    with pytest.raises(SecretStoreError, match="allowlist"):
+        store_default.resolve_env_ref("SYNTHETIC_TEST_PROVIDER_KEY")
+
+    # Explicit allowlist permits declared credential name, rejects master/DB/system refs
+    store = AesGcmSecretStore(
+        active_key_b64=_gen_key_b64(),
+        active_key_version=1,
+        allowed_env_refs=[
+            "SYNTHETIC_TEST_PROVIDER_KEY",
+            "VIEVALS_MASTER_KEY",  # must be stripped by denylist even if misconfigured
+            "POSTGRES_PASSWORD",
+            "PATH",
+        ],
+    )
     assert store.resolve_env_ref("SYNTHETIC_TEST_PROVIDER_KEY") == "sk-synthetic1234567890abcdef"
 
+    for forbidden in (
+        "VIEVALS_MASTER_KEY",
+        "VIEVALS_DATABASE_URL",
+        "POSTGRES_PASSWORD",
+        "PATH",
+        "UNDECLARED_ENV_VAR",
+    ):
+        with pytest.raises(SecretStoreError):
+            store.resolve_env_ref(forbidden)
+
     monkeypatch.delenv("SYNTHETIC_MISSING_KEY", raising=False)
+    store_missing = AesGcmSecretStore(
+        active_key_b64=_gen_key_b64(),
+        active_key_version=1,
+        allowed_env_refs=["SYNTHETIC_MISSING_KEY"],
+    )
     with pytest.raises(SecretStoreError):
-        store.resolve_env_ref("SYNTHETIC_MISSING_KEY")
+        store_missing.resolve_env_ref("SYNTHETIC_MISSING_KEY")
 
     redacted = redact_sensitive_data(
         {"api_key": "sk-synthetic1234567890abcdef", "note": "Bearer abcdef123456"}

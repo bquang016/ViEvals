@@ -52,10 +52,13 @@ def store_secret(
         try:
             resolved = secret_store.resolve_env_ref(payload.env_var_name)
         except SecretStoreError as exc:
+            msg = str(exc)
+            is_disallowed = "allowlist" in msg or "Invalid" in msg
+            code = "ENV_REF_NOT_ALLOWED" if is_disallowed else "ENV_REF_MISSING"
             raise AppError(
                 status_code=400,
-                code="ENV_REF_MISSING",
-                message=str(exc),
+                code=code,
+                message=msg,
             ) from exc
         row = EncryptedSecret(
             id=secret_id,

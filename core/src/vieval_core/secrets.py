@@ -5,13 +5,54 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import secrets
+from collections.abc import Collection
 from dataclasses import dataclass
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from vieval_core.interfaces import SecretStore
+
+_ENV_VAR_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,127}$")
+
+_FORBIDDEN_ENV_EXACT: frozenset[str] = frozenset(
+    {
+        "VIEVALS_MASTER_KEY",
+        "VIEVALS_MASTER_KEY_VERSION",
+        "VIEVALS_LEGACY_MASTER_KEYS",
+        "VIEVALS_DATABASE_URL",
+        "VIEVALS_REDIS_URL",
+        "VIEVALS_ALLOWED_ENV_SECRET_REFS",
+        "POSTGRES_PASSWORD",
+        "POSTGRES_USER",
+        "POSTGRES_DB",
+        "PGPASSWORD",
+        "DATABASE_URL",
+        "REDIS_URL",
+        "PATH",
+        "PATHEXT",
+        "HOME",
+        "USERPROFILE",
+        "USERNAME",
+        "USER",
+        "SHELL",
+        "COMSPEC",
+        "SYSTEMROOT",
+        "WINDIR",
+    }
+)
+
+_FORBIDDEN_ENV_PREFIXES: tuple[str, ...] = (
+    "VIEVALS_MASTER_",
+    "VIEVALS_LEGACY_",
+    "VIEVALS_DATABASE_",
+    "VIEVALS_REDIS_",
+    "POSTGRES_",
+    "PG",
+    "AWS_SESSION_",
+)
 
 
 class SecretStoreError(RuntimeError):
@@ -24,6 +65,13 @@ def mask_secret(plaintext: str) -> str:
     if len(cleaned) <= 6:
         return "••••••"
     return f"{cleaned[:3]}••••{cleaned[-4:]}"
+
+
+def _is_forbidden_env_ref(name: str) -> bool:
+    upper = name.upper()
+    if upper in _FORBIDDEN_ENV_EXACT:
+        return True
+    return any(upper.startswith(prefix) for prefix in _FORBIDDEN_ENV_PREFIXES)
 
 
 def _decode_aes256_key(raw_b64: str, *, label: str) -> bytes:
@@ -65,6 +113,7 @@ class AesGcmSecretStore(SecretStore):
         active_key_b64: str,
         active_key_version: int = 1,
         legacy_keys_b64: dict[int, str] | None = None,
+        allowed_env_refs: Collection[str] | None = None,
     ) -> None:
         if active_key_version < 1:
             raise SecretStoreError("active_key_version must be >= 1")
@@ -77,6 +126,19 @@ class AesGcmSecretStore(SecretStore):
                 if ver == active_key_version:
                     continue
                 self._keys[ver] = _decode_aes256_key(key_b64, label=f"legacy_v{ver}")
+        # Explicit allowlist for env_ref (F03): defaults to empty (fail-closed)
+        # and strips any forbidden system/master/DB env vars even if misconfigured.
+        sanitized_allowlist: set[str] = set()
+        if allowed_env_refs:
+            for item in allowed_env_refs:
+                cleaned = item.strip()
+                if (
+                    cleaned
+                    and _ENV_VAR_NAME_RE.match(cleaned)
+                    and not _is_forbidden_env_ref(cleaned)
+                ):
+                    sanitized_allowlist.add(cleaned)
+        self._allowed_env_refs: frozenset[str] = frozenset(sanitized_allowlist)
 
     @classmethod
     def from_env(
@@ -85,6 +147,7 @@ class AesGcmSecretStore(SecretStore):
         key_env: str = "VIEVALS_MASTER_KEY",
         version_env: str = "VIEVALS_MASTER_KEY_VERSION",
         legacy_env: str = "VIEVALS_LEGACY_MASTER_KEYS",
+        allowlist_env: str = "VIEVALS_ALLOWED_ENV_SECRET_REFS",
     ) -> AesGcmSecretStore:
         raw_key = os.environ.get(key_env, "")
         raw_ver = os.environ.get(version_env, "1")
@@ -105,15 +168,23 @@ class AesGcmSecretStore(SecretStore):
         for k, v in parsed.items():
             legacy_map[int(k)] = str(v)
 
+        raw_allowlist = os.environ.get(allowlist_env, "")
+        allowlist = [item.strip() for item in raw_allowlist.split(",") if item.strip()]
+
         return cls(
             active_key_b64=raw_key,
             active_key_version=ver,
             legacy_keys_b64=legacy_map,
+            allowed_env_refs=allowlist,
         )
 
     @property
     def active_key_version(self) -> int:
         return self._active_version
+
+    @property
+    def allowed_env_refs(self) -> frozenset[str]:
+        return self._allowed_env_refs
 
     def encrypt_secret(self, plaintext: str, *, aad: str) -> EncryptedSecretRecord:
         if not plaintext:
@@ -153,11 +224,16 @@ class AesGcmSecretStore(SecretStore):
             raise SecretStoreError("Failed to decrypt secret record") from exc
 
     def resolve_env_ref(self, env_var_name: str) -> str:
-        if not env_var_name or not env_var_name.strip():
-            raise SecretStoreError("env_var_name must not be empty")
-        val = os.environ.get(env_var_name.strip())
+        cleaned = env_var_name.strip() if env_var_name else ""
+        if not cleaned or not _ENV_VAR_NAME_RE.match(cleaned):
+            raise SecretStoreError("Invalid environment secret reference name")
+        if _is_forbidden_env_ref(cleaned) or cleaned not in self._allowed_env_refs:
+            raise SecretStoreError(
+                f"Environment secret reference {cleaned!r} is not in the configured allowlist"
+            )
+        val = os.environ.get(cleaned)
         if not val:
-            raise SecretStoreError(f"Environment secret reference {env_var_name!r} is not set")
+            raise SecretStoreError(f"Environment secret reference {cleaned!r} is not set")
         return val
 
     def rotate_record(self, record: EncryptedSecretRecord, *, aad: str) -> EncryptedSecretRecord:

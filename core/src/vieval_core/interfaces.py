@@ -155,5 +155,5 @@ class ArtifactStore(ABC):
         """Persist bytes and return metadata including SHA-256 and byte size."""
 
     @abstractmethod
-    def read_bytes(self, *, relative_uri: str) -> bytes:
-        """Read bytes with strict canonical path containment."""
+    def read_bytes(self, *, relative_uri: str, expected_sha256: str | None = None) -> bytes:
+        """Read bytes with strict canonical path containment and optional checksum verification."""

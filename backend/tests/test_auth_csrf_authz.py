@@ -127,3 +127,39 @@ def test_project_ownership_authorization_positive_and_negative(client: TestClien
     forbidden = client.get(f"/api/v1/projects/{proj_id}")
     assert forbidden.status_code == 403
     assert forbidden.json()["error"]["code"] == "FORBIDDEN_RESOURCE"
+
+
+def test_csrf_bootstrap_preserves_active_session_for_multi_tab_safety(client: TestClient) -> None:
+    """Calling GET /auth/csrf while authenticated must not clobber active session CSRF (F05)."""
+    seed_user(client, username="tab_user", email="tab@example.local", password="StrongPassword1!")
+    session_csrf = login_client(client, username="tab_user", password="StrongPassword1!")
+
+    # Simulate a second tab calling GET /auth/csrf while session cookie is active
+    second_tab_csrf = client.get("/api/v1/auth/csrf").json()["csrf_token"]
+    assert second_tab_csrf == session_csrf
+
+    # First tab's subsequent state-changing request still succeeds
+    created = client.post(
+        "/api/v1/projects",
+        json={"name": "MultiTabProj", "slug": "multitab-proj"},
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": session_csrf},
+    )
+    assert created.status_code == 201
+
+
+def test_session_absolute_expiry_revokes_session(client: TestClient) -> None:
+    seed_user(client, username="abs_user", email="abs@example.local", password="StrongPassword1!")
+    login_client(client, username="abs_user", password="StrongPassword1!")
+    sid = client.cookies.get("vieval_session")
+    assert sid
+
+    sf = client.app.state.session_factory  # type: ignore[attr-defined]
+    with sf() as db:
+        sess = db.get(UserSession, sid)
+        assert sess is not None
+        sess.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+        db.commit()
+
+    r_exp = client.get("/api/v1/auth/me")
+    assert r_exp.status_code == 401
+    assert r_exp.json()["error"]["code"] == "SESSION_EXPIRED"
