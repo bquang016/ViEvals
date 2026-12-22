@@ -2,6 +2,15 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 2.1 — UI Kit & Design System Foundation] - 2026-12-22 (`feature/phase-2-project-target-provider`)
+
+### Added & Refactored
+- **Centralized Design Tokens (`U01`):** Chuẩn hóa toàn bộ CSS semantic tokens (surfaces, text, borders, focus/disabled/error, WCAG AA semantic verdicts, Balanced-Compact `36–40px`) trong `frontend/src/index.css`; duy trì chặt chẽ chỉ 2 chế độ `Light` và `System` (`ADD-UX02-V2`).
+- **Self-Hosted Typography (`U05`, `ADD-DR05-MONO`):** Tự đóng gói `@fontsource-variable/inter` và `@fontsource/ibm-plex-mono` (SIL OFL 1.1) trong `frontend/src/main.tsx`, gỡ toàn bộ Google Fonts/CDN khỏi `frontend/index.html` (0 external font requests lúc runtime).
+- **Modular UI Primitives & Shared Components (`U02`, `U03`):** Tách `ui.tsx` thành `frontend/src/components/ui/*` (`Button`, `Input`/`PasswordInput`/`Textarea`, `Select`/`SearchableCombobox`, `Checkbox`, `Label`/`FormField`, `ModalDialog`/`Drawer`, `DropdownMenu`, `Tooltip`, `ToastProvider`/`useToast`, `SemanticBadge`, `Card`) và `frontend/src/components/shared/*` (`DataTable` trên TanStack Table v8, `PageHeader`, `ErrorBanner`, `EmptyState`, `LoadingSkeleton`); refactor toàn bộ các màn hình Phase 2 và `App.tsx` giữ nguyên mọi API/auth/CSRF/model validation.
+- **Dev-Only Component Gallery (`U04`):** Bổ sung `/dev/ui-kit` (`UiKitGallery.tsx`) bảo vệ sau `import.meta.env.DEV`, dùng dữ liệu synthetic, 0 network calls, và bị loại bỏ hoàn toàn khỏi production build.
+- **Tests & Docs (`U06`, `U07`):** Bổ sung `UiKit.test.tsx`, mở rộng Playwright E2E kiểm tra 0 external font requests và `/dev/ui-kit` dev vs prod preview, bổ sung `docs/engineering/UI_KIT.md` và cập nhật `ADR-0002`/`DECISION_REGISTER.md`/`ACCEPTANCE_CRITERIA.md`/`README.md`.
+
 ## [Phase 2 — Project, Target & Provider Management] - 2026-12-22 (`feature/phase-2-project-target-provider`)
 
 ### Added

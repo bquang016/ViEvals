@@ -45,12 +45,12 @@
 
 ---
 
-## 5. DR-05 — Visual Design & Component Library (`AR07`, `FIN19`, `SUP-R2-UX`) — **ACCEPTED (Phase 2 Official UI)**
+## 5. DR-05 — Visual Design & Component Library (`AR07`, `FIN19`, `SUP-R2-UX`) — **ACCEPTED (Phase 2 Official UI + Phase 2.1 UI Kit)**
 
 - **Phong cách tổng thể:** **AI Eval Precision** (tham khảo cấu trúc Braintrust/Browserbase trên Mobbin, tạo visual riêng cho ViEvals, không sao chép proprietary; Desktop-only `UX20`).
-- **Component Library:** **`shadcn/ui` (Radix UI primitives) + `TanStack Table v8` + `Lucide icons`** trên nền React 19 + TypeScript + Vite 6 + TailwindCSS v4.
+- **Component Library & UI Kit (`Phase 2.1`):** **`shadcn/ui` (Radix UI primitives) + `TanStack Table v8` + `Lucide icons`** trên nền React 19 + TypeScript + Vite 6 + TailwindCSS v4. Toàn bộ design tokens tập trung trong `frontend/src/index.css`; primitives module hóa tại `frontend/src/components/ui/`; shared components (`DataTable`, `PageHeader`, `EmptyState`, `ErrorBanner`, `LoadingSkeleton`) tại `frontend/src/components/shared/`; và dev-only Component Gallery tại `/dev/ui-kit` (`import.meta.env.DEV`, bị loại khỏi production build). Xem chi tiết tại [UI_KIT.md](../../engineering/UI_KIT.md).
 - **Navigation & Workspace Tabs:** Collapsible Left Sidebar (`240px` ↔ `56px` icon rail) + IDE-style Workspace Tab Bar (`UX03`) + Top Bar (`VI/EN` mặc định `vi`, chỉ `Light`/`System` theo `ADD-UX02-V2`, thông báo in-app, user menu).
-- **Design Tokens & Typography:** Neutral Slate + Cobalt Blue (`#2563EB`), **`Inter`** + **`IBM Plex Mono`** (`antialiased`, `tabular-nums`), Semantic Verdict Badges chuẩn WCAG AA (`PASS`/`FAIL`/`BLOCKED`/`NOT_EVALUATED`/`UNCERTAIN`/`RUNNING`).
+- **Design Tokens & Self-Hosted Typography (`ADD-DR05-MONO`):** Neutral Slate + Cobalt Blue (`#2563EB`), **`Inter`** (`@fontsource-variable/inter`, SIL OFL 1.1) + **`IBM Plex Mono`** (`@fontsource/ibm-plex-mono`, SIL OFL 1.1 — người dùng phê duyệt trực tiếp thay cho JetBrains Mono), tự đóng gói local 100% (0 request Google Fonts/CDN lúc runtime), `antialiased`, `tabular-nums`, Semantic Verdict Badges chuẩn WCAG AA (`PASS`/`FAIL`/`BLOCKED`/`NOT_EVALUATED`/`UNCERTAIN`/`RUNNING`).
 - **Login Page & Density:** Split 2 cột sáng thoáng theo cấu trúc Productboard (chỉ local account, không SSO/Sign-up, showcase Local-First AI Evaluation riêng cho ViEvals) + mật độ **Balanced-Compact (`36–40px` row height)**.
 
 ---
