@@ -109,3 +109,16 @@
 | **UAC06** | Đủ Vitest component/a11y/keyboard tests, Playwright E2E regression + font + prod preview `/dev/ui-kit` exclusion, full `scripts/verify_phase1.ps1`, secret/docs scan, `$0` / 0 live cloud calls. | `frontend/src/__tests__/UiKit.test.tsx`, `frontend/e2e/smoke.spec.ts`, `scripts/verify_phase1.ps1` | Verified |
 | **UAC07** | Tài liệu hóa đầy đủ tokens, component API, `/dev/ui-kit`, font licenses, `ADD-DR05-MONO` và cập nhật ADR-0002 / Decision Register / Acceptance Criteria / README / CHANGELOG; không tuyên bố sớm nghiệm thu Phase 2. | `docs/engineering/UI_KIT.md`, `docs/architecture/adr/0002-pending-tech-decisions.md`, `docs/planning/DECISION_REGISTER.md`, `README.md`, `CHANGELOG.md` | Verified |
 | **UAC08** | Commit theo phạm vi và push thường duy nhất lên `origin/feature/phase-2-project-target-provider`; giữ nguyên `dev`/`main`/`feature/phase-1-foundation`; không merge/archive/Phase 3. | Git log & `git ls-remote origin` trên `feature/phase-2-project-target-provider` | Verified |
+
+---
+
+## 6. Phase 2.1 UI Kit Polish Closeout Traceability (`VIEVALS-P02-UIKIT-CLOSEOUT` — `R01–R03`, `R05`, `CO01–CO05`)
+
+> **Trạng thái nghiệm thu:** Phase 2 & Phase 2.1 vẫn **chưa nghiệm thu chính thức**; bước tiếp theo sau closeout là independent review / audit độc lập (bao gồm hạng mục `R04` Network Guard DNS/connection binding đang giữ nguyên cho audit Phase 2, không sửa backend trong closeout).
+
+| Mã hạng mục | Phạm vi kiểm chứng | Bằng chứng kỹ thuật | Trạng thái |
+| :--- | :--- | :--- | :--- |
+| **CO01 / R01** | Xác minh baseline Git & hoàn tất local polish đã duyệt: Neutral Zinc, Primary Charcoal, Cobalt accent, 3-tier `SemanticBadge`, `SelectMenu`, `DropdownMenu` integration, `UiIcon` optical stroke; bảo toàn Inter + IBM Plex Mono, Light/System only, DR-05 shell & P2 dynamic model selection. | `frontend/src/index.css`, `frontend/src/components/ui/*`, `frontend/src/components/shared/DataTable.tsx`, `frontend/src/App.tsx`, `frontend/src/components/*View.tsx`, `UiKitGallery.tsx` | Verified |
+| **CO02 / R03** | Rà soát & tích hợp 2 workspace skills đã duyệt (`ui-craft-system`, `icon-craft-system`), ghi nhận `ADD-DR05-POLISH` tại ADR-0002 & `DECISION_REGISTER.md` không sửa lịch sử, đồng bộ `UI_KIT.md`, `README.md`, `CHANGELOG.md`, `ACCEPTANCE_CRITERIA.md`. | `.agents/skills/*/SKILL.md`, `docs/engineering/UI_KIT.md`, `docs/architecture/adr/0002-pending-tech-decisions.md`, `docs/planning/DECISION_REGISTER.md` | Verified |
+| **CO03 / R05** | Bổ sung & xác minh keyboard navigation (`ArrowDown`/`ArrowUp`/`Home`/`End`/`Enter`/`Escape`), `aria-controls`, `aria-activedescendant`, focus return cho `SelectMenu`/`SearchableCombobox`/`DropdownMenu`; chạy đầy đủ quality gates Phase 1+2/2.1, Playwright dev E2E + production preview (0 external font calls, gallery excluded) & secret/docs scan. | `frontend/src/components/ui/select.tsx`, `dropdown.tsx`, `frontend/src/__tests__/UiKit.test.tsx`, `frontend/e2e/smoke.spec.ts`, `scripts/verify_phase1.ps1` | Verified |
+| **CO04 / CO05** | Commit/push thường duy nhất lên `origin/feature/phase-2-project-target-provider`, xác minh remote SHA cuối & working tree sạch, `dev`/`main`/`feature/phase-1-foundation` nguyên vẹn; báo cáo đầy đủ bằng chứng thực tế, trạng thái `R04`/`R05` và giới hạn. | Git log, `git ls-remote origin`, báo cáo closeout | Verified |

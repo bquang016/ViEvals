@@ -4,6 +4,12 @@ Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals
 
 ## [Phase 2.1 — UI Kit & Design System Foundation] - 2026-12-22 (`feature/phase-2-project-target-provider`)
 
+### Polish Closeout (`ADD-DR05-POLISH`, `R01–R03`, `R05`)
+- **Visual Polish (`R01`):** Chuyển bảng màu sang **True Neutral Zinc** (Light & OS-adaptive System Dark), nút `Button variant="primary"` mặc định **Neutral Charcoal** và giữ **Cobalt `#2563EB`** tiết chế cho `variant="accent"` & soft focus ring; nâng cấp `SemanticBadge` lên hệ thống 3 tầng (`soft`, `dot`, `outline`), bổ sung `SelectMenu` custom popover, tích hợp `DropdownMenu` trong shell/views, làm phẳng `DataTable` (`36/40px`), và bổ sung `UiIcon` hiệu chỉnh nét quang học (`1.75`/`1.5`).
+- **Approved Workspace Skills:** Tích hợp `.agents/skills/ui-craft-system/SKILL.md` và `.agents/skills/icon-craft-system/SKILL.md` đã được người dùng phê duyệt.
+- **Accessibility (`R05`):** Bổ sung điều hướng bàn phím đầy đủ (`ArrowDown`/`ArrowUp`/`Home`/`End`/`Enter`/`Space`/`Escape`), `aria-controls`, `aria-activedescendant` và trả focus về trigger cho `SelectMenu`, `SearchableCombobox` và `DropdownMenu`, kèm kiểm chứng Vitest & Playwright. *(Lưu ý: `R04` Network Guard DNS/connection binding giữ nguyên cho independent audit Phase 2 sau closeout.)*
+- **Docs & ADR Sync (`R03`):** Ghi nhận addendum `ADD-DR05-POLISH` tại `ADR-0002` và `DECISION_REGISTER.md` (không sửa lịch sử), đồng bộ `docs/engineering/UI_KIT.md` theo đúng CSS tokens và component APIs thực tế, cập nhật `ACCEPTANCE_CRITERIA.md` và `README.md`.
+
 ### Added & Refactored
 - **Centralized Design Tokens (`U01`):** Chuẩn hóa toàn bộ CSS semantic tokens (surfaces, text, borders, focus/disabled/error, WCAG AA semantic verdicts, Balanced-Compact `36–40px`) trong `frontend/src/index.css`; duy trì chặt chẽ chỉ 2 chế độ `Light` và `System` (`ADD-UX02-V2`).
 - **Self-Hosted Typography (`U05`, `ADD-DR05-MONO`):** Tự đóng gói `@fontsource-variable/inter` và `@fontsource/ibm-plex-mono` (SIL OFL 1.1) trong `frontend/src/main.tsx`, gỡ toàn bộ Google Fonts/CDN khỏi `frontend/index.html` (0 external font requests lúc runtime).
