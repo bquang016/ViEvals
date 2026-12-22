@@ -10,12 +10,24 @@ export interface NormalizedApiError {
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8100";
 
-function readCookie(name: string): string | null {
+export function readCookie(name: string): string | null {
   if (typeof document === "undefined") return null;
   const match = document.cookie
     .split("; ")
     .find((row) => row.startsWith(`${name}=`));
-  return match ? decodeURIComponent(match.split("=")[1]) : null;
+  return match ? decodeURIComponent(match.slice(name.length + 1)) : null;
+}
+
+export function resolveActiveCsrfToken(): string | null {
+  // Prefer live cookie first so multi-tab rotations and page refreshes stay in sync (F05).
+  const cookieToken = readCookie("vieval_csrf");
+  if (cookieToken) {
+    if (useAppStore.getState().csrfToken !== cookieToken) {
+      useAppStore.getState().setCsrfToken(cookieToken);
+    }
+    return cookieToken;
+  }
+  return useAppStore.getState().csrfToken;
 }
 
 export const apiClient = createClient<paths>({
@@ -27,7 +39,7 @@ apiClient.use({
   async onRequest({ request }) {
     const method = request.method.toUpperCase();
     if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
-      const token = useAppStore.getState().csrfToken || readCookie("vieval_csrf");
+      const token = resolveActiveCsrfToken();
       if (token) {
         request.headers.set("X-CSRF-Token", token);
       }

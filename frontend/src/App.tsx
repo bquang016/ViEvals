@@ -16,13 +16,29 @@ export function App() {
 
   useEffect(() => {
     const root = document.documentElement;
-    const prefersDark =
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-color-scheme: dark)").matches;
-    const resolvedDark = theme === "dark" || (theme === "system" && prefersDark);
-    root.dataset.theme = resolvedDark ? "dark" : "light";
     root.lang = locale;
+
+    const mql =
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-color-scheme: dark)")
+        : null;
+
+    const applyTheme = () => {
+      const resolvedDark = theme === "system" && Boolean(mql?.matches);
+      root.dataset.theme = resolvedDark ? "dark" : "light";
+    };
+
+    applyTheme();
+
+    if (theme !== "system" || !mql) {
+      return undefined;
+    }
+    const listener = () => applyTheme();
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", listener);
+      return () => mql.removeEventListener("change", listener);
+    }
+    return undefined;
   }, [theme, locale]);
 
   const meQuery = useQuery({
@@ -149,7 +165,6 @@ export function App() {
               >
                 <option value="system">{t.themeSystem}</option>
                 <option value="light">{t.themeLight}</option>
-                <option value="dark">{t.themeDark}</option>
               </select>
             </label>
           </div>

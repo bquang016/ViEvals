@@ -47,7 +47,7 @@ export interface paths {
         };
         /**
          * Bootstrap Csrf
-         * @description Issue a pre-login CSRF bootstrap token cookie (L06).
+         * @description Issue or preserve CSRF token without breaking an active authenticated session (F05).
          */
         get: operations["bootstrap_csrf_api_v1_auth_csrf_get"];
         put?: never;
