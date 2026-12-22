@@ -158,12 +158,17 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
     page.getByRole("button", { name: "E2E FoodGo Edited", exact: true }),
   ).toBeVisible();
 
-  // 6) Open Targets IDE Tab, create synthetic REST target, edit it, and add immutable v2 (M06)
+  // 6) Open Targets IDE Tab, create synthetic REST target, edit it, and add immutable v2 (M06, FH05/IA01)
   await page.getByTestId("nav-targets").click();
   await page.getByTestId("open-create-target").click();
   await page.fill('input[name="target_name"]', "E2E Synthetic REST");
   await page.locator('button[type="submit"]').click();
   await expect(page.getByText("E2E Synthetic REST")).toBeVisible();
+
+  const v1Card = page.getByTestId("target-version-v1");
+  await expect(v1Card).toBeVisible();
+  const v1HashBefore = await v1Card.locator("p", { hasText: "sha256:" }).innerText();
+  expect(v1HashBefore).toMatch(/sha256:\s+[a-f0-9]{16}/);
 
   await page.getByTestId("open-edit-target").click();
   await page.fill('input[name="edit_target_name"]', "E2E Synthetic REST v2");
@@ -173,9 +178,14 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await page.getByTestId("open-new-target-version").click();
   await page.fill('input[name="version_endpoint_url"]', "http://127.0.0.1:8199/v2/chat");
   await page.locator('button[type="submit"]').click();
-  await expect(page.getByText("v2", { exact: true }).first()).toBeVisible();
+  const v2Card = page.getByTestId("target-version-v2");
+  await expect(v2Card).toBeVisible();
+  const v1HashAfter = await v1Card.locator("p", { hasText: "sha256:" }).innerText();
+  const v2Hash = await v2Card.locator("p", { hasText: "sha256:" }).innerText();
+  expect(v1HashAfter).toBe(v1HashBefore);
+  expect(v2Hash).not.toBe(v1HashBefore);
 
-  // 7) Open Shared Providers IDE Tab, create DeepSeek provider, edit & disable/enable (M06)
+  // 7) Open Shared Providers IDE Tab, create DeepSeek provider, replace & rotate key (masked synthetic), disable/enable (M06, FH05/IA01)
   await page.getByTestId("nav-providers").click();
   await page.getByTestId("open-create-provider").click();
   await page.fill('input[name="provider_name"]', "E2E DeepSeek Local");
@@ -183,11 +193,27 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await page.locator('button[type="submit"]').click();
   await expect(page.getByText("E2E DeepSeek Local").first()).toBeVisible();
 
+  const syntheticReplacementKey = "syn-e2e-replaced-key-99887766";
   await page.getByRole("button", { name: "More actions for E2E DeepSeek Local" }).click();
   await page.getByRole("menuitem", { name: "Edit Profile / Key / Policy" }).click();
   await page.fill('input[name="edit_provider_name"]', "E2E DeepSeek Updated");
+  await page.selectOption("#edit-prov-src", "encrypted_db");
+  const keyInput = page.locator("#edit-prov-key");
+  await expect(keyInput).toHaveAttribute("type", "password");
+  await keyInput.fill(syntheticReplacementKey);
   await page.locator('button[type="submit"]').click();
   await expect(page.getByText("E2E DeepSeek Updated").first()).toBeVisible();
+  // Verify masked key preview is shown and plaintext secret is NEVER in DOM or storage
+  await expect(page.getByText(/(?:\*{2,}|•{2,}|\.{2,}).*7766/).first()).toBeVisible();
+  const bodyTextAfterReplace = await page.locator("body").innerText();
+  expect(bodyTextAfterReplace).not.toContain(syntheticReplacementKey);
+
+  // Rotate AES-256-GCM key encryption via dropdown menu
+  await page.getByRole("button", { name: "More actions for E2E DeepSeek Updated" }).click();
+  await page.getByRole("menuitem", { name: "Rotate Key Encryption" }).click();
+  await expect(page.getByText("Key encryption rotated")).toBeVisible();
+  const bodyTextAfterRotate = await page.locator("body").innerText();
+  expect(bodyTextAfterRotate).not.toContain(syntheticReplacementKey);
 
   await page.getByRole("button", { name: "More actions for E2E DeepSeek Updated" }).click();
   await page.getByRole("menuitem", { name: "Disable Provider" }).click();
@@ -198,17 +224,76 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await page.getByRole("menuitem", { name: "Enable Provider" }).click();
   await expect(page.getByText("Disabled", { exact: true })).toHaveCount(0);
 
-  // 8) Project Provider Allowlist add & remove (M06)
+  // 8) Project Provider Allowlist with allowed_model_ids UI + real local API enforcement & remove (M06, FH05/IA01)
   await page.getByTestId("nav-projects").click();
   const allowlistBtn = page
     .locator("tr", { hasText: "E2E FoodGo Edited" })
     .getByRole("button", { name: "Allowlist" });
   await allowlistBtn.click();
+  await page.fill("#allow-models-input", "deepseek-chat");
   await page.getByRole("button", { name: /\+ E2E DeepSeek Updated/ }).click();
   await expect(page.getByText("Allowed", { exact: true })).toBeVisible();
+  await expect(page.getByText("Models: deepseek-chat")).toBeVisible();
+
+  // Verify allowed_model_ids persisted on actual local API and enforced on select-model
+  const apiBase = process.env.VITE_API_BASE_URL || "http://127.0.0.1:8100";
+  const allowlistCheck = await page.evaluate(async (baseUrl) => {
+    const meRes = await fetch(`${baseUrl}/api/v1/auth/me`, { credentials: "include" });
+    const me = (await meRes.json()) as { csrf_token?: string };
+    const projsRes = await fetch(`${baseUrl}/api/v1/projects`, { credentials: "include" });
+    const projs = (await projsRes.json()) as Array<{ id: string; name: string }>;
+    const proj = projs.find((p) => p.name === "E2E FoodGo Edited");
+    if (!proj) return { ok: false, reason: "project_not_found" };
+    const alRes = await fetch(`${baseUrl}/api/v1/projects/${proj.id}/provider-allowlist`, {
+      credentials: "include",
+    });
+    const al = (await alRes.json()) as Array<{
+      provider_profile_id: string;
+      allowed_model_ids: string[] | null;
+    }>;
+    const entry = al[0];
+    if (!entry) return { ok: false, reason: "allowlist_empty" };
+    const selRes = await fetch(
+      `${baseUrl}/api/v1/providers/${entry.provider_profile_id}/select-model`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": me.csrf_token || "",
+        },
+        body: JSON.stringify({ model_id: "deepseek-reasoner", project_id: proj.id }),
+      },
+    );
+    return {
+      ok: true,
+      allowedModelIds: entry.allowed_model_ids,
+      disallowedSelectStatus: selRes.status,
+    };
+  }, apiBase);
+  expect(allowlistCheck.ok).toBe(true);
+  expect(allowlistCheck.allowedModelIds).toEqual(["deepseek-chat"]);
+  expect(allowlistCheck.disallowedSelectStatus).toBeGreaterThanOrEqual(400);
+
   await page.getByRole("button", { name: "Remove" }).click();
   await expect(page.getByText("No providers allowlisted for this project yet.")).toBeVisible();
+  await page.keyboard.press("Escape");
 
-  // 9) Verify zero external font requests across the entire session (UAC05)
+  // 9) Project Archive confirmation modal: cancel preserves project, confirm soft-archives (FH05/IA01)
+  await page.getByRole("button", { name: "Actions for E2E FoodGo Edited" }).click();
+  await page.getByRole("menuitem", { name: /^Archive$|^Lưu trữ$/i }).click();
+  await page.getByRole("button", { name: /^Cancel$|^Hủy$/i }).click();
+  await expect(
+    page.getByRole("button", { name: "E2E FoodGo Edited", exact: true }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Actions for E2E FoodGo Edited" }).click();
+  await page.getByRole("menuitem", { name: /^Archive$|^Lưu trữ$/i }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /^Archive$|^Lưu trữ$/i }).click();
+  await expect(
+    page.getByRole("button", { name: "E2E FoodGo Edited", exact: true }),
+  ).toHaveCount(0);
+
+  // 10) Verify zero external font requests across the entire session (UAC05)
   expect(externalFontRequests).toEqual([]);
 });

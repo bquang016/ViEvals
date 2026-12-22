@@ -370,6 +370,7 @@ export function TargetsView() {
               {(versionsQuery.data ?? []).map((v) => (
                 <div
                   key={v.id}
+                  data-testid={`target-version-v${v.version_number}`}
                   className="rounded-md border border-[var(--ve-border-default)] p-2.5 text-xs"
                 >
                   <div className="flex items-center justify-between">

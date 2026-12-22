@@ -24,7 +24,7 @@ _CLOUD_METADATA_HOSTS: frozenset[str] = frozenset(
 DnsResolver = Callable[[str, int], Sequence[str]]
 
 
-class NetworkPolicyError(ValueError):
+class NetworkPolicyError(Exception):
     """Raised when an outbound URL violates SSRF, DNS binding, or local-first network policy."""
 
 
@@ -131,25 +131,41 @@ def validate_destination(
     port = parsed.port or (443 if scheme == "https" else 80)
     origin = _canonical_origin(scheme, host, port)
 
-    # Check literal IP host for metadata/link-local/mapped-IPv4 even on mock transport
-    literal_ip_str: str | None = None
+    # Check literal IP host for metadata/link-local/mapped-IPv4 even on mock transport (FH04/IA08)
+    literal_ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
     try:
-        literal_ip = ipaddress.ip_address(host.strip("[]"))
-        if _is_forbidden_ip(str(literal_ip)):
-            raise NetworkPolicyError(f"Destination IP {host!r} is forbidden by SSRF guard.")
-        literal_ip_str = str(literal_ip)
+        literal_ip_obj = ipaddress.ip_address(host.strip("[]"))
     except ValueError:
-        pass
+        literal_ip_obj = None
+
+    literal_ip_str: str | None = None
+    if literal_ip_obj is not None:
+        if _is_forbidden_ip(str(literal_ip_obj)):
+            raise NetworkPolicyError(f"Destination IP {host!r} is forbidden by SSRF guard.")
+        literal_ip_str = str(literal_ip_obj)
 
     if is_mock_transport:
+        resolved_mock_ips: list[str] = [literal_ip_str] if literal_ip_str else []
+        if resolver is not None and literal_ip_str is None:
+            try:
+                resolved_mock_ips = list(resolver(host, port))
+            except OSError as exc:
+                raise NetworkPolicyError(f"Failed to resolve destination host {host!r}.") from exc
+            if not resolved_mock_ips:
+                raise NetworkPolicyError(f"No IP addresses resolved for destination host {host!r}.")
+            for ip_str in resolved_mock_ips:
+                if _is_forbidden_ip(ip_str):
+                    raise NetworkPolicyError(
+                        f"Resolved destination IP {ip_str!r} is forbidden by SSRF guard."
+                    )
         return ValidatedDestination(
             url=cleaned,
             scheme=scheme,
             host=host,
             port=port,
             origin=origin,
-            pinned_ip=literal_ip_str,
-            resolved_ips=[literal_ip_str] if literal_ip_str else [],
+            pinned_ip=resolved_mock_ips[0] if resolved_mock_ips else None,
+            resolved_ips=resolved_mock_ips,
         )
 
     # Resolve DNS right before connection to bind destination IP and block DNS rebinding

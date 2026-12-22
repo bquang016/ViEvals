@@ -587,3 +587,302 @@ def test_m01_m05_catalog_fail_closed_and_policy_revalidation(client: TestClient)
         ).status_code
         == 400
     )
+
+
+def test_fh02_failed_probe_invalidates_cache_occ_concurrency_ttl_and_secret_fail(
+    client: TestClient,
+) -> None:
+    """FH02/IA06: discovery+failed probe invalidates cache, OCC races, TTL, secret error."""
+    from datetime import UTC, datetime, timedelta
+
+    from vieval_backend.models import ProviderProfile
+
+    seed_user(client, username="fh02_user", email="fh02@example.local", password="StrongPassword1!")
+    csrf = login_client(client, username="fh02_user", password="StrongPassword1!")
+
+    prov_id = client.post(
+        "/api/v1/providers",
+        json={
+            "name": "DeepSeek FH02",
+            "provider_type": "deepseek",
+            "secret_source": "encrypted_db",
+            "plaintext_api_key": "syn-fh02-key-123456",
+            "data_classification": "local_only",
+        },
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    ).json()["id"]
+
+    # 1) Discovery succeeds, select model, then minimal_probe FAILS -> usable cache invalidated!
+    client.app.state.provider_http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+        transport=httpx.MockTransport(
+            lambda req: (
+                httpx.Response(200, json={"data": [{"id": "deepseek-chat"}, {"id": "deepseek-r"}]})
+                if req.method == "GET"
+                else httpx.Response(500, json={"error": "inference down"})
+            )
+        )
+    )
+    assert (
+        client.post(
+            f"/api/v1/providers/{prov_id}/models/refresh",
+            headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/providers/{prov_id}/select-model",
+            json={"model_id": "deepseek-chat"},
+            headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+        ).status_code
+        == 200
+    )
+
+    r_probe_fail = client.post(
+        f"/api/v1/providers/{prov_id}/health-check",
+        json={"mode": "minimal_probe", "fee_warning_acknowledged": True},
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_probe_fail.status_code == 200
+    # History honestly separates discovery (succeeded) from failed inference probe
+    assert r_probe_fail.json()["status"] == "unreachable"
+    assert r_probe_fail.json()["verification_level"] == "discovered"
+
+    # Provider usable cache MUST now be invalidated (fail closed per MA05/FH02)
+    r_models_after = client.get(f"/api/v1/providers/{prov_id}/models")
+    assert r_models_after.json()["is_stale"] is True
+    r_sel_blocked = client.post(
+        f"/api/v1/providers/{prov_id}/select-model",
+        json={"model_id": "deepseek-chat"},
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_sel_blocked.status_code == 400
+    assert r_sel_blocked.json()["error"]["code"] == "MODEL_CATALOG_STALE_OR_MISSING"
+
+    # 2) Deterministic concurrency: refresh vs concurrent refresh (stale refresh discarded)
+    def concurrent_refresh_handler(req: httpx.Request) -> httpx.Response:
+        # Simulate another refresh committing newer catalog_refreshed_at mid-flight
+        with client.app.state.session_factory() as db:  # type: ignore[attr-defined]
+            p = db.get(ProviderProfile, prov_id)
+            assert p is not None
+            p.catalog_credential_revision = p.credential_revision
+            p.catalog_refreshed_at = datetime.now(UTC) + timedelta(seconds=5)
+            p.discovered_catalog_json = (
+                '[{"model_id":"deepseek-r","display_name":"R",'
+                '"provider_type":"deepseek","judge_eligible":true}]'
+            )
+            db.commit()
+        return httpx.Response(200, json={"data": [{"id": "stale-model"}]})
+
+    client.app.state.provider_http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+        transport=httpx.MockTransport(concurrent_refresh_handler)
+    )
+    r_race_ref = client.post(
+        f"/api/v1/providers/{prov_id}/models/refresh",
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_race_ref.status_code == 200
+    assert r_race_ref.json()["error_code"] == "CATALOG_REVISION_CONFLICT"
+    # Winning concurrent catalog was NOT overwritten by stale-model
+    cached_models = client.get(f"/api/v1/providers/{prov_id}/models").json()["models"]
+    cached_ids = [m["model_id"] for m in cached_models]
+    assert cached_ids == ["deepseek-r"]
+
+    # 3) Deterministic concurrency: health-check vs concurrent credential revision bump -> 409
+    def concurrent_key_bump_handler(req: httpx.Request) -> httpx.Response:
+        with client.app.state.session_factory() as db:  # type: ignore[attr-defined]
+            p = db.get(ProviderProfile, prov_id)
+            assert p is not None
+            p.credential_revision += 1
+            p.catalog_credential_revision = None
+            db.commit()
+        return httpx.Response(200, json={"data": [{"id": "deepseek-chat"}]})
+
+    client.app.state.provider_http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+        transport=httpx.MockTransport(concurrent_key_bump_handler)
+    )
+    r_hc_race = client.post(
+        f"/api/v1/providers/{prov_id}/health-check",
+        json={"mode": "model_list"},
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_hc_race.status_code == 409
+    assert r_hc_race.json()["error"]["code"] == "PROVIDER_REVISION_CHANGED"
+
+    # 4) TTL expiry invalidates catalog and disappearing model marks selected stale (no auto-switch)
+    client.app.state.provider_http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(200, json={"data": [{"id": "deepseek-chat"}]})
+        )
+    )
+    assert (
+        client.post(
+            f"/api/v1/providers/{prov_id}/models/refresh",
+            headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/providers/{prov_id}/select-model",
+            json={"model_id": "deepseek-chat"},
+            headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+        ).status_code
+        == 200
+    )
+
+    # Expire TTL > 24h
+    with client.app.state.session_factory() as db:  # type: ignore[attr-defined]
+        p = db.get(ProviderProfile, prov_id)
+        assert p is not None
+        p.catalog_refreshed_at = datetime.now(UTC) - timedelta(hours=25)
+        db.commit()
+    assert client.get(f"/api/v1/providers/{prov_id}/models").json()["is_stale"] is True
+
+    # Refresh returns different model -> selected_model_id NOT auto-switched, marked stale
+    client.app.state.provider_http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(200, json={"data": [{"id": "deepseek-v3"}]})
+        )
+    )
+    assert (
+        client.post(
+            f"/api/v1/providers/{prov_id}/models/refresh",
+            headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+        ).status_code
+        == 200
+    )
+    provs = [p for p in client.get("/api/v1/providers").json() if p["id"] == prov_id]
+    assert provs[0]["selected_model_id"] == "deepseek-chat"
+    assert provs[0]["selected_model_verification"] == "stale"
+
+    # 5) Disable & re-enable keeps catalog stale until fresh discovery
+    assert (
+        client.patch(
+            f"/api/v1/providers/{prov_id}",
+            json={"is_enabled": False},
+            headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+        ).status_code
+        == 200
+    )
+    r_reenable = client.patch(
+        f"/api/v1/providers/{prov_id}",
+        json={"is_enabled": True},
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_reenable.status_code == 200
+    assert r_reenable.json()["catalog_is_stale"] is True
+
+    # 6) Secret resolution failure fails closed cleanly with 400 and invalidates cache
+    with client.app.state.session_factory() as db:  # type: ignore[attr-defined]
+        p = db.get(ProviderProfile, prov_id)
+        assert p is not None
+        p.ciphertext_b64 = "corrupted-not-valid-ciphertext"
+        db.commit()
+    r_sec_fail = client.post(
+        f"/api/v1/providers/{prov_id}/models/refresh",
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_sec_fail.status_code == 400
+    assert r_sec_fail.json()["error"]["code"] == "PROVIDER_SECRET_RESOLUTION_FAILED"
+
+
+def test_fh03_provider_base_url_and_target_custom_auth_header_hardening(client: TestClient) -> None:
+    """FH03/IA07: provider base_url create/update/read & target custom auth/nested URL guards."""
+    from vieval_backend.models import ProviderProfile
+
+    seed_user(client, username="fh03_user", email="fh03@example.local", password="StrongPassword1!")
+    csrf = login_client(client, username="fh03_user", password="StrongPassword1!")
+
+    # Reject credential-bearing provider base_url on create without echoing secret
+    bad_url_secret = "syn-url-leak-777888"
+    r_bad_create = client.post(
+        "/api/v1/providers",
+        json={
+            "name": "BadURL",
+            "provider_type": "openai_compatible",
+            "base_url": f"http://admin:{bad_url_secret}@127.0.0.1:11434/v1",
+            "secret_source": "none",
+        },
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_bad_create.status_code == 400
+    assert r_bad_create.json()["error"]["code"] == "PROVIDER_BASE_URL_UNSAFE"
+    assert bad_url_secret not in r_bad_create.text
+
+    # Create safe provider, then reject unsafe base_url on PATCH without echoing secret
+    r_ok_prov = client.post(
+        "/api/v1/providers",
+        json={
+            "name": "SafeCompat",
+            "provider_type": "openai_compatible",
+            "base_url": "http://127.0.0.1:11434/v1",
+            "secret_source": "none",
+        },
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_ok_prov.status_code == 201
+    pid = r_ok_prov.json()["id"]
+
+    r_bad_patch = client.patch(
+        f"/api/v1/providers/{pid}",
+        json={"base_url": f"http://127.0.0.1:11434/v1?api_key={bad_url_secret}"},
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_bad_patch.status_code == 400
+    assert r_bad_patch.json()["error"]["code"] == "PROVIDER_BASE_URL_UNSAFE"
+    assert bad_url_secret not in r_bad_patch.text
+
+    # Historical DB row with credential in base_url is sanitized on GET without destructive mutation
+    with client.app.state.session_factory() as db:  # type: ignore[attr-defined]
+        p = db.get(ProviderProfile, pid)
+        assert p is not None
+        p.base_url = f"http://legacy:{bad_url_secret}@127.0.0.1:11434/v1?token={bad_url_secret}"
+        db.commit()
+
+    r_list = client.get("/api/v1/providers")
+    assert r_list.status_code == 200
+    assert bad_url_secret not in r_list.text
+    matched = next(item for item in r_list.json() if item["id"] == pid)
+    assert matched["base_url"] == "http://127.0.0.1:11434/v1"
+
+    # Target creation rejects custom auth header with opaque value & nested credential URL
+    proj_id = client.post(
+        "/api/v1/projects",
+        json={"name": "FH03 Proj", "slug": "fh03-proj"},
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    ).json()["id"]
+
+    opaque_secret = "opaque-vendor-secret-998877"
+    r_custom_hdr = client.post(
+        f"/api/v1/projects/{proj_id}/targets",
+        json={
+            "name": "OpaqueAuthHeader",
+            "adapter_type": "rest",
+            "initial_config": {
+                "endpoint_url": "http://127.0.0.1:8199/chat",
+                "static_headers": {"X-Custom-Auth": opaque_secret},
+            },
+        },
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_custom_hdr.status_code == 400
+    assert r_custom_hdr.json()["error"]["code"] == "TARGET_PLAINTEXT_SECRET_FORBIDDEN"
+    assert opaque_secret not in r_custom_hdr.text
+
+    r_nested_url = client.post(
+        f"/api/v1/projects/{proj_id}/targets",
+        json={
+            "name": "NestedUrlCred",
+            "adapter_type": "rest",
+            "initial_config": {
+                "endpoint_url": "http://127.0.0.1:8199/chat",
+                "input_template": {
+                    "webhook": f"https://u:{opaque_secret}@127.0.0.1:8199/hook",
+                },
+            },
+        },
+        headers={"Origin": TEST_ORIGIN, "X-CSRF-Token": csrf},
+    )
+    assert r_nested_url.status_code == 400
+    assert opaque_secret not in r_nested_url.text

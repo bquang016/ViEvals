@@ -59,16 +59,16 @@
 | `GET / POST` | `/api/v1/targets/{target_id}/versions` | Liệt kê / tạo `TargetVersion` bất biến mới (SHA-256 `config_hash`, strict credential-safe schema `M04`, scoped `secret_ref_id` `M03`). |
 | `POST` | `/api/v1/targets/{target_id}/versions/{version_id}/test-connection` | Kiểm tra kết nối tới `TargetVersion` qua `NetworkGuard` IP-pinned (`M02`/`R04`) & scoped secret resolution (`M03`), chặn production ở Phase 2. |
 
-### 2.3. Shared Provider Profiles, Dynamic Discovery & Health Check (`FIN01–04`, `RES05`, `P2.10–12`, `M01`, `M05`)
+### 2.3. Shared Provider Profiles, Dynamic Discovery & Health Check (`FIN01–04`, `RES05`, `P2.10–12`, `M01`, `M05`, `FH01–FH03`)
 | Method | Endpoint | Mô tả |
 | :--- | :--- | :--- |
-| `GET / POST` | `/api/v1/providers` | Liệt kê (chỉ `masked_key_preview`, không plaintext) / tạo provider profile cho 5 loại first-class (`openai`, `anthropic`, `gemini`, `deepseek`, `openai_compatible`), mã hóa AES-256-GCM duy nhất. |
-| `PATCH` | `/api/v1/providers/{provider_id}` | Cập nhật metadata/endpoint/policy/credentials/enable-disable; tăng `credential_revision` và vô hiệu hóa catalog cache khi đổi key/endpoint hoặc disable (`M05`). |
+| `GET / POST` | `/api/v1/providers` | Liệt kê (chỉ `masked_key_preview`, `base_url` được sanitize an toàn trên read, không plaintext) / tạo provider profile cho 5 loại first-class (`openai`, `anthropic`, `gemini`, `deepseek`, `openai_compatible`), mã hóa AES-256-GCM duy nhất; chặn `base_url` chứa credential (`PROVIDER_BASE_URL_UNSAFE`). |
+| `PATCH` | `/api/v1/providers/{provider_id}` | Cập nhật metadata/endpoint/policy/credentials/enable-disable; chặn `base_url` chứa credential trước khi lưu; tăng `credential_revision` và vô hiệu hóa catalog cache khi đổi key/endpoint hoặc disable (`M05`, `FH03`). |
 | `POST` | `/api/v1/providers/{provider_id}/rotate-key` | Xoay vòng mã hóa AES-256-GCM (`key_version`) cho credential `encrypted_db`. |
 | `GET` | `/api/v1/providers/{provider_id}/models` | Lấy cached model catalog theo profile kèm cờ `is_stale`, `credential_revision`, `provenance`. |
-| `POST` | `/api/v1/providers/{provider_id}/models/refresh` | Gọi Dynamic Model Discovery thực tế theo contract riêng từng provider; fail-closed vô hiệu hóa cache cũ khi lỗi hoặc xung đột `credential_revision` (`M05`). |
-| `POST` | `/api/v1/providers/{provider_id}/select-model` | Chọn model chỉ từ catalog tươi và đủ điều kiện `judge_eligible`; revalidate allowlist & `data_classification` khi gắn `project_id` (`M05`). |
-| `POST / GET` | `/api/v1/providers/{provider_id}/health-check` & `/health-checks` | Chạy & xem lịch sử health check (`connect_only` / `model_list` / `minimal_probe`). `minimal_probe` yêu cầu `fee_warning_acknowledged=true`, model đã chọn, bị chặn live cloud dưới `$0`, và chỉ trả `inference_verified` sau request inference synthetic thành công (`M01`/`A01`). |
+| `POST` | `/api/v1/providers/{provider_id}/models/refresh` | Gọi Dynamic Model Discovery thực tế theo contract riêng từng provider với cập nhật atomic conditional OCC; fail-closed vô hiệu hóa cache cũ khi lỗi, lỗi resolve secret (`PROVIDER_SECRET_RESOLUTION_FAILED`) hoặc xung đột đồng thời (`CATALOG_REVISION_CONFLICT`) (`M05`, `FH02`). |
+| `POST` | `/api/v1/providers/{provider_id}/select-model` | Chọn model chỉ từ catalog tươi và đủ điều kiện `judge_eligible` bằng atomic conditional OCC (`409 PROVIDER_REVISION_CHANGED` nếu trạng thái đổi đồng thời); revalidate allowlist & `data_classification` khi gắn `project_id` (`M05`, `FH02`). |
+| `POST / GET` | `/api/v1/providers/{provider_id}/health-check` & `/health-checks` | Chạy & xem lịch sử health check (`connect_only` / `model_list` / `minimal_probe`) với atomic conditional OCC. `minimal_probe` yêu cầu `fee_warning_acknowledged=true`, model đã chọn, bị chặn live cloud dưới `$0`, xác thực chặt phản hồi inference cho cả 5 provider (`FH01`), và mọi probe/health check thất bại đều vô hiệu hóa usable catalog cache trong khi lịch sử vẫn ghi trung thực trạng thái discovery vs inference (`M01`, `FH02`). |
 
 ### 2.4. Datasets, Test Cases, Turns, Rules, Fixtures, Personas & Suites (`DT01–DT14`, `R09`)
 | Method | Endpoint | Mô tả |

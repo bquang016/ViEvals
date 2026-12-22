@@ -72,9 +72,138 @@ _FORBIDDEN_QUERY_PARAMS: frozenset[str] = frozenset(
     }
 )
 
-_CREDENTIAL_VALUE_RE = re.compile(
-    r"(?i)(?:^|\s)(?:bearer\s+\S+|basic\s+\S+|sk-[A-Za-z0-9_\-]{8,}|AIza[0-9A-Za-z\-_]{16,}|ghp_[0-9A-Za-z]{20,})"
+_FORBIDDEN_AUTH_HEADER_TOKENS: frozenset[str] = frozenset(
+    {
+        "auth",
+        "authorization",
+        "token",
+        "secret",
+        "key",
+        "apikey",
+        "password",
+        "passwd",
+        "pwd",
+        "credential",
+        "credentials",
+        "cred",
+        "cookie",
+        "session",
+        "bearer",
+        "signature",
+        "sig",
+        "jwt",
+        "oauth",
+        "private",
+    }
 )
+
+_FORBIDDEN_AUTH_HEADER_NAMES: frozenset[str] = frozenset(
+    {
+        "host",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "upgrade",
+        "te",
+        "trailer",
+        "keep-alive",
+        "proxy-connection",
+        "origin",
+        "referer",
+        "cookie",
+        "set-cookie",
+    }
+)
+
+_SAFE_SCHEMA_KEYS: frozenset[str] = frozenset(
+    {
+        "secret_ref_id",
+        "auth_type",
+        "auth_header_name",
+        "max_tokens",
+        "max_output_tokens",
+        "token_limit",
+        "idempotency_key",
+        "session_id",
+        "response_text_path",
+        "trace_path",
+        "input_template",
+        "static_headers",
+        "key_version",
+    }
+)
+
+_FORBIDDEN_CREDENTIAL_KEY_TOKENS: frozenset[str] = frozenset(
+    {
+        "secret",
+        "password",
+        "passwd",
+        "pwd",
+        "apikey",
+        "credential",
+        "credentials",
+        "authorization",
+        "bearer",
+        "cookie",
+        "oauth",
+        "jwt",
+        "plaintext",
+    }
+)
+
+_FORBIDDEN_CREDENTIAL_TOKEN_PAIRS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("api", "key"),
+        ("access", "key"),
+        ("private", "key"),
+        ("secret", "key"),
+        ("auth", "key"),
+        ("auth", "token"),
+        ("access", "token"),
+        ("refresh", "token"),
+        ("bearer", "token"),
+        ("session", "token"),
+        ("id", "token"),
+        ("auth", "header"),
+        ("custom", "auth"),
+        ("x", "auth"),
+        ("x", "token"),
+        ("x", "key"),
+        ("x", "secret"),
+        ("client", "secret"),
+    }
+)
+
+_HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9\-_]{0,63}$")
+_EMBEDDED_URL_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
+
+_CREDENTIAL_VALUE_RE = re.compile(
+    r"(?i)(?:^|\s)(?:bearer\s+\S+|basic\s+\S+|sk-[A-Za-z0-9_\-]{8,}|AIza[0-9A-Za-z\-_]{16,}|ghp_[0-9A-Za-z]{20,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})"
+)
+
+
+def _split_key_tokens(name: str) -> list[str]:
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name.strip())
+    return [tok for tok in re.split(r"[^a-z0-9]+", spaced.lower()) if tok]
+
+
+def _is_forbidden_credential_key(key_str: str) -> bool:
+    key_lower = key_str.strip().lower()
+    key_norm = key_lower.replace("-", "_")
+    if key_norm in _SAFE_SCHEMA_KEYS:
+        return False
+    if key_norm in _FORBIDDEN_CREDENTIAL_KEYS or key_lower in _FORBIDDEN_CREDENTIAL_KEYS:
+        return True
+    tokens = _split_key_tokens(key_str)
+    token_set = set(tokens)
+    if token_set & _FORBIDDEN_CREDENTIAL_KEY_TOKENS:
+        return True
+    for a, b in _FORBIDDEN_CREDENTIAL_TOKEN_PAIRS:
+        if a in token_set and b in token_set:
+            return True
+    if "token" in token_set and not (token_set & {"max", "limit", "count", "budget", "usage"}):
+        return True
+    return False
 
 
 def _assert_safe_url(url: str, field_name: str) -> str:
@@ -85,16 +214,57 @@ def _assert_safe_url(url: str, field_name: str) -> str:
     if parsed.username is not None or parsed.password is not None:
         raise ValueError(f"{field_name} must not contain embedded credentials.")
     for k, v in parse_qsl(parsed.query, keep_blank_values=True):
-        if k.lower() in _FORBIDDEN_QUERY_PARAMS or _CREDENTIAL_VALUE_RE.search(v):
+        if (
+            k.lower() in _FORBIDDEN_QUERY_PARAMS
+            or _is_forbidden_credential_key(k)
+            or _CREDENTIAL_VALUE_RE.search(v)
+        ):
             raise ValueError(
                 f"{field_name} must not contain credential query parameters; use secret_ref_id."
             )
     return cleaned
 
 
+def assert_safe_url(url: str, field_name: str = "url") -> str:
+    """Public validator ensuring URL is http/https with no embedded credentials or query secrets."""
+    return _assert_safe_url(url, field_name)
+
+
+def sanitize_url_for_display(url: str) -> str:
+    """Defensively strip userinfo or credential query params from historical URLs."""
+    cleaned = url.strip()
+    if not cleaned:
+        return ""
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return "[invalid-url-redacted]"
+    has_userinfo = parsed.username is not None or parsed.password is not None
+    query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
+    has_bad_query = any(
+        k.lower() in _FORBIDDEN_QUERY_PARAMS
+        or _is_forbidden_credential_key(k)
+        or _CREDENTIAL_VALUE_RE.search(v)
+        for k, v in query_pairs
+    )
+    if not has_userinfo and not has_bad_query:
+        return cleaned
+    host = parsed.hostname
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parsed.port}" if parsed.port else host
+    return f"{parsed.scheme.lower()}://{netloc}{parsed.path}"
+
+
 def _assert_safe_headers(headers: dict[str, str]) -> dict[str, str]:
     for k, v in headers.items():
-        if k.strip().lower() in _FORBIDDEN_AUTH_HEADERS:
+        name = k.strip()
+        if not _HEADER_NAME_RE.match(name):
+            raise ValueError(f"Invalid HTTP header name {k!r} in static_headers.")
+        if "\r" in v or "\n" in v:
+            raise ValueError(f"Header {k!r} contains forbidden newline characters.")
+        name_lower = name.lower()
+        name_tokens = set(_split_key_tokens(name))
+        if name_lower in _FORBIDDEN_AUTH_HEADERS or (name_tokens & _FORBIDDEN_AUTH_HEADER_TOKENS):
             raise ValueError(
                 f"Credential header {k!r} is forbidden in static_headers; use secret_ref_id."
             )
@@ -102,6 +272,8 @@ def _assert_safe_headers(headers: dict[str, str]) -> dict[str, str]:
             raise ValueError(
                 f"Header {k!r} appears to contain a plaintext credential; use secret_ref_id."
             )
+        for embedded_url in _EMBEDDED_URL_RE.findall(v):
+            _assert_safe_url(embedded_url, f"static_headers.{name}")
     return headers
 
 
@@ -109,11 +281,7 @@ def assert_no_embedded_credentials(obj: Any, path: str) -> None:
     if isinstance(obj, dict):
         for k, v in obj.items():
             key_str = str(k)
-            key_norm = key_str.strip().lower().replace("-", "_")
-            if (
-                key_norm in _FORBIDDEN_CREDENTIAL_KEYS
-                or key_str.strip().lower() in _FORBIDDEN_CREDENTIAL_KEYS
-            ):
+            if _is_forbidden_credential_key(key_str):
                 raise ValueError(
                     f"Plaintext credential field at {path}.{key_str} is forbidden; "
                     "use secret_ref_id."
@@ -127,6 +295,8 @@ def assert_no_embedded_credentials(obj: Any, path: str) -> None:
             raise ValueError(
                 f"Plaintext credential value at {path} is forbidden; use secret_ref_id."
             )
+        for embedded_url in _EMBEDDED_URL_RE.findall(obj):
+            _assert_safe_url(embedded_url, path)
 
 
 def _extract_dot_path(data: Any, path: str | None) -> Any:
@@ -187,6 +357,14 @@ class RestTargetConfig(BaseModel):
     @classmethod
     def _validate_endpoint_url(cls, value: str) -> str:
         return _assert_safe_url(value, "endpoint_url")
+
+    @field_validator("auth_header_name")
+    @classmethod
+    def _validate_auth_header_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not _HEADER_NAME_RE.match(cleaned) or cleaned.lower() in _FORBIDDEN_AUTH_HEADER_NAMES:
+            raise ValueError("auth_header_name must be a safe HTTP header token.")
+        return cleaned
 
     @field_validator("static_headers")
     @classmethod
@@ -687,5 +865,7 @@ __all__ = [
     "RestTargetAdapter",
     "RestTargetConfig",
     "assert_no_embedded_credentials",
+    "assert_safe_url",
+    "sanitize_url_for_display",
     "validate_target_config",
 ]

@@ -513,3 +513,308 @@ def test_m04_credential_safe_target_config_rejects_embedded_secrets() -> None:
                 "tweaks": {"OpenAIModel-1": {"api_key": "sk-1234567890abcdef"}},
             }
         )
+
+
+async def test_fh01_all_five_providers_strict_inference_response_validation() -> None:
+    """FH01/IA05: positive & negative mock POST validation across all 5 provider types."""
+    provider_cases: list[
+        tuple[
+            str,
+            str,
+            str,
+            dict[str, object],
+            list[dict[str, object]],
+            list[dict[str, object]],
+        ]
+    ] = [
+        (
+            "openai",
+            "https://api.openai.com/v1",
+            "gpt-4o-mini",
+            {"data": [{"id": "gpt-4o-mini"}]},
+            [
+                {
+                    "model": "gpt-4o-mini-2024-07-18",
+                    "choices": [{"message": {"role": "assistant", "content": "pong"}}],
+                }
+            ],
+            [
+                {"choices": [{}]},
+                {"choices": [None]},
+                {"choices": [{"message": {"role": "assistant", "content": "   "}}]},
+                {"choices": [{"message": {"role": "assistant", "content": "ok"}}, "bad"]},
+                {
+                    "error": {"message": "bad"},
+                    "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                },
+                {
+                    "model": "different-model",
+                    "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                },
+            ],
+        ),
+        (
+            "anthropic",
+            "https://api.anthropic.com",
+            "claude-3-5-haiku",
+            {"data": [{"id": "claude-3-5-haiku"}]},
+            [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "claude-3-5-haiku-20241022",
+                    "content": [{"type": "text", "text": "pong"}],
+                }
+            ],
+            [
+                {"content": [{}]},
+                {"content": [None]},
+                {"content": [{"type": "text", "text": ""}]},
+                {"type": "error", "content": [{"type": "text", "text": "err"}]},
+                {
+                    "type": "message",
+                    "model": "other-claude",
+                    "content": [{"type": "text", "text": "pong"}],
+                },
+            ],
+        ),
+        (
+            "gemini",
+            "https://generativelanguage.googleapis.com",
+            "gemini-2.0-flash",
+            {
+                "models": [
+                    {
+                        "name": "models/gemini-2.0-flash",
+                        "supportedGenerationMethods": ["generateContent"],
+                    }
+                ]
+            },
+            [
+                {
+                    "modelVersion": "gemini-2.0-flash",
+                    "candidates": [{"content": {"parts": [{"text": "pong"}]}}],
+                }
+            ],
+            [
+                {"candidates": [{}]},
+                {"candidates": [{"content": {"parts": []}}]},
+                {"candidates": [{"content": {"parts": [{"text": "   "}]}}]},
+                {"candidates": [{"content": {"parts": [None]}}]},
+                {
+                    "modelVersion": "gemini-1.0-other",
+                    "candidates": [{"content": {"parts": [{"text": "pong"}]}}],
+                },
+            ],
+        ),
+        (
+            "deepseek",
+            "https://api.deepseek.com",
+            "deepseek-reasoner",
+            {"data": [{"id": "deepseek-reasoner"}]},
+            [
+                {
+                    "model": "deepseek-reasoner",
+                    "choices": [{"message": {"role": "assistant", "reasoning_content": "ok"}}],
+                }
+            ],
+            [
+                {"choices": [{"message": {"role": "user", "content": "echo"}}]},
+                {"choices": [{"message": {"role": "assistant", "content": None}}]},
+                {
+                    "model": "wrong-ds",
+                    "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                },
+            ],
+        ),
+        (
+            "openai_compatible",
+            "http://127.0.0.1:11434/v1",
+            "llama3.2",
+            {"data": [{"id": "llama3.2"}]},
+            [
+                {
+                    "model": "llama3.2:latest",
+                    "choices": [{"message": {"role": "assistant", "content": "pong"}}],
+                }
+            ],
+            [
+                {"choices": []},
+                {"choices": ["not-a-dict"]},
+                {"choices": [{"message": {"content": ""}}]},
+            ],
+        ),
+    ]
+
+    for ptype, base_url, model_id, disc_json, valid_payloads, invalid_payloads in provider_cases:
+        for ok_body in valid_payloads:
+            client = DynamicProviderClient(
+                provider_type=ptype,  # type: ignore[arg-type]
+                base_url=base_url,
+                api_key="syn-key-fh01",
+                client=httpx.AsyncClient(
+                    transport=httpx.MockTransport(
+                        lambda req, d=disc_json, b=ok_body: (
+                            httpx.Response(200, json=d)
+                            if req.method == "GET"
+                            else httpx.Response(200, json=b)
+                        )
+                    )
+                ),
+            )
+            out, _ = await client.health_check(
+                mode="minimal_probe",
+                selected_model_id=model_id,
+                fee_warning_acknowledged=True,
+            )
+            assert out.status == "healthy", f"{ptype} valid payload failed: {out}"
+            assert out.verification_level == "inference_verified"
+            assert out.provenance == "mock_transport"
+
+        for bad_body in invalid_payloads:
+            client = DynamicProviderClient(
+                provider_type=ptype,  # type: ignore[arg-type]
+                base_url=base_url,
+                api_key="syn-key-fh01",
+                client=httpx.AsyncClient(
+                    transport=httpx.MockTransport(
+                        lambda req, d=disc_json, b=bad_body: (
+                            httpx.Response(200, json=d)
+                            if req.method == "GET"
+                            else httpx.Response(200, json=b)
+                        )
+                    )
+                ),
+            )
+            out, _ = await client.health_check(
+                mode="minimal_probe",
+                selected_model_id=model_id,
+                fee_warning_acknowledged=True,
+            )
+            assert out.status == "unsupported", f"{ptype} accepted invalid payload {bad_body}"
+            assert out.error_code == "MALFORMED_INFERENCE_RESPONSE"
+            assert out.verification_level == "discovered"
+
+
+async def test_fh04_network_guard_exception_separation_mock_literal_dns_and_sni() -> None:
+    """FH04/IA08: NetworkPolicyError != ValueError, mock literal/DNS checks, TLS SNI pinning."""
+    from vieval_core.network_guard import build_safe_async_client
+
+    assert not issubclass(NetworkPolicyError, ValueError)
+    policy = NetworkPolicy(
+        allow_external_cloud=False,
+        allowed_origins=["https://local-synth.internal:8443"],
+    )
+
+    # Mock transport MUST still block forbidden literal IPs (previously swallowed as ValueError!)
+    for forbidden_literal in (
+        "http://169.254.169.254/latest/meta-data/",
+        "http://169.254.10.20/internal",
+        "http://0.0.0.0/admin",
+        "http://[::ffff:169.254.169.254]/meta",
+    ):
+        with pytest.raises(NetworkPolicyError):
+            validate_destination_url(forbidden_literal, policy=policy, is_mock_transport=True)
+
+    # Mock transport with explicit resolver also blocks forbidden resolved DNS IPs
+    with pytest.raises(NetworkPolicyError, match="forbidden"):
+        validate_destination_url(
+            "https://local-synth.internal:8443/v1/chat",
+            policy=policy,
+            is_mock_transport=True,
+            resolver=lambda _h, _p: ["169.254.169.254"],
+        )
+
+    # HTTPS pinning preserves Host header AND TLS sni_hostname extension while connecting to IP
+    captured_https: list[tuple[str, str | None, object]] = []
+
+    class _HttpsCaptureTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            captured_https.append(
+                (
+                    request.url.host,
+                    request.headers.get("host"),
+                    request.extensions.get("sni_hostname"),
+                )
+            )
+            return httpx.Response(200, json={"ok": True})
+
+    client = build_safe_async_client(
+        policy=policy,
+        resolver=lambda _h, _p: ["127.0.0.1"],
+        inner_transport=_HttpsCaptureTransport(),
+    )
+    assert client._trust_env is False  # noqa: SLF001
+    assert client.follow_redirects is False
+    async with client:
+        resp = await client.get("https://local-synth.internal:8443/v1/models")
+        assert resp.status_code == 200
+        assert captured_https == [
+            ("127.0.0.1", "local-synth.internal:8443", "local-synth.internal")
+        ]
+
+
+def test_fh03_custom_auth_headers_opaque_creds_auth_header_name_and_nested_urls() -> None:
+    """FH03/IA07: block custom auth headers, bad auth_header_name, nested URLs/templates/tweaks."""
+    from pydantic import ValidationError
+
+    # Valid non-secret static headers and custom safe auth_header_name are preserved
+    ok = RestTargetConfig(
+        endpoint_url="http://127.0.0.1:8199/v1/chat",
+        auth_type="api_key_header",
+        auth_header_name="X-Vendor-Key",
+        secret_ref_id="sec-ref-1",
+        static_headers={"Accept": "application/json", "X-Tenant-Id": "tenant-a"},
+        input_template={"message": "{{input}}", "max_tokens": 128, "session_id": "{{session_id}}"},
+    )
+    assert ok.auth_header_name == "X-Vendor-Key"
+    assert ok.static_headers["X-Tenant-Id"] == "tenant-a"
+
+    for bad_cfg in (
+        # Opaque credential in custom auth header name
+        {
+            "endpoint_url": "http://127.0.0.1:8199/chat",
+            "static_headers": {"X-Custom-Auth": "opaque-secret-value-123"},
+        },
+        {
+            "endpoint_url": "http://127.0.0.1:8199/chat",
+            "static_headers": {"X-Session-Token": "opaque-999"},
+        },
+        # Unsafe auth_header_name controls
+        {
+            "endpoint_url": "http://127.0.0.1:8199/chat",
+            "auth_header_name": "Host",
+        },
+        {
+            "endpoint_url": "http://127.0.0.1:8199/chat",
+            "auth_header_name": "X-Bad\r\nInjected: 1",
+        },
+        # Nested credential-bearing URL inside input_template
+        {
+            "endpoint_url": "http://127.0.0.1:8199/chat",
+            "input_template": {"callback": "https://user:pass@127.0.0.1:9000/hook"},
+        },
+        {
+            "endpoint_url": "http://127.0.0.1:8199/chat",
+            "input_template": {"nested": {"url": "http://127.0.0.1:9000/a?api_key=opaque123"}},
+        },
+        # Compound credential key name inside input_template
+        {
+            "endpoint_url": "http://127.0.0.1:8199/chat",
+            "input_template": {"nested": {"custom_client_secret": "opaque-xyz"}},
+        },
+    ):
+        with pytest.raises(ValidationError):
+            RestTargetConfig.model_validate(bad_cfg)
+
+    # Nested credential-bearing URL in Langflow tweaks
+    with pytest.raises(ValidationError):
+        LangflowTargetConfig.model_validate(
+            {
+                "base_url": "http://127.0.0.1:7860",
+                "flow_id": "flow-1",
+                "tweaks": {
+                    "Webhook-1": {"url": "http://127.0.0.1:9999/cb?token=opaque-tweak-secret"}
+                },
+            }
+        )

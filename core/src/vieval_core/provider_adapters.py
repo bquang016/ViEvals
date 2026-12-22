@@ -162,17 +162,137 @@ def _build_minimal_probe_payload(provider_type: ProviderType, model_id: str) -> 
     }
 
 
-def _validate_minimal_probe_response(provider_type: ProviderType, payload: Any) -> bool:
+def _models_match(expected_model_id: str | None, returned_model: Any) -> bool:
+    if returned_model is None:
+        return True
+    if not isinstance(returned_model, str) or not returned_model.strip():
+        return False
+    if not expected_model_id or not expected_model_id.strip():
+        return True
+    exp = expected_model_id.strip().removeprefix("models/").lower()
+    ret = returned_model.strip().removeprefix("models/").lower()
+    return (
+        ret == exp
+        or ret.startswith(f"{exp}-")
+        or ret.startswith(f"{exp}:")
+        or ret.startswith(f"{exp}@")
+    )
+
+
+def _validate_minimal_probe_response(
+    provider_type: ProviderType,
+    payload: Any,
+    *,
+    expected_model_id: str | None = None,
+) -> bool:
+    """Strictly validate provider-specific inference probe payloads (FH01/IA05)."""
     if not isinstance(payload, dict):
         return False
+    if payload.get("error") is not None:
+        return False
+
     if provider_type == "anthropic":
+        if "type" in payload and payload.get("type") != "message":
+            return False
+        if "role" in payload and payload.get("role") != "assistant":
+            return False
+        if not _models_match(expected_model_id, payload.get("model")):
+            return False
         content = payload.get("content")
-        return isinstance(content, list) and len(content) > 0
+        if not isinstance(content, list) or len(content) == 0:
+            return False
+        has_meaningful = False
+        for block in content:
+            if not isinstance(block, dict):
+                return False
+            btype = block.get("type")
+            if not isinstance(btype, str) or not btype.strip():
+                return False
+            if btype == "text" and isinstance(block.get("text"), str) and block["text"].strip():
+                has_meaningful = True
+            elif (
+                btype == "thinking"
+                and isinstance(block.get("thinking"), str)
+                and block["thinking"].strip()
+            ):
+                has_meaningful = True
+            elif (
+                btype == "tool_use" and isinstance(block.get("name"), str) and block["name"].strip()
+            ):
+                has_meaningful = True
+        return has_meaningful
+
     if provider_type == "gemini":
+        if not _models_match(expected_model_id, payload.get("modelVersion")):
+            return False
         candidates = payload.get("candidates")
-        return isinstance(candidates, list) and len(candidates) > 0
+        if not isinstance(candidates, list) or len(candidates) == 0:
+            return False
+        has_meaningful = False
+        for cand in candidates:
+            if not isinstance(cand, dict):
+                return False
+            cand_content = cand.get("content")
+            if not isinstance(cand_content, dict):
+                return False
+            parts = cand_content.get("parts")
+            if not isinstance(parts, list) or len(parts) == 0:
+                return False
+            for part in parts:
+                if not isinstance(part, dict):
+                    return False
+                text_val = part.get("text")
+                if isinstance(text_val, str) and text_val.strip():
+                    has_meaningful = True
+                fn_call = part.get("functionCall")
+                if (
+                    isinstance(fn_call, dict)
+                    and isinstance(fn_call.get("name"), str)
+                    and fn_call["name"].strip()
+                ):
+                    has_meaningful = True
+        return has_meaningful
+
+    # openai, deepseek, openai_compatible
+    if not _models_match(expected_model_id, payload.get("model")):
+        return False
     choices = payload.get("choices")
-    return isinstance(choices, list) and len(choices) > 0
+    if not isinstance(choices, list) or len(choices) == 0:
+        return False
+    has_meaningful = False
+    for choice in choices:
+        if not isinstance(choice, dict):
+            return False
+        message = choice.get("message")
+        if not isinstance(message, dict):
+            return False
+        if "role" in message and message.get("role") != "assistant":
+            return False
+        msg_content = message.get("content")
+        if isinstance(msg_content, str) and msg_content.strip():
+            has_meaningful = True
+        elif isinstance(msg_content, list) and len(msg_content) > 0:
+            if not all(isinstance(part, dict) for part in msg_content):
+                return False
+            if any(
+                isinstance(part.get("text"), str) and part["text"].strip() for part in msg_content
+            ):
+                has_meaningful = True
+        reasoning = message.get("reasoning_content")
+        if isinstance(reasoning, str) and reasoning.strip():
+            has_meaningful = True
+        tool_calls = message.get("tool_calls")
+        if isinstance(tool_calls, list) and len(tool_calls) > 0:
+            if not all(isinstance(tc, dict) for tc in tool_calls):
+                return False
+            if any(
+                isinstance(tc.get("function"), dict)
+                and isinstance(tc["function"].get("name"), str)
+                and tc["function"]["name"].strip()
+                for tc in tool_calls
+            ):
+                has_meaningful = True
+    return has_meaningful
 
 
 class DynamicProviderClient:
@@ -567,7 +687,11 @@ class DynamicProviderClient:
                 parsed = resp.json()
             except Exception:
                 parsed = None
-            if not _validate_minimal_probe_response(self._provider_type, parsed):
+            if not _validate_minimal_probe_response(
+                self._provider_type,
+                parsed,
+                expected_model_id=selected_model_id,
+            ):
                 return ProviderHealthCheckOutcome(
                     mode="minimal_probe",
                     status="unsupported",
