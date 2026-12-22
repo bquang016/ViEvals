@@ -38,10 +38,16 @@ class Settings(BaseSettings):
     artifact_max_bytes: int = 10 * 1024 * 1024  # 10 MiB default cap (F04)
 
     allowed_mock_endpoints: str = ""  # Fail-closed allowlist for Phase 1 mock HTTP targets (F01)
+    allow_external_cloud: bool = False  # Phase 2 $0 local-first guard (DR04-C, P2-AC33)
+    allowed_local_origins: str = ""  # Explicit authorized local/internal origins (P2.7, DR04-B)
 
     @property
     def allowed_origins_list(self) -> list[str]:
         return [o.strip().rstrip("/") for o in self.allowed_origins.split(",") if o.strip()]
+
+    @property
+    def allowed_local_origins_list(self) -> list[str]:
+        return [o.strip().rstrip("/") for o in self.allowed_local_origins.split(",") if o.strip()]
 
     @property
     def allowed_env_secret_refs_set(self) -> frozenset[str]:

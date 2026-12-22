@@ -1,4 +1,4 @@
-"""Phase 1 SQLAlchemy models — strictly scoped to Foundation tables (P1.3, P1.4, P1.5)."""
+"""SQLAlchemy 2.0 models for Phase 1 Foundation + Phase 2 Project/Target/Provider."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -60,7 +61,7 @@ class UserSession(Base):
 
 
 class Project(Base):
-    """Minimal project ownership boundary for Phase 1 authorization tests (SEC02, P1.4)."""
+    """Project entity with ownership, policy metadata, and soft archive (P1.4, P2.2)."""
 
     __tablename__ = "projects"
 
@@ -70,8 +71,25 @@ class Project(Base):
     )
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     slug: Mapped[str] = mapped_column(String(120), unique=True, nullable=False, index=True)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False, index=True)
+    data_classification: Mapped[str] = mapped_column(String(32), default="internal", nullable=False)
+    default_policy_json: Mapped[str] = mapped_column(
+        Text,
+        default='{"concurrency":4,"timeout_sec":15,"max_retries":1,"judge_enabled_default":false}',
+        nullable=False,
+    )
+    retention_days: Mapped[int] = mapped_column(Integer, default=90, nullable=False)
+    quality_gate_json: Mapped[str] = mapped_column(
+        Text,
+        default='{"require_zero_critical_fail":true,"min_pass_rate":null,"min_coverage":null}',
+        nullable=False,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
     )
 
 
@@ -149,4 +167,186 @@ class MockJob(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class Target(Base):
+    """AI evaluation target (chatbot/agent/rag/workflow) scoped to a project (P2.3)."""
+
+    __tablename__ = "targets"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    target_type: Mapped[str] = mapped_column(String(32), default="chatbot", nullable=False)
+    adapter_type: Mapped[str] = mapped_column(String(32), default="rest", nullable=False)
+    environment: Mapped[str] = mapped_column(String(32), default="test", nullable=False)
+    allow_production_run: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False, index=True)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class TargetVersion(Base):
+    """Immutable snapshot of a target configuration (P2.3, P2-AC09)."""
+
+    __tablename__ = "target_versions"
+    __table_args__ = (UniqueConstraint("target_id", "version_number", name="uq_target_ver_num"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    target_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("targets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    config_json: Mapped[str] = mapped_column(Text, nullable=False)
+    config_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    capabilities_json: Mapped[str] = mapped_column(Text, nullable=False)
+    secret_ref_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("encrypted_secrets.id", ondelete="SET NULL"), nullable=True
+    )
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class ProviderProfile(Base):
+    """Shared LLM Provider Profile supporting 5 first-class providers (P2.5, P2.11, P2.12)."""
+
+    __tablename__ = "provider_profiles"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    owner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    provider_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    base_url: Mapped[str] = mapped_column(String(512), default="", nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    secret_source: Mapped[str] = mapped_column(String(32), default="none", nullable=False)
+    secret_ref: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    aad: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    ciphertext_b64: Mapped[str | None] = mapped_column(Text, nullable=True)
+    nonce_b64: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    key_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    masked_key_preview: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    credential_revision: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+    selected_model_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    selected_model_display_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    selected_model_verification: Mapped[str] = mapped_column(
+        String(32), default="not_checked", nullable=False
+    )
+
+    pricing_input_per_1m_usd: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    pricing_output_per_1m_usd: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    data_classification: Mapped[str] = mapped_column(
+        String(32), default="local_only", nullable=False
+    )
+
+    discovered_catalog_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    catalog_credential_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    catalog_provenance: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    catalog_refreshed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    last_health_status: Mapped[str] = mapped_column(
+        String(32), default="not_checked", nullable=False
+    )
+    last_health_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class ProjectProviderAllowlist(Base):
+    """Per-project allowlist linking projects to permitted shared provider profiles (P2.2, P2.7)."""
+
+    __tablename__ = "project_provider_allowlist"
+    __table_args__ = (
+        UniqueConstraint("project_id", "provider_profile_id", name="uq_proj_provider_allow"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    provider_profile_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("provider_profiles.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    allowed_model_ids_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class ProviderHealthCheck(Base):
+    """Append-only provider health check history (P2.6, P2-AC15)."""
+
+    __tablename__ = "provider_health_checks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    provider_profile_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("provider_profiles.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    verification_level: Mapped[str] = mapped_column(String(32), nullable=False)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    discovered_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provenance: Mapped[str] = mapped_column(String(32), default="mock_transport", nullable=False)
+    checked_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    checked_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False, index=True
+    )
+
+
+class AuditLog(Base):
+    """Append-only sanitized audit log for critical config changes (SEC08, P2.7, P2-AC19)."""
+
+    __tablename__ = "audit_logs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    actor_user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    project_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    entity_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    entity_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    correlation_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    summary_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False, index=True
     )
