@@ -126,6 +126,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Workspace Overview
+         * @description Return actual DB overview metrics for the Workspace Overview page (UX04, P2.1).
+         */
+        get: operations["get_workspace_overview_api_v1_overview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/audit-logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Audit Logs */
+        get: operations["list_audit_logs_api_v1_audit_logs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects": {
         parameters: {
             query?: never;
@@ -136,8 +173,48 @@ export interface paths {
         /** List Owned Projects */
         get: operations["list_owned_projects_api_v1_projects_get"];
         put?: never;
-        /** Create Synthetic Project */
-        post: operations["create_synthetic_project_api_v1_projects_post"];
+        /** Create Project */
+        post: operations["create_project_api_v1_projects_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/import/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Project Import
+         * @description Validate project JSON config import before commit (UX05, P2.2, P2-AC07, M03/M04).
+         */
+        post: operations["preview_project_import_api_v1_projects_import_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/import/commit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Commit Project Import
+         * @description Create project + initial target versions from validated JSON config atomically.
+         */
+        post: operations["commit_project_import_api_v1_projects_import_commit_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -153,6 +230,296 @@ export interface paths {
         };
         /** Get Project */
         get: operations["get_project_api_v1_projects__project_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Project */
+        patch: operations["update_project_api_v1_projects__project_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Archive Project
+         * @description Soft-archive project without hard-deleting history (P2.2).
+         */
+        post: operations["archive_project_api_v1_projects__project_id__archive_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/provider-allowlist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Project Provider Allowlist */
+        get: operations["list_project_provider_allowlist_api_v1_projects__project_id__provider_allowlist_get"];
+        put?: never;
+        /**
+         * Upsert Project Provider Allowlist
+         * @description Link a shared provider profile to a project allowlist (SEC04, P2.2, P2-AC17).
+         */
+        post: operations["upsert_project_provider_allowlist_api_v1_projects__project_id__provider_allowlist_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/provider-allowlist/{provider_profile_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove Project Provider Allowlist */
+        delete: operations["remove_project_provider_allowlist_api_v1_projects__project_id__provider_allowlist__provider_profile_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Targets */
+        get: operations["list_targets_api_v1_projects__project_id__targets_get"];
+        put?: never;
+        /** Create Target */
+        post: operations["create_target_api_v1_projects__project_id__targets_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/targets/{target_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Target */
+        patch: operations["update_target_api_v1_targets__target_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/targets/{target_id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Target Versions */
+        get: operations["list_target_versions_api_v1_targets__target_id__versions_get"];
+        put?: never;
+        /**
+         * Create Target Version
+         * @description Create a new immutable TargetVersion with SHA-256 config_hash (P2.3, P2-AC09).
+         */
+        post: operations["create_target_version_api_v1_targets__target_id__versions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/targets/{target_id}/versions/{version_id}/test-connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test Target Version Connection
+         * @description Test connectivity to a TargetVersion enforcing SSRF & local-first policy (P2.3, P2.7).
+         */
+        post: operations["test_target_version_connection_api_v1_targets__target_id__versions__version_id__test_connection_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Providers */
+        get: operations["list_providers_api_v1_providers_get"];
+        put?: never;
+        /** Create Provider */
+        post: operations["create_provider_api_v1_providers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/providers/{provider_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update Provider
+         * @description Update provider config/credentials; invalidates cached catalog on key/endpoint change.
+         */
+        patch: operations["update_provider_api_v1_providers__provider_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/providers/{provider_id}/rotate-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate Provider Key Encryption
+         * @description Re-encrypt stored provider API key under active AES-256-GCM key_version (P2.5).
+         */
+        post: operations["rotate_provider_key_encryption_api_v1_providers__provider_id__rotate_key_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/providers/{provider_id}/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cached Provider Models
+         * @description Return per-profile cached discovered model catalog with explicit stale flag (P2.12).
+         */
+        get: operations["get_cached_provider_models_api_v1_providers__provider_id__models_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/providers/{provider_id}/models/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh Provider Models
+         * @description Actively call provider dynamic discovery endpoint & cache scoped to credential_revision.
+         */
+        post: operations["refresh_provider_models_api_v1_providers__provider_id__models_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/providers/{provider_id}/select-model": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Select Provider Model
+         * @description Select a model strictly from fresh discovered catalog & allowlist (P2.12, P2-AC28/29).
+         */
+        post: operations["select_provider_model_api_v1_providers__provider_id__select_model_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/providers/{provider_id}/health-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run Provider Health Check
+         * @description Run sanitized health check & append history; enforces fee warning and $0 guard.
+         */
+        post: operations["run_provider_health_check_api_v1_providers__provider_id__health_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/providers/{provider_id}/health-checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Provider Health Checks */
+        get: operations["list_provider_health_checks_api_v1_providers__provider_id__health_checks_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -322,6 +689,32 @@ export interface components {
              */
             created_at: string;
         };
+        /** AuditLogResponse */
+        AuditLogResponse: {
+            /** Id */
+            id: string;
+            /** Actor User Id */
+            actor_user_id: string;
+            /** Project Id */
+            project_id?: string | null;
+            /** Entity Type */
+            entity_type: string;
+            /** Entity Id */
+            entity_id: string;
+            /** Action */
+            action: string;
+            /** Correlation Id */
+            correlation_id: string;
+            /** Summary */
+            summary: {
+                [key: string]: unknown;
+            };
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
         /** ChangePasswordRequest */
         ChangePasswordRequest: {
             /** Current Password */
@@ -333,6 +726,36 @@ export interface components {
         CsrfBootstrapResponse: {
             /** Csrf Token */
             csrf_token: string;
+        };
+        /** DiscoveredModelItem */
+        DiscoveredModelItem: {
+            /** Model Id */
+            model_id: string;
+            /** Display Name */
+            display_name: string;
+            /**
+             * Provider Type
+             * @enum {string}
+             */
+            provider_type: "openai" | "anthropic" | "gemini" | "deepseek" | "openai_compatible";
+            /** Owned By */
+            owned_by?: string | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Supports Generation */
+            supports_generation?: boolean | null;
+            /**
+             * Judge Eligible
+             * @default true
+             */
+            judge_eligible: boolean;
+            /**
+             * Lifecycle Status
+             * @default unknown
+             */
+            lifecycle_status: string;
+            /** Raw Capabilities */
+            raw_capabilities?: string[];
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -420,6 +843,281 @@ export interface components {
              */
             updated_at: string;
         };
+        /** OverviewSummaryResponse */
+        OverviewSummaryResponse: {
+            /** Project Count */
+            project_count: number;
+            /** Active Project Count */
+            active_project_count: number;
+            /** Target Count */
+            target_count: number;
+            /** Provider Count */
+            provider_count: number;
+            /** Enabled Provider Count */
+            enabled_provider_count: number;
+            /** Recent Mock Jobs */
+            recent_mock_jobs?: components["schemas"]["MockJobResponse"][];
+            /** Recent Audit Logs */
+            recent_audit_logs?: components["schemas"]["AuditLogResponse"][];
+        };
+        /** ProjectImportPreviewRequest */
+        ProjectImportPreviewRequest: {
+            /** Config Json */
+            config_json: {
+                [key: string]: unknown;
+            };
+        };
+        /** ProjectImportPreviewResponse */
+        ProjectImportPreviewResponse: {
+            /** Valid */
+            valid: boolean;
+            /** Errors */
+            errors?: string[];
+            /** Normalized Project */
+            normalized_project?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Target Count
+             * @default 0
+             */
+            target_count: number;
+        };
+        /** ProjectProviderAllowlistRequest */
+        ProjectProviderAllowlistRequest: {
+            /** Provider Profile Id */
+            provider_profile_id: string;
+            /** Allowed Model Ids */
+            allowed_model_ids?: string[] | null;
+        };
+        /** ProjectProviderAllowlistResponse */
+        ProjectProviderAllowlistResponse: {
+            /** Id */
+            id: string;
+            /** Project Id */
+            project_id: string;
+            /** Provider Profile Id */
+            provider_profile_id: string;
+            /** Provider Name */
+            provider_name: string;
+            /**
+             * Provider Type
+             * @enum {string}
+             */
+            provider_type: "openai" | "anthropic" | "gemini" | "deepseek" | "openai_compatible";
+            /** Allowed Model Ids */
+            allowed_model_ids?: string[] | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** ProjectUpdateRequest */
+        ProjectUpdateRequest: {
+            /** Name */
+            name?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Data Classification */
+            data_classification?: ("internal" | "restricted" | "public_synthetic") | null;
+            /** Retention Days */
+            retention_days?: number | null;
+            /** Default Policy */
+            default_policy?: {
+                [key: string]: unknown;
+            } | null;
+            /** Quality Gate */
+            quality_gate?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** ProviderCatalogResponse */
+        ProviderCatalogResponse: {
+            /** Provider Profile Id */
+            provider_profile_id: string;
+            /** Status */
+            status: string;
+            /** Credential Revision */
+            credential_revision: number;
+            /** Is Stale */
+            is_stale: boolean;
+            /** Provenance */
+            provenance?: string | null;
+            /** Refreshed At */
+            refreshed_at?: string | null;
+            /** Models */
+            models?: components["schemas"]["DiscoveredModelItem"][];
+            /** Error Code */
+            error_code?: string | null;
+            /** Error Message */
+            error_message?: string | null;
+        };
+        /** ProviderHealthCheckRequest */
+        ProviderHealthCheckRequest: {
+            /**
+             * Mode
+             * @default model_list
+             * @enum {string}
+             */
+            mode: "connect_only" | "model_list" | "minimal_probe";
+            /**
+             * Fee Warning Acknowledged
+             * @default false
+             */
+            fee_warning_acknowledged: boolean;
+        };
+        /** ProviderHealthCheckResponse */
+        ProviderHealthCheckResponse: {
+            /** Id */
+            id: string;
+            /** Provider Profile Id */
+            provider_profile_id: string;
+            /** Mode */
+            mode: string;
+            /** Status */
+            status: string;
+            /** Verification Level */
+            verification_level: string;
+            /** Latency Ms */
+            latency_ms: number;
+            /** Discovered Count */
+            discovered_count?: number | null;
+            /** Error Code */
+            error_code?: string | null;
+            /** Error Message */
+            error_message?: string | null;
+            /** Provenance */
+            provenance: string;
+            /**
+             * Checked At
+             * Format: date-time
+             */
+            checked_at: string;
+        };
+        /** ProviderProfileCreateRequest */
+        ProviderProfileCreateRequest: {
+            /** Name */
+            name: string;
+            /**
+             * Provider Type
+             * @enum {string}
+             */
+            provider_type: "openai" | "anthropic" | "gemini" | "deepseek" | "openai_compatible";
+            /**
+             * Base Url
+             * @default
+             */
+            base_url: string;
+            /**
+             * Secret Source
+             * @default none
+             * @enum {string}
+             */
+            secret_source: "none" | "env_ref" | "encrypted_db";
+            /** Plaintext Api Key */
+            plaintext_api_key?: string | null;
+            /** Env Var Name */
+            env_var_name?: string | null;
+            /** Pricing Input Per 1M Usd */
+            pricing_input_per_1m_usd?: string | null;
+            /** Pricing Output Per 1M Usd */
+            pricing_output_per_1m_usd?: string | null;
+            /**
+             * Data Classification
+             * @default local_only
+             * @enum {string}
+             */
+            data_classification: "local_only" | "internal_approved" | "external_restricted";
+        };
+        /** ProviderProfileResponse */
+        ProviderProfileResponse: {
+            /** Id */
+            id: string;
+            /** Owner Id */
+            owner_id: string;
+            /** Name */
+            name: string;
+            /**
+             * Provider Type
+             * @enum {string}
+             */
+            provider_type: "openai" | "anthropic" | "gemini" | "deepseek" | "openai_compatible";
+            /** Base Url */
+            base_url: string;
+            /** Is Enabled */
+            is_enabled: boolean;
+            /** Secret Source */
+            secret_source: string;
+            /** Key Version */
+            key_version: number;
+            /** Masked Key Preview */
+            masked_key_preview: string;
+            /** Credential Revision */
+            credential_revision: number;
+            /** Selected Model Id */
+            selected_model_id?: string | null;
+            /** Selected Model Display Name */
+            selected_model_display_name?: string | null;
+            /** Selected Model Verification */
+            selected_model_verification: string;
+            /** Pricing Input Per 1M Usd */
+            pricing_input_per_1m_usd?: string | null;
+            /** Pricing Output Per 1M Usd */
+            pricing_output_per_1m_usd?: string | null;
+            /** Data Classification */
+            data_classification: string;
+            /** Catalog Is Stale */
+            catalog_is_stale: boolean;
+            /** Catalog Model Count */
+            catalog_model_count: number;
+            /** Catalog Provenance */
+            catalog_provenance?: string | null;
+            /** Catalog Refreshed At */
+            catalog_refreshed_at?: string | null;
+            /** Last Health Status */
+            last_health_status: string;
+            /** Last Health Checked At */
+            last_health_checked_at?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** ProviderProfileUpdateRequest */
+        ProviderProfileUpdateRequest: {
+            /** Name */
+            name?: string | null;
+            /** Base Url */
+            base_url?: string | null;
+            /** Is Enabled */
+            is_enabled?: boolean | null;
+            /** Secret Source */
+            secret_source?: ("none" | "env_ref" | "encrypted_db") | null;
+            /** Plaintext Api Key */
+            plaintext_api_key?: string | null;
+            /** Env Var Name */
+            env_var_name?: string | null;
+            /** Pricing Input Per 1M Usd */
+            pricing_input_per_1m_usd?: string | null;
+            /** Pricing Output Per 1M Usd */
+            pricing_output_per_1m_usd?: string | null;
+            /** Data Classification */
+            data_classification?: ("local_only" | "internal_approved" | "external_restricted") | null;
+        };
+        /** ProviderSelectModelRequest */
+        ProviderSelectModelRequest: {
+            /** Model Id */
+            model_id: string;
+            /** Project Id */
+            project_id?: string | null;
+        };
         /** ReadinessResponse */
         ReadinessResponse: {
             /**
@@ -473,6 +1171,32 @@ export interface components {
             name: string;
             /** Slug */
             slug: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Data Classification
+             * @default internal
+             * @enum {string}
+             */
+            data_classification: "internal" | "restricted" | "public_synthetic";
+            /**
+             * Retention Days
+             * @default 90
+             */
+            retention_days: number;
+            /** Default Policy */
+            default_policy?: {
+                [key: string]: unknown;
+            } | null;
+            /** Quality Gate */
+            quality_gate?: {
+                [key: string]: unknown;
+            } | null;
+            /** Template Id */
+            template_id?: ("blank" | "foodgo_langflow" | "synthetic_json_rest") | null;
         };
         /** SyntheticProjectResponse */
         SyntheticProjectResponse: {
@@ -484,6 +1208,186 @@ export interface components {
             name: string;
             /** Slug */
             slug: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Status
+             * @default active
+             */
+            status: string;
+            /**
+             * Data Classification
+             * @default internal
+             */
+            data_classification: string;
+            /**
+             * Retention Days
+             * @default 90
+             */
+            retention_days: number;
+            /** Default Policy */
+            default_policy?: {
+                [key: string]: unknown;
+            };
+            /** Quality Gate */
+            quality_gate?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Target Count
+             * @default 0
+             */
+            target_count: number;
+            /**
+             * Allowed Provider Count
+             * @default 0
+             */
+            allowed_provider_count: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Updated At */
+            updated_at?: string | null;
+        };
+        /** TargetConnectionTestResponse */
+        TargetConnectionTestResponse: {
+            /** Target Id */
+            target_id: string;
+            /** Version Id */
+            version_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "healthy" | "auth_failed" | "unreachable" | "policy_blocked";
+            /** Latency Ms */
+            latency_ms: number;
+            /** Error Message */
+            error_message?: string | null;
+            /**
+             * Provenance
+             * @enum {string}
+             */
+            provenance: "mock_transport" | "local_authorized";
+        };
+        /** TargetCreateRequest */
+        TargetCreateRequest: {
+            /** Name */
+            name: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Target Type
+             * @default chatbot
+             * @enum {string}
+             */
+            target_type: "chatbot" | "agent" | "rag" | "workflow";
+            /**
+             * Adapter Type
+             * @default rest
+             * @enum {string}
+             */
+            adapter_type: "rest" | "langflow";
+            /**
+             * Environment
+             * @default test
+             * @enum {string}
+             */
+            environment: "test" | "staging" | "production";
+            /**
+             * Allow Production Run
+             * @default false
+             */
+            allow_production_run: boolean;
+            /** Initial Config */
+            initial_config?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** TargetResponse */
+        TargetResponse: {
+            /** Id */
+            id: string;
+            /** Project Id */
+            project_id: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /** Target Type */
+            target_type: string;
+            /** Adapter Type */
+            adapter_type: string;
+            /** Environment */
+            environment: string;
+            /** Allow Production Run */
+            allow_production_run: boolean;
+            /** Status */
+            status: string;
+            /**
+             * Latest Version Number
+             * @default 0
+             */
+            latest_version_number: number;
+            /** Latest Version Id */
+            latest_version_id?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** TargetUpdateRequest */
+        TargetUpdateRequest: {
+            /** Name */
+            name?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Environment */
+            environment?: ("test" | "staging" | "production") | null;
+            /** Allow Production Run */
+            allow_production_run?: boolean | null;
+        };
+        /** TargetVersionCreateRequest */
+        TargetVersionCreateRequest: {
+            /** Config */
+            config: {
+                [key: string]: unknown;
+            };
+        };
+        /** TargetVersionResponse */
+        TargetVersionResponse: {
+            /** Id */
+            id: string;
+            /** Target Id */
+            target_id: string;
+            /** Version Number */
+            version_number: number;
+            /** Config */
+            config: {
+                [key: string]: unknown;
+            };
+            /** Config Hash */
+            config_hash: string;
+            /** Capabilities */
+            capabilities: {
+                [key: string]: unknown;
+            };
+            /** Secret Ref Id */
+            secret_ref_id?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -693,9 +1597,63 @@ export interface operations {
             };
         };
     };
-    list_owned_projects_api_v1_projects_get: {
+    get_workspace_overview_api_v1_overview_get: {
         parameters: {
             query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OverviewSummaryResponse"];
+                };
+            };
+        };
+    };
+    list_audit_logs_api_v1_audit_logs_get: {
+        parameters: {
+            query?: {
+                project_id?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditLogResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_owned_projects_api_v1_projects_get: {
+        parameters: {
+            query?: {
+                include_archived?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -711,9 +1669,18 @@ export interface operations {
                     "application/json": components["schemas"]["SyntheticProjectResponse"][];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
-    create_synthetic_project_api_v1_projects_post: {
+    create_project_api_v1_projects_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -723,6 +1690,72 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["SyntheticProjectCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyntheticProjectResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_project_import_api_v1_projects_import_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectImportPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectImportPreviewResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    commit_project_import_api_v1_projects_import_commit_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectImportPreviewRequest"];
             };
         };
         responses: {
@@ -764,6 +1797,649 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SyntheticProjectResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_project_api_v1_projects__project_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyntheticProjectResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    archive_project_api_v1_projects__project_id__archive_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyntheticProjectResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_project_provider_allowlist_api_v1_projects__project_id__provider_allowlist_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectProviderAllowlistResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upsert_project_provider_allowlist_api_v1_projects__project_id__provider_allowlist_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectProviderAllowlistRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectProviderAllowlistResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_project_provider_allowlist_api_v1_projects__project_id__provider_allowlist__provider_profile_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                provider_profile_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_targets_api_v1_projects__project_id__targets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_target_api_v1_projects__project_id__targets_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TargetCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_target_api_v1_targets__target_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                target_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TargetUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_target_versions_api_v1_targets__target_id__versions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                target_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetVersionResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_target_version_api_v1_targets__target_id__versions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                target_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TargetVersionCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetVersionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    test_target_version_connection_api_v1_targets__target_id__versions__version_id__test_connection_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                target_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetConnectionTestResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_providers_api_v1_providers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderProfileResponse"][];
+                };
+            };
+        };
+    };
+    create_provider_api_v1_providers_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderProfileCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderProfileResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_provider_api_v1_providers__provider_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderProfileUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderProfileResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rotate_provider_key_encryption_api_v1_providers__provider_id__rotate_key_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderProfileResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_cached_provider_models_api_v1_providers__provider_id__models_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderCatalogResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    refresh_provider_models_api_v1_providers__provider_id__models_refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderCatalogResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    select_provider_model_api_v1_providers__provider_id__select_model_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderSelectModelRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderProfileResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_provider_health_check_api_v1_providers__provider_id__health_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderHealthCheckRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderHealthCheckResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_provider_health_checks_api_v1_providers__provider_id__health_checks_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderHealthCheckResponse"][];
                 };
             };
             /** @description Validation Error */

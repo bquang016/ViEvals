@@ -1,6 +1,6 @@
 # ADR-0002: Quyết Định Công Nghệ Nền Tảng (Auth, Secret Store, Storage, API Codegen & UI)
 
-- **Trạng thái:** **DR-03A/B/C/D Accepted (Phase 0.1)** | **DR-04, DR-05, DR-06 Pending đúng phase**
+- **Trạng thái:** **DR-03A/B/C/D Accepted (Phase 0.1/1)** | **DR-05 Accepted (Phase 1 Closeout / Phase 2)** | **DR-04 Phase 2 Scope Approved (DR04-A/B/C; Live Cloud Allowlist/Budget Pending)** | **DR-06 Pending đúng phase**
 - **Tham chiếu quyết định:** `SEC01`, `SEC03`, `AR07`, `AR16`, `AR17`, `AR20`, `FIN19`, `RES04`, `RES05`, `R06`
 - **Lưu ý Phase 0 / 0.1:** Đặc tả kiến trúc và hợp đồng kỹ thuật; **chưa cài đặt package** và **chưa triển khai code**.
 
@@ -45,10 +45,20 @@
 
 ---
 
-## 5. Các Quyết Định Vẫn Giữ Pending Đúng Phase (`DR-04`, `DR-05`, `DR-06`)
+## 5. DR-05 — Visual Design & Component Library (`AR07`, `FIN19`, `SUP-R2-UX`) — **ACCEPTED (Phase 2 Official UI + Phase 2.1 UI Kit)**
+
+- **Phong cách tổng thể:** **AI Eval Precision** (tham khảo cấu trúc Braintrust/Browserbase trên Mobbin, tạo visual riêng cho ViEvals, không sao chép proprietary; Desktop-only `UX20`).
+- **Component Library & UI Kit (`Phase 2.1`):** **`shadcn/ui` (Radix UI primitives) + `TanStack Table v8` + `Lucide icons`** trên nền React 19 + TypeScript + Vite 6 + TailwindCSS v4. Toàn bộ design tokens tập trung trong `frontend/src/index.css`; primitives module hóa tại `frontend/src/components/ui/`; shared components (`DataTable`, `PageHeader`, `EmptyState`, `ErrorBanner`, `LoadingSkeleton`) tại `frontend/src/components/shared/`; và dev-only Component Gallery tại `/dev/ui-kit` (`import.meta.env.DEV`, bị loại khỏi production build). Xem chi tiết tại [UI_KIT.md](../../engineering/UI_KIT.md).
+- **Navigation & Workspace Tabs:** Collapsible Left Sidebar (`240px` ↔ `56px` icon rail) + IDE-style Workspace Tab Bar (`UX03`) + Top Bar (`VI/EN` mặc định `vi`, chỉ `Light`/`System` theo `ADD-UX02-V2`, thông báo in-app, user menu).
+- **Design Tokens & Self-Hosted Typography (`ADD-DR05-MONO`, `ADD-DR05-POLISH`):** Khởi đầu từ Neutral Slate + Cobalt Blue (`#2563EB`), được tinh chỉnh qua addendum **`ADD-DR05-POLISH`** (user phê duyệt trong Phase 2.1 Closeout) sang bảng màu **True Neutral Zinc** (không ám xanh), nút `primary` mặc định **Neutral Charcoal** và giữ **Cobalt `#2563EB`** tiết chế cho `variant="accent"`, focus ring và liên kết; hệ thống 3 tầng `SemanticBadge` (`soft`, `dot`, `outline`), `SelectMenu` custom popover, `UiIcon` hiệu chỉnh stroke quang học (`1.75`/`1.5`), cùng 2 workspace skills đã duyệt (`.agents/skills/ui-craft-system/SKILL.md`, `.agents/skills/icon-craft-system/SKILL.md`). Giữ nguyên **`Inter`** (`@fontsource-variable/inter`, SIL OFL 1.1) + **`IBM Plex Mono`** (`@fontsource/ibm-plex-mono`, SIL OFL 1.1 — người dùng phê duyệt trực tiếp thay cho JetBrains Mono), tự đóng gói local 100% (0 request Google Fonts/CDN lúc runtime), `antialiased`, `tabular-nums`, Semantic Verdict Badges chuẩn WCAG AA (`PASS`/`FAIL`/`BLOCKED`/`NOT_EVALUATED`/`UNCERTAIN`/`RUNNING`).
+- **Login Page & Density:** Split 2 cột sáng thoáng theo cấu trúc Productboard (chỉ local account, không SSO/Sign-up, showcase Local-First AI Evaluation riêng cho ViEvals) + mật độ **Balanced-Compact (`36–40px` row height)**.
+
+---
+
+## 6. DR-04 Phase 2 Scope & Các Quyết Định Vẫn Giữ Pending Đúng Phase
 
 | DR-ID | Nội dung | Trạng thái | Thời điểm chốt |
 | :--- | :--- | :--- | :--- |
-| **`DR-04`** | Danh sách Provider/Model công ty cho phép & ngân sách Live Smoke Test (`P13`, `FIN14`). | **Pending** | Trước Phase 2 / Phase 5 |
-| **`DR-05`** | Visual Design & Component Library (`AR07`, `FIN19`, `SUP-R2-UX`) — chốt riêng cùng Antigravity + MCP Mobbin. | **Pending** | Trước khi code UI (Phase 1/2) |
-| **`DR-06`** | Target JSON AI độc lập chứng minh reuse (`FIN09`) & ngưỡng Quality Gate cụ thể từng project (`MET11`). | **Pending** | Trước Phase 4 / Phase 7 |
+| **`DR-04` (Phase 2 Scope)** | `DR04-A`: Hỗ trợ 5 loại provider first-class (`openai`, `anthropic`, `gemini`, `deepseek`, `openai_compatible`) kèm Dynamic Model Discovery; `DR04-B`: Chỉ gọi mock hoặc local/FoodGo đã xác minh không phát sinh cloud/phí; `DR04-C`: Ngân sách Phase 2 = **`$0`**, cấm tuyệt đối gọi live cloud API. | **Approved (P2 Scope)**; Live cloud allowlist & live smoke budget **Pending** | Trước live smoke Phase 5 |
+| **`DR-05`** | Visual Design & Component Library (`AR07`, `FIN19`, `SUP-R2-UX`) — đã chốt trực tiếp cùng user qua Mobbin. | **Accepted (Phase 2)** | Đã chốt & triển khai ở Phase 2 |
+| **`DR-06`** | Target JSON AI thật độc lập cho demo reuse (`FIN09`) & ngưỡng Quality Gate cụ thể từng project (`MET11`). *(Phase 2 mới có synthetic JSON target mock.)* | **Pending** | Trước Phase 4 / Phase 7 |

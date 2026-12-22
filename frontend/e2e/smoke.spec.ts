@@ -1,17 +1,105 @@
 import { expect, test } from "@playwright/test";
 
-test("Phase 1 end-to-end smoke: Light/System rendered style, login, /me, mock job", async ({
+const isProdPreview = process.env.E2E_PROD_PREVIEW === "1";
+
+test("Phase 2.1 UI Kit: /dev/ui-kit availability matches build mode and makes zero external font requests", async ({
   page,
 }) => {
+  const externalRequests: string[] = [];
+  page.on("request", (req) => {
+    const url = req.url();
+    if (
+      url.includes("fonts.googleapis.com") ||
+      url.includes("fonts.gstatic.com") ||
+      (!url.startsWith("http://127.0.0.1") &&
+        !url.startsWith("http://localhost") &&
+        !url.startsWith("data:") &&
+        !url.startsWith("blob:"))
+    ) {
+      externalRequests.push(url);
+    }
+  });
+
+  await page.goto("/dev/ui-kit");
+
+  if (isProdPreview) {
+    // Production build MUST exclude the dev-only UI Kit Gallery
+    await expect(page.getByTestId("dev-ui-kit-gallery")).toHaveCount(0);
+    await expect(page.getByText("Đăng nhập vào workspace")).toBeVisible();
+  } else {
+    // Development build renders the interactive Component Gallery with synthetic data
+    await expect(page.getByTestId("dev-ui-kit-gallery")).toBeVisible();
+    await expect(page.getByText(/Inter \+ IBM Plex Mono/)).toBeVisible();
+
+    const themeSelect = page.getByLabel("Giao diện");
+    const options = await themeSelect.locator("option").evaluateAll((els) =>
+      els.map((el) => (el as HTMLOptionElement).value),
+    );
+    expect(options).toEqual(["system", "light"]);
+
+    // R05 keyboard & ARIA verification on SelectMenu
+    const envMenu = page.getByRole("combobox", { name: "Sample environment" });
+    await envMenu.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(envMenu).toHaveAttribute("aria-expanded", "true");
+    await expect(envMenu).toHaveAttribute("aria-controls", /.+/);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(envMenu).toHaveAttribute("aria-expanded", "false");
+    await expect(envMenu).toContainText("Staging Environment");
+    await expect(envMenu).toBeFocused();
+
+    // R05 keyboard & ARIA verification on SearchableCombobox
+    const modelCombo = page.getByRole("combobox", { name: "Gallery model selector" });
+    await modelCombo.focus();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await expect(modelCombo).toHaveAttribute("aria-controls", /.+/);
+    await expect(modelCombo).toHaveAttribute("aria-activedescendant", /.+/);
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("Selected: syn-deepseek-reasoner")).toBeVisible();
+
+    // M07/A07 keyboard & ARIA verification on DropdownMenu
+    const menuBtn = page.getByRole("button", { name: "Sample actions menu" });
+    await menuBtn.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(menuBtn).toHaveAttribute("aria-expanded", "true");
+    await expect(menuBtn).toHaveAttribute("aria-controls", /.+/);
+    const firstItem = page.getByRole("menuitem", { name: "Trigger Success Toast" });
+    await expect(firstItem).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(page.getByRole("menuitem", { name: "Trigger Error Toast" })).toBeFocused();
+    await page.keyboard.press("Home");
+    await expect(firstItem).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(menuBtn).toHaveAttribute("aria-expanded", "false");
+    await expect(menuBtn).toBeFocused();
+  }
+
+  expect(externalRequests).toEqual([]);
+});
+
+test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sidebar/Tabs, Project, Target, DeepSeek Provider & Smoke Job", async ({
+  page,
+}) => {
+  test.skip(isProdPreview, "Full stack auth E2E runs against live dev+API stack");
+
+  const externalFontRequests: string[] = [];
+  page.on("request", (req) => {
+    const url = req.url();
+    if (url.includes("fonts.googleapis.com") || url.includes("fonts.gstatic.com")) {
+      externalFontRequests.push(url);
+    }
+  });
+
   const username = process.env.E2E_USERNAME || "phase1_smoke_admin";
   const password = process.env.E2E_PASSWORD || "Phase1SmokePass!99";
 
-  // Start with OS light mode
+  // 1) Verify Light / System actual rendered styles on Login Page (no manual dark)
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/");
-  await expect(page.getByText("ViEvals — Khung Kỹ Thuật Phase 1")).toBeVisible();
+  await expect(page.getByText("Đăng nhập vào workspace")).toBeVisible();
 
-  // F07 / FA06 Revised v2: ONLY system & light options (no manual dark)
   const themeSelect = page.getByLabel("Giao diện");
   const options = await themeSelect.locator("option").evaluateAll((els) =>
     els.map((el) => (el as HTMLOptionElement).value),
@@ -21,29 +109,242 @@ test("Phase 1 end-to-end smoke: Light/System rendered style, login, /me, mock jo
   const mainEl = page.locator("main");
   const lightBg = await mainEl.evaluate((el) => getComputedStyle(el).backgroundColor);
 
-  // Switch OS to dark while theme = system -> actual rendered background changes to dark
   await page.emulateMedia({ colorScheme: "dark" });
   await expect
     .poll(() => mainEl.evaluate((el) => getComputedStyle(el).backgroundColor))
     .not.toBe(lightBg);
-  const darkBg = await mainEl.evaluate((el) => getComputedStyle(el).backgroundColor);
-  expect(darkBg).not.toBe(lightBg);
 
-  // Switch selector to Light while OS is still dark -> actual rendered background reverts to light
   await themeSelect.selectOption("light");
   await expect
     .poll(() => mainEl.evaluate((el) => getComputedStyle(el).backgroundColor))
     .toBe(lightBg);
 
-  // Login, verify /me, enqueue mock job -> persisted completed result
+  // 2) Login via Split 2-column Login Page
   await page.fill('input[name="username"]', username);
   await page.fill('input[name="password"]', password);
   await page.click('button[type="submit"]');
-
   await expect(page.getByTestId("signed-in-user")).toContainText(username);
 
+  // 3) Sidebar collapse 240px <-> 56px
+  const sidebar = page.getByTestId("app-sidebar");
+  await expect(sidebar).toHaveAttribute("data-collapsed", "false");
+  await page.getByTestId("toggle-sidebar").click();
+  await expect(sidebar).toHaveAttribute("data-collapsed", "true");
+  await page.getByTestId("toggle-sidebar").click();
+  await expect(sidebar).toHaveAttribute("data-collapsed", "false");
+
+  // 4) Run Phase 1 Smoke Mock Job from Overview
   await page.getByTestId("run-smoke-job").click();
   await expect(page.getByTestId("mock-job-status")).toContainText("completed", {
     timeout: 15_000,
   });
+
+  // 5) Open Projects IDE Tab, create project, and edit project metadata (M06)
+  await page.getByTestId("nav-projects").click();
+  await page.getByTestId("open-create-project").click();
+  const uniqueSlug = `e2e-foodgo-${Date.now()}`;
+  await page.fill('input[name="project_name"]', "E2E FoodGo Project");
+  await page.fill('input[name="project_slug"]', uniqueSlug);
+  await page.locator('button[type="submit"]').click();
+  await expect(
+    page.getByRole("button", { name: "E2E FoodGo Project", exact: true }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Actions for E2E FoodGo Project" }).click();
+  await page.getByRole("menuitem", { name: "Edit Project" }).click();
+  await page.fill('input[name="edit_project_name"]', "E2E FoodGo Edited");
+  await page.locator('button[type="submit"]').click();
+  await expect(
+    page.getByRole("button", { name: "E2E FoodGo Edited", exact: true }),
+  ).toBeVisible();
+
+  // 6) Open Targets IDE Tab, create synthetic REST target, edit it, and add immutable v2 (M06, FH05/IA01)
+  await page.getByTestId("nav-targets").click();
+  await page.getByTestId("open-create-target").click();
+  await page.fill('input[name="target_name"]', "E2E Synthetic REST");
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByText("E2E Synthetic REST")).toBeVisible();
+
+  const v1Card = page.getByTestId("target-version-v1");
+  await expect(v1Card).toBeVisible();
+  const v1HashBefore = await v1Card.locator("p", { hasText: "sha256:" }).innerText();
+  expect(v1HashBefore).toMatch(/sha256:\s+[a-f0-9]{16}/);
+
+  await page.getByTestId("open-edit-target").click();
+  await page.fill('input[name="edit_target_name"]', "E2E Synthetic REST v2");
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByRole("table").getByText("E2E Synthetic REST v2")).toBeVisible();
+
+  await page.getByTestId("open-new-target-version").click();
+  await page.fill('input[name="version_endpoint_url"]', "http://127.0.0.1:8199/v2/chat");
+  await page.locator('button[type="submit"]').click();
+  const v2Card = page.getByTestId("target-version-v2");
+  await expect(v2Card).toBeVisible();
+  const v1HashAfter = await v1Card.locator("p", { hasText: "sha256:" }).innerText();
+  const v2Hash = await v2Card.locator("p", { hasText: "sha256:" }).innerText();
+  expect(v1HashAfter).toBe(v1HashBefore);
+  expect(v2Hash).not.toBe(v1HashBefore);
+
+  // 7) Open Shared Providers IDE Tab, create DeepSeek provider, replace & rotate key (masked synthetic), disable/enable (M06, FH05/IA01)
+  await page.getByTestId("nav-providers").click();
+  await page.getByTestId("open-create-provider").click();
+  await page.fill('input[name="provider_name"]', "E2E DeepSeek Local");
+  await page.selectOption('select[name="provider_type"]', "deepseek");
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByText("E2E DeepSeek Local").first()).toBeVisible();
+
+  const syntheticReplacementKey = "syn-e2e-replaced-key-99887766";
+  await page.getByRole("button", { name: "More actions for E2E DeepSeek Local" }).click();
+  await page.getByRole("menuitem", { name: "Edit Profile / Key / Policy" }).click();
+  await page.fill('input[name="edit_provider_name"]', "E2E DeepSeek Updated");
+  await page.selectOption("#edit-prov-src", "encrypted_db");
+  const keyInput = page.locator("#edit-prov-key");
+  await expect(keyInput).toHaveAttribute("type", "password");
+  await keyInput.fill(syntheticReplacementKey);
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByText("E2E DeepSeek Updated").first()).toBeVisible();
+  // Verify masked key preview is shown and plaintext secret is NEVER in DOM or storage
+  await expect(page.getByText(/(?:\*{2,}|•{2,}|\.{2,}).*7766/).first()).toBeVisible();
+  const bodyTextAfterReplace = await page.locator("body").innerText();
+  expect(bodyTextAfterReplace).not.toContain(syntheticReplacementKey);
+
+  // Rotate AES-256-GCM key encryption via dropdown menu
+  await page.getByRole("button", { name: "More actions for E2E DeepSeek Updated" }).click();
+  await page.getByRole("menuitem", { name: "Rotate Key Encryption" }).click();
+  await expect(page.getByText("Key encryption rotated")).toBeVisible();
+  const bodyTextAfterRotate = await page.locator("body").innerText();
+  expect(bodyTextAfterRotate).not.toContain(syntheticReplacementKey);
+
+  await page.getByRole("button", { name: "More actions for E2E DeepSeek Updated" }).click();
+  await page.getByRole("menuitem", { name: "Disable Provider" }).click();
+  await page.getByRole("button", { name: "Disable Provider" }).click();
+  await expect(page.getByText("Disabled", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "More actions for E2E DeepSeek Updated" }).click();
+  await page.getByRole("menuitem", { name: "Enable Provider" }).click();
+  await expect(page.getByText("Disabled", { exact: true })).toHaveCount(0);
+
+  // 7b) Create local openai_compatible mock provider and refresh fresh synthetic catalog (OC03/IA10)
+  const localMockBaseUrl = process.env.E2E_LOCAL_MOCK_PROVIDER_URL || "http://127.0.0.1:8196/v1";
+  await page.getByTestId("open-create-provider").click();
+  await page.fill('input[name="provider_name"]', "E2E Local Mock Provider");
+  await page.selectOption('select[name="provider_type"]', "openai_compatible");
+  await page.fill("#prov-url", localMockBaseUrl);
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByText("E2E Local Mock Provider").first()).toBeVisible();
+  await page.getByTestId("refresh-models-btn").click();
+  await expect(page.getByText("Stale — Refresh Required")).toHaveCount(0);
+
+  // 8) Project Provider Allowlist with fresh catalog: allowed 200 + denied exact 403 MODEL_NOT_ALLOWLISTED_FOR_PROJECT (OC03/IA10)
+  await page.getByTestId("nav-projects").click();
+  const allowlistBtn = page
+    .locator("tr", { hasText: "E2E FoodGo Edited" })
+    .getByRole("button", { name: "Allowlist" });
+  await allowlistBtn.click();
+  await page.fill("#allow-models-input", "syn-allowed-model");
+  await page.getByRole("button", { name: /\+ E2E Local Mock Provider/ }).click();
+  await expect(page.getByText("Allowed", { exact: true })).toBeVisible();
+  await expect(page.getByText("Models: syn-allowed-model")).toBeVisible();
+
+  // Verify fresh catalog + exact allowed (200) and disallowed (403 MODEL_NOT_ALLOWLISTED_FOR_PROJECT)
+  const apiBase = process.env.VITE_API_BASE_URL || "http://127.0.0.1:8100";
+  const allowlistCheck = await page.evaluate(async (baseUrl) => {
+    const csrfRes = await fetch(`${baseUrl}/api/v1/auth/csrf`, { credentials: "include" });
+    const csrfData = (await csrfRes.json()) as { csrf_token?: string };
+    const csrfToken = csrfData.csrf_token || "";
+    const projsRes = await fetch(`${baseUrl}/api/v1/projects`, { credentials: "include" });
+    const projs = (await projsRes.json()) as Array<{ id: string; name: string }>;
+    const proj = projs.find((p) => p.name === "E2E FoodGo Edited");
+    if (!proj) return { ok: false, reason: "project_not_found" };
+    const alRes = await fetch(`${baseUrl}/api/v1/projects/${proj.id}/provider-allowlist`, {
+      credentials: "include",
+    });
+    const al = (await alRes.json()) as Array<{
+      provider_profile_id: string;
+      allowed_model_ids: string[] | null;
+    }>;
+    const entry = al[0];
+    if (!entry) return { ok: false, reason: "allowlist_empty" };
+    const catRes = await fetch(
+      `${baseUrl}/api/v1/providers/${entry.provider_profile_id}/models`,
+      { credentials: "include" },
+    );
+    const cat = (await catRes.json()) as {
+      is_stale: boolean;
+      models: Array<{ model_id: string }>;
+    };
+    const deniedRes = await fetch(
+      `${baseUrl}/api/v1/providers/${entry.provider_profile_id}/select-model`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken,
+        },
+        body: JSON.stringify({ model_id: "syn-blocked-model", project_id: proj.id }),
+      },
+    );
+    const deniedBody = (await deniedRes.json()) as { error?: { code?: string } };
+    const allowedRes = await fetch(
+      `${baseUrl}/api/v1/providers/${entry.provider_profile_id}/select-model`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken,
+        },
+        body: JSON.stringify({ model_id: "syn-allowed-model", project_id: proj.id }),
+      },
+    );
+    const allowedBody = (await allowedRes.json()) as {
+      selected_model_id?: string;
+      selected_model_verification?: string;
+    };
+    return {
+      ok: true,
+      catalogIsStale: cat.is_stale,
+      discoveredIds: cat.models.map((m) => m.model_id),
+      allowedModelIds: entry.allowed_model_ids,
+      deniedStatus: deniedRes.status,
+      deniedErrorCode: deniedBody.error?.code,
+      allowedStatus: allowedRes.status,
+      allowedSelectedModelId: allowedBody.selected_model_id,
+      allowedVerification: allowedBody.selected_model_verification,
+    };
+  }, apiBase);
+  expect(allowlistCheck.ok).toBe(true);
+  expect(allowlistCheck.catalogIsStale).toBe(false);
+  expect(allowlistCheck.discoveredIds).toEqual(
+    expect.arrayContaining(["syn-allowed-model", "syn-blocked-model"]),
+  );
+  expect(allowlistCheck.allowedModelIds).toEqual(["syn-allowed-model"]);
+  expect(allowlistCheck.deniedStatus).toBe(403);
+  expect(allowlistCheck.deniedErrorCode).toBe("MODEL_NOT_ALLOWLISTED_FOR_PROJECT");
+  expect(allowlistCheck.allowedStatus).toBe(200);
+  expect(allowlistCheck.allowedSelectedModelId).toBe("syn-allowed-model");
+  expect(allowlistCheck.allowedVerification).toBe("discovered");
+
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByText("No providers allowlisted for this project yet.")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // 9) Project Archive confirmation modal: cancel preserves project, confirm soft-archives (FH05/IA01)
+  await page.getByRole("button", { name: "Actions for E2E FoodGo Edited" }).click();
+  await page.getByRole("menuitem", { name: /^Archive$|^Lưu trữ$/i }).click();
+  await page.getByRole("button", { name: /^Cancel$|^Hủy$/i }).click();
+  await expect(
+    page.getByRole("button", { name: "E2E FoodGo Edited", exact: true }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Actions for E2E FoodGo Edited" }).click();
+  await page.getByRole("menuitem", { name: /^Archive$|^Lưu trữ$/i }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /^Archive$|^Lưu trữ$/i }).click();
+  await expect(
+    page.getByRole("button", { name: "E2E FoodGo Edited", exact: true }),
+  ).toHaveCount(0);
+
+  // 10) Verify zero external font requests across the entire session (UAC05)
+  expect(externalFontRequests).toEqual([]);
 });

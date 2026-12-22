@@ -12,7 +12,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from vieval_backend.config import Settings, get_settings
 from vieval_backend.db import build_engine, build_session_factory
 from vieval_backend.errors import register_exception_handlers
-from vieval_backend.routers import artifacts, auth, health, mock_jobs, resources, secrets
+from vieval_backend.routers import (
+    artifacts,
+    auth,
+    health,
+    mock_jobs,
+    providers,
+    resources,
+    secrets,
+    targets,
+)
 from vieval_core.artifacts import LocalFilesystemArtifactStore
 from vieval_core.logging import configure_structured_logging, correlation_id_ctx
 
@@ -73,6 +82,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router, prefix=api_prefix)
     app.include_router(auth.router, prefix=api_prefix)
     app.include_router(resources.router, prefix=api_prefix)
+    app.include_router(targets.router, prefix=api_prefix)
+    app.include_router(providers.router, prefix=api_prefix)
     app.include_router(secrets.router, prefix=api_prefix)
     app.include_router(artifacts.router, prefix=api_prefix)
     app.include_router(mock_jobs.router, prefix=api_prefix)

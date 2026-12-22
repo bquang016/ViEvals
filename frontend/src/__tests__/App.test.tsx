@@ -17,14 +17,15 @@ vi.mock("../api/client", async (importOriginal) => {
 });
 
 afterEach(() => {
-  useAppStore.setState({ locale: "vi", theme: "system", csrfToken: null });
+  useAppStore.getState().resetWorkspace();
+  useAppStore.setState({ locale: "vi", theme: "system", sidebarCollapsed: false });
   window.localStorage.clear();
   document.cookie = "vieval_csrf=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/";
   vi.restoreAllMocks();
 });
 
-describe("Phase 1 Frontend Foundation Scaffold", () => {
-  it("defaults to Vietnamese, supports only Light and System themes, and follows OS change", () => {
+describe("Phase 2 Official DR-05 Frontend UI", () => {
+  it("renders Productboard-inspired local login in Vietnamese, supports only Light/System, and follows OS change", () => {
     let darkMatches = false;
     const listeners: Array<() => void> = [];
     Object.defineProperty(window, "matchMedia", {
@@ -48,32 +49,44 @@ describe("Phase 1 Frontend Foundation Scaffold", () => {
       </QueryClientProvider>,
     );
 
-    expect(screen.getByText(/ViEvals — Khung Kỹ Thuật Phase 1/)).toBeInTheDocument();
+    expect(screen.getByText(/Đăng nhập vào workspace/)).toBeInTheDocument();
 
     const langSelect = screen.getByLabelText("Ngôn ngữ");
     fireEvent.change(langSelect, { target: { value: "en" } });
-    expect(screen.getByText(/ViEvals — Phase 1 Technical Scaffold/)).toBeInTheDocument();
+    expect(screen.getByText(/Sign in to your workspace/)).toBeInTheDocument();
 
-    // F07 Revised v2: ONLY system and light options, NO manual dark option
+    // Only system & light options, NO manual dark option (ADD-UX02-V2)
     const themeSelect = screen.getByLabelText("Theme") as HTMLSelectElement;
     const optionValues = Array.from(themeSelect.options).map((o) => o.value);
     expect(optionValues).toEqual(["system", "light"]);
     expect(document.documentElement.dataset.theme).toBe("light");
 
-    // OS switches to dark -> system mode follows OS
     darkMatches = true;
     act(() => {
       for (const cb of listeners) cb();
     });
     expect(document.documentElement.dataset.theme).toBe("dark");
 
-    // Switching explicitly to light overrides OS dark
     fireEvent.change(themeSelect, { target: { value: "light" } });
     expect(document.documentElement.dataset.theme).toBe("light");
 
-    // Legacy "dark" preference migrates cleanly to "system"
     expect(normalizeThemeMode("dark")).toBe("system");
     expect(normalizeThemeMode("light")).toBe("light");
+  });
+
+  it("manages collapsible sidebar and IDE workspace tabs in Zustand store", () => {
+    const store = useAppStore.getState();
+    expect(store.sidebarCollapsed).toBe(false);
+    store.toggleSidebar();
+    expect(useAppStore.getState().sidebarCollapsed).toBe(true);
+
+    store.openTab({ id: "projects", kind: "projects", titleKey: "navProjects", closable: true });
+    expect(useAppStore.getState().tabs.map((t) => t.id)).toEqual(["overview", "projects"]);
+    expect(useAppStore.getState().activeTabId).toBe("projects");
+
+    store.closeTab("projects");
+    expect(useAppStore.getState().tabs.map((t) => t.id)).toEqual(["overview"]);
+    expect(useAppStore.getState().activeTabId).toBe("overview");
   });
 
   it("prefers fresh browser CSRF cookie over stale in-memory token for multi-tab safety", () => {

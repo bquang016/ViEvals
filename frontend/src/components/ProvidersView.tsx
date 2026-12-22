@@ -1,0 +1,791 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { createColumnHelper } from "@tanstack/react-table";
+import { HeartPulse, MoreHorizontal, Plus, RefreshCw } from "lucide-react";
+import { useMemo, useState } from "react";
+import { apiClient, normalizeApiError } from "../api/client";
+import type { components } from "../api/schema";
+import { messages } from "../i18n/messages";
+import { useAppStore } from "../store/useAppStore";
+import { DataTable, ErrorBanner, PageHeader } from "./shared";
+import {
+  Button,
+  Card,
+  DropdownMenu,
+  FormField,
+  Input,
+  ModalDialog,
+  PasswordInput,
+  SearchableCombobox,
+  Select,
+  SemanticBadge,
+  useToast,
+} from "./ui";
+
+type ProviderRow = components["schemas"]["ProviderProfileResponse"];
+type ProviderType = components["schemas"]["ProviderProfileCreateRequest"]["provider_type"];
+const colHelper = createColumnHelper<ProviderRow>();
+
+export function ProvidersView() {
+  const queryClient = useQueryClient();
+  const { locale } = useAppStore();
+  const { pushToast } = useToast();
+  const t = messages[locale];
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [disableConfirmOpen, setDisableConfirmOpen] = useState(false);
+  const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
+  const [feeModalOpen, setFeeModalOpen] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [editName, setEditName] = useState("");
+  const [editBaseUrl, setEditBaseUrl] = useState("");
+  const [editDataCls, setEditDataCls] = useState<
+    "local_only" | "internal_approved" | "external_restricted"
+  >("local_only");
+  const [editSecretSource, setEditSecretSource] = useState<
+    "unchanged" | "none" | "encrypted_db" | "env_ref"
+  >("unchanged");
+  const [editApiKey, setEditApiKey] = useState("");
+  const [editEnvVar, setEditEnvVar] = useState("");
+
+  const [name, setName] = useState("");
+  const [providerType, setProviderType] = useState<ProviderType>("deepseek");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [secretSource, setSecretSource] = useState<"none" | "encrypted_db" | "env_ref">("none");
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [envVarName, setEnvVarName] = useState("");
+
+  const providersQuery = useQuery({
+    queryKey: ["providers"],
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET("/api/v1/providers");
+      if (error || !data) throw normalizeApiError(error);
+      return data;
+    },
+  });
+
+  const catalogQuery = useQuery({
+    queryKey: ["provider-models", selectedProviderId],
+    enabled: Boolean(selectedProviderId),
+    queryFn: async () => {
+      if (!selectedProviderId) return null;
+      const { data, error } = await apiClient.GET("/api/v1/providers/{provider_id}/models", {
+        params: { path: { provider_id: selectedProviderId } },
+      });
+      if (error || !data) throw normalizeApiError(error);
+      return data;
+    },
+  });
+
+  const healthHistoryQuery = useQuery({
+    queryKey: ["provider-health", selectedProviderId],
+    enabled: Boolean(selectedProviderId),
+    queryFn: async () => {
+      if (!selectedProviderId) return [];
+      const { data, error } = await apiClient.GET(
+        "/api/v1/providers/{provider_id}/health-checks",
+        { params: { path: { provider_id: selectedProviderId } } },
+      );
+      if (error || !data) throw normalizeApiError(error);
+      return data;
+    },
+  });
+
+  const createMutation = useMutation({
+    mutationFn: async () => {
+      setErrorMsg(null);
+      const { data, error } = await apiClient.POST("/api/v1/providers", {
+        body: {
+          name,
+          provider_type: providerType,
+          base_url: baseUrl,
+          secret_source: secretSource,
+          plaintext_api_key: secretSource === "encrypted_db" ? apiKeyInput : null,
+          env_var_name: secretSource === "env_ref" ? envVarName : null,
+          data_classification: "local_only",
+        },
+      });
+      if (error || !data) throw normalizeApiError(error);
+      return data;
+    },
+    onSuccess: (created) => {
+      setCreateOpen(false);
+      setName("");
+      setBaseUrl("");
+      setApiKeyInput("");
+      setEnvVarName("");
+      setSelectedProviderId(created.id);
+      void queryClient.invalidateQueries({ queryKey: ["providers"] });
+      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+    },
+    onError: (err: unknown) => {
+      const norm = normalizeApiError(err);
+      setErrorMsg(`${norm.code}: ${norm.message}`);
+    },
+  });
+
+  const refreshModelsMutation = useMutation({
+    mutationFn: async (providerId: string) => {
+      setErrorMsg(null);
+      const { data, error } = await apiClient.POST(
+        "/api/v1/providers/{provider_id}/models/refresh",
+        { params: { path: { provider_id: providerId } } },
+      );
+      if (error || !data) throw normalizeApiError(error);
+      return data;
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["provider-models", selectedProviderId] });
+      void queryClient.invalidateQueries({ queryKey: ["providers"] });
+    },
+    onError: (err: unknown) => {
+      const norm = normalizeApiError(err);
+      setErrorMsg(`${norm.code}: ${norm.message}`);
+    },
+  });
+
+  const selectModelMutation = useMutation({
+    mutationFn: async ({ providerId, modelId }: { providerId: string; modelId: string }) => {
+      setErrorMsg(null);
+      const { data, error } = await apiClient.POST(
+        "/api/v1/providers/{provider_id}/select-model",
+        {
+          params: { path: { provider_id: providerId } },
+          body: { model_id: modelId },
+        },
+      );
+      if (error || !data) throw normalizeApiError(error);
+      return data;
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["providers"] });
+    },
+    onError: (err: unknown) => {
+      const norm = normalizeApiError(err);
+      setErrorMsg(`${norm.code}: ${norm.message}`);
+    },
+  });
+
+  const openEditProvider = (prov: ProviderRow) => {
+    setEditName(prov.name);
+    setEditBaseUrl(prov.base_url);
+    setEditDataCls(
+      (prov.data_classification as "local_only" | "internal_approved" | "external_restricted") ||
+        "local_only",
+    );
+    setEditSecretSource("unchanged");
+    setEditApiKey("");
+    setEditEnvVar("");
+    setEditOpen(true);
+    setErrorMsg(null);
+  };
+
+  const updateProviderMutation = useMutation({
+    mutationFn: async (body: components["schemas"]["ProviderProfileUpdateRequest"]) => {
+      if (!selectedProviderId) return null;
+      setErrorMsg(null);
+      const { data, error } = await apiClient.PATCH("/api/v1/providers/{provider_id}", {
+        params: { path: { provider_id: selectedProviderId } },
+        body,
+      });
+      if (error || !data) throw normalizeApiError(error);
+      return data;
+    },
+    onSuccess: (updated) => {
+      setEditOpen(false);
+      setDisableConfirmOpen(false);
+      setEditApiKey("");
+      setEditEnvVar("");
+      if (updated) {
+        pushToast({ tone: "success", title: updated.name, description: "Provider updated." });
+      }
+      void queryClient.invalidateQueries({ queryKey: ["providers"] });
+      void queryClient.invalidateQueries({ queryKey: ["provider-models", selectedProviderId] });
+      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+    },
+    onError: (err: unknown) => {
+      const norm = normalizeApiError(err);
+      setErrorMsg(`${norm.code}: ${norm.message}`);
+    },
+  });
+
+  const rotateKeyMutation = useMutation({
+    mutationFn: async (providerId: string) => {
+      setErrorMsg(null);
+      const { data, error } = await apiClient.POST("/api/v1/providers/{provider_id}/rotate-key", {
+        params: { path: { provider_id: providerId } },
+      });
+      if (error || !data) throw normalizeApiError(error);
+      return data;
+    },
+    onSuccess: (updated) => {
+      pushToast({
+        tone: "success",
+        title: "Key encryption rotated",
+        description: `${updated.name} (key v${updated.key_version})`,
+      });
+      void queryClient.invalidateQueries({ queryKey: ["providers"] });
+    },
+    onError: (err: unknown) => {
+      const norm = normalizeApiError(err);
+      setErrorMsg(`${norm.code}: ${norm.message}`);
+    },
+  });
+
+  const healthCheckMutation = useMutation({
+    mutationFn: async ({
+      providerId,
+      mode,
+      feeAck,
+    }: {
+      providerId: string;
+      mode: "model_list" | "minimal_probe";
+      feeAck: boolean;
+    }) => {
+      setErrorMsg(null);
+      const { data, error } = await apiClient.POST(
+        "/api/v1/providers/{provider_id}/health-check",
+        {
+          params: { path: { provider_id: providerId } },
+          body: { mode, fee_warning_acknowledged: feeAck },
+        },
+      );
+      if (error || !data) throw normalizeApiError(error);
+      return data;
+    },
+    onSuccess: () => {
+      setFeeModalOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ["providers"] });
+      void queryClient.invalidateQueries({ queryKey: ["provider-health", selectedProviderId] });
+      void queryClient.invalidateQueries({ queryKey: ["provider-models", selectedProviderId] });
+    },
+    onError: (err: unknown) => {
+      const norm = normalizeApiError(err);
+      setErrorMsg(`${norm.code}: ${norm.message}`);
+    },
+  });
+
+  const selectedProvider = (providersQuery.data ?? []).find((p) => p.id === selectedProviderId);
+
+  const columns = useMemo(
+    () => [
+      colHelper.accessor("name", {
+        header: "Name",
+        cell: (info) => (
+          <div>
+            <div className="font-medium">{info.getValue()}</div>
+            {info.row.original.masked_key_preview && (
+              <div className="font-mono text-[10px] text-[var(--ve-text-muted)]">
+                {info.row.original.masked_key_preview}
+              </div>
+            )}
+          </div>
+        ),
+      }),
+      colHelper.accessor("provider_type", {
+        header: "Type",
+        cell: (info) => <span className="font-mono">{info.getValue()}</span>,
+      }),
+      colHelper.accessor("selected_model_id", {
+        header: "Model",
+        cell: (info) => (
+          <div className="font-mono text-[11px]">
+            {info.getValue() ?? "—"}
+            {info.getValue() && (
+              <div className="mt-0.5">
+                <SemanticBadge
+                  tone={
+                    info.row.original.selected_model_verification === "inference_verified"
+                      ? "pass"
+                      : info.row.original.selected_model_verification === "discovered"
+                        ? "running"
+                        : "blocked"
+                  }
+                >
+                  {info.row.original.selected_model_verification}
+                </SemanticBadge>
+              </div>
+            )}
+          </div>
+        ),
+      }),
+      colHelper.accessor("last_health_status", {
+        header: "Health",
+        cell: (info) => (
+          <SemanticBadge
+            variant="dot"
+            tone={
+              info.getValue() === "healthy"
+                ? "pass"
+                : info.getValue() === "not_checked"
+                  ? "not_evaluated"
+                  : "fail"
+            }
+          >
+            {info.getValue()}
+          </SemanticBadge>
+        ),
+      }),
+    ],
+    [],
+  );
+
+  const modelOptions = useMemo(
+    () =>
+      (catalogQuery.data?.models ?? []).map((m) => ({
+        value: m.model_id,
+        label: m.display_name,
+        sublabel: m.model_id,
+        disabled: !m.judge_eligible || Boolean(catalogQuery.data?.is_stale),
+      })),
+    [catalogQuery.data],
+  );
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title={t.navProviders}
+        subtitle={t.judgeDefaultOffNote}
+        actions={
+          <Button size="sm" data-testid="open-create-provider" onClick={() => setCreateOpen(true)}>
+            <Plus className="h-3.5 w-3.5" />
+            {t.createProvider}
+          </Button>
+        }
+      />
+
+      <ErrorBanner message={errorMsg} />
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="lg:col-span-6">
+          <DataTable
+            data={providersQuery.data ?? []}
+            columns={columns}
+            loading={providersQuery.isLoading}
+            selectedRowId={selectedProviderId}
+            getRowId={(r) => r.id}
+            onRowClick={(r) => setSelectedProviderId(r.id)}
+          />
+        </div>
+
+        <Card className="space-y-4 p-4 lg:col-span-6">
+          {!selectedProvider ? (
+            <p className="text-xs text-[var(--ve-text-muted)]">
+              Select a provider profile to refresh discovered models or run health checks.
+            </p>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ve-border-subtle)] pb-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-semibold">{selectedProvider.name}</h2>
+                    {!selectedProvider.is_enabled && (
+                      <SemanticBadge tone="blocked">Disabled</SemanticBadge>
+                    )}
+                    <SemanticBadge tone="neutral" variant="outline">
+                      {selectedProvider.data_classification}
+                    </SemanticBadge>
+                  </div>
+                  <p className="font-mono text-[11px] text-[var(--ve-text-muted)]">
+                    {selectedProvider.provider_type} · {selectedProvider.base_url}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    data-testid="refresh-models-btn"
+                    disabled={!selectedProvider.is_enabled}
+                    onClick={() => refreshModelsMutation.mutate(selectedProvider.id)}
+                    loading={refreshModelsMutation.isPending}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {t.refreshModels}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!selectedProvider.is_enabled}
+                    onClick={() =>
+                      healthCheckMutation.mutate({
+                        providerId: selectedProvider.id,
+                        mode: "model_list",
+                        feeAck: false,
+                      })
+                    }
+                  >
+                    <HeartPulse className="h-3.5 w-3.5" />
+                    {t.healthCheck}
+                  </Button>
+                  <DropdownMenu
+                    triggerLabel={`More actions for ${selectedProvider.name}`}
+                    trigger={<MoreHorizontal className="h-4 w-4 text-[var(--ve-text-secondary)]" aria-hidden="true" />}
+                    items={[
+                      {
+                        id: "edit-provider",
+                        label: "Edit Profile / Key / Policy",
+                        onSelect: () => openEditProvider(selectedProvider),
+                      },
+                      {
+                        id: "rotate-key",
+                        label: "Rotate Key Encryption",
+                        disabled: selectedProvider.secret_source !== "encrypted_db",
+                        onSelect: () => rotateKeyMutation.mutate(selectedProvider.id),
+                      },
+                      {
+                        id: "refresh",
+                        label: t.refreshModels,
+                        disabled: !selectedProvider.is_enabled,
+                        onSelect: () => refreshModelsMutation.mutate(selectedProvider.id),
+                      },
+                      {
+                        id: "health",
+                        label: `${t.healthCheck} (Model List)`,
+                        disabled: !selectedProvider.is_enabled,
+                        onSelect: () =>
+                          healthCheckMutation.mutate({
+                            providerId: selectedProvider.id,
+                            mode: "model_list",
+                            feeAck: false,
+                          }),
+                      },
+                      {
+                        id: "probe",
+                        label: "Minimal Inference Probe",
+                        disabled: !selectedProvider.is_enabled,
+                        onSelect: () => setFeeModalOpen(true),
+                      },
+                      {
+                        id: "toggle-enable",
+                        label: selectedProvider.is_enabled
+                          ? "Disable Provider"
+                          : "Enable Provider",
+                        danger: selectedProvider.is_enabled,
+                        onSelect: () => {
+                          if (selectedProvider.is_enabled) {
+                            setDisableConfirmOpen(true);
+                          } else {
+                            updateProviderMutation.mutate({ is_enabled: true });
+                          }
+                        },
+                      },
+                    ]}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium">
+                    Dynamic Model Catalog{" "}
+                    {catalogQuery.data?.provenance && (
+                      <span className="font-mono text-[10px] text-[var(--ve-text-muted)]">
+                        ({t.mockCatalogNote}: {catalogQuery.data.provenance})
+                      </span>
+                    )}
+                  </span>
+                  {catalogQuery.data?.is_stale && (
+                    <SemanticBadge tone="blocked">Stale — Refresh Required</SemanticBadge>
+                  )}
+                </div>
+
+                <SearchableCombobox
+                  ariaLabel="Provider discovered models"
+                  options={modelOptions}
+                  value={selectedProvider.selected_model_id ?? null}
+                  placeholder={t.searchModelPlaceholder}
+                  emptyMessage={t.noModelsDiscovered}
+                  selectActionLabel={t.selectModelButton}
+                  onSelect={(modelId) =>
+                    selectModelMutation.mutate({
+                      providerId: selectedProvider.id,
+                      modelId,
+                    })
+                  }
+                />
+              </div>
+
+              <div className="border-t border-[var(--ve-border-subtle)] pt-3">
+                <p className="mb-2 text-xs font-medium">Health Check History</p>
+                {(healthHistoryQuery.data ?? []).length === 0 ? (
+                  <p className="text-xs text-[var(--ve-text-muted)]">Not checked yet.</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {(healthHistoryQuery.data ?? []).slice(0, 4).map((h) => (
+                      <div
+                        key={h.id}
+                        className="flex items-center justify-between rounded border border-[var(--ve-border-subtle)] px-2.5 py-1.5 text-[11px]"
+                      >
+                        <span className="font-mono">
+                          {h.mode} · {h.verification_level} · {h.latency_ms}ms ({h.provenance})
+                        </span>
+                        <SemanticBadge tone={h.status === "healthy" ? "pass" : "fail"}>
+                          {h.status}
+                        </SemanticBadge>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </Card>
+      </div>
+
+      <ModalDialog open={createOpen} onOpenChange={setCreateOpen} title={t.createProvider}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            createMutation.mutate();
+          }}
+          className="space-y-3"
+        >
+          <FormField label="Profile Name" htmlFor="prov-name" required>
+            <Input
+              id="prov-name"
+              name="provider_name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required
+            />
+          </FormField>
+          <div className="grid grid-cols-2 gap-3">
+            <FormField label={t.providerType} htmlFor="prov-type">
+              <Select
+                id="prov-type"
+                name="provider_type"
+                className="w-full"
+                value={providerType}
+                onChange={(e) => setProviderType(e.target.value as ProviderType)}
+              >
+                <option value="openai">OpenAI</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="gemini">Google Gemini</option>
+                <option value="deepseek">DeepSeek</option>
+                <option value="openai_compatible">OpenAI-Compatible</option>
+              </Select>
+            </FormField>
+            <FormField label={t.secretSource} htmlFor="prov-src">
+              <Select
+                id="prov-src"
+                className="w-full"
+                value={secretSource}
+                onChange={(e) =>
+                  setSecretSource(e.target.value as "none" | "encrypted_db" | "env_ref")
+                }
+              >
+                <option value="none">No Key (Local / Judge OFF)</option>
+                <option value="encrypted_db">Encrypted DB (AES-256-GCM)</option>
+                <option value="env_ref">Env Ref (Allowlist)</option>
+              </Select>
+            </FormField>
+          </div>
+          <FormField label={t.baseUrl} htmlFor="prov-url">
+            <Input
+              id="prov-url"
+              mono
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder="Optional override (required for openai_compatible)"
+            />
+          </FormField>
+          {secretSource === "encrypted_db" && (
+            <FormField label={t.apiKeyLabel} htmlFor="prov-key" required>
+              <PasswordInput
+                id="prov-key"
+                autoComplete="off"
+                mono
+                value={apiKeyInput}
+                onChange={(e) => setApiKeyInput(e.target.value)}
+                required
+              />
+            </FormField>
+          )}
+          {secretSource === "env_ref" && (
+            <FormField label={t.envVarLabel} htmlFor="prov-env" required>
+              <Input
+                id="prov-env"
+                mono
+                value={envVarName}
+                onChange={(e) => setEnvVarName(e.target.value)}
+                required
+              />
+            </FormField>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="secondary" size="sm" onClick={() => setCreateOpen(false)}>
+              {t.cancel}
+            </Button>
+            <Button type="submit" size="sm" loading={createMutation.isPending}>
+              {t.save}
+            </Button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      <ModalDialog
+        open={editOpen}
+        onOpenChange={setEditOpen}
+        title="Edit Provider Profile"
+        description="Changing endpoint or credentials invalidates the cached model catalog."
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const payload: components["schemas"]["ProviderProfileUpdateRequest"] = {
+              name: editName,
+              base_url: editBaseUrl,
+              data_classification: editDataCls,
+            };
+            if (editSecretSource !== "unchanged") {
+              payload.secret_source = editSecretSource;
+              if (editSecretSource === "encrypted_db") {
+                payload.plaintext_api_key = editApiKey;
+              } else if (editSecretSource === "env_ref") {
+                payload.env_var_name = editEnvVar;
+              }
+            }
+            updateProviderMutation.mutate(payload);
+          }}
+          className="space-y-3"
+        >
+          <FormField label="Profile Name" htmlFor="edit-prov-name" required>
+            <Input
+              id="edit-prov-name"
+              name="edit_provider_name"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              required
+            />
+          </FormField>
+          <FormField label={t.baseUrl} htmlFor="edit-prov-url">
+            <Input
+              id="edit-prov-url"
+              mono
+              value={editBaseUrl}
+              onChange={(e) => setEditBaseUrl(e.target.value)}
+            />
+          </FormField>
+          <div className="grid grid-cols-2 gap-3">
+            <FormField label={t.dataClassification} htmlFor="edit-prov-cls">
+              <Select
+                id="edit-prov-cls"
+                className="w-full"
+                value={editDataCls}
+                onChange={(e) =>
+                  setEditDataCls(
+                    e.target.value as "local_only" | "internal_approved" | "external_restricted",
+                  )
+                }
+              >
+                <option value="local_only">local_only</option>
+                <option value="internal_approved">internal_approved</option>
+                <option value="external_restricted">external_restricted</option>
+              </Select>
+            </FormField>
+            <FormField label="Credentials" htmlFor="edit-prov-src">
+              <Select
+                id="edit-prov-src"
+                className="w-full"
+                value={editSecretSource}
+                onChange={(e) =>
+                  setEditSecretSource(
+                    e.target.value as "unchanged" | "none" | "encrypted_db" | "env_ref",
+                  )
+                }
+              >
+                <option value="unchanged">Keep existing</option>
+                <option value="none">Remove key (none)</option>
+                <option value="encrypted_db">Replace Encrypted DB key</option>
+                <option value="env_ref">Switch to Env Ref</option>
+              </Select>
+            </FormField>
+          </div>
+          {editSecretSource === "encrypted_db" && (
+            <FormField label={t.apiKeyLabel} htmlFor="edit-prov-key" required>
+              <PasswordInput
+                id="edit-prov-key"
+                autoComplete="off"
+                mono
+                value={editApiKey}
+                onChange={(e) => setEditApiKey(e.target.value)}
+                required
+              />
+            </FormField>
+          )}
+          {editSecretSource === "env_ref" && (
+            <FormField label={t.envVarLabel} htmlFor="edit-prov-env" required>
+              <Input
+                id="edit-prov-env"
+                mono
+                value={editEnvVar}
+                onChange={(e) => setEditEnvVar(e.target.value)}
+                required
+              />
+            </FormField>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="secondary" size="sm" onClick={() => setEditOpen(false)}>
+              {t.cancel}
+            </Button>
+            <Button type="submit" size="sm" loading={updateProviderMutation.isPending}>
+              {t.save}
+            </Button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      <ModalDialog
+        open={disableConfirmOpen}
+        onOpenChange={setDisableConfirmOpen}
+        title="Disable Provider Profile"
+        description={
+          selectedProvider
+            ? `Disable "${selectedProvider.name}"? Its cached model catalog will be invalidated and health checks will be blocked until re-enabled.`
+            : undefined
+        }
+      >
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="secondary" size="sm" onClick={() => setDisableConfirmOpen(false)}>
+            {t.cancel}
+          </Button>
+          <Button
+            variant="danger"
+            size="sm"
+            loading={updateProviderMutation.isPending}
+            onClick={() => updateProviderMutation.mutate({ is_enabled: false })}
+          >
+            Disable Provider
+          </Button>
+        </div>
+      </ModalDialog>
+
+      <ModalDialog
+        open={feeModalOpen}
+        onOpenChange={setFeeModalOpen}
+        title={t.feeWarningTitle}
+        description={t.feeWarningBody}
+      >
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="secondary" size="sm" onClick={() => setFeeModalOpen(false)}>
+            {t.cancel}
+          </Button>
+          <Button
+            size="sm"
+            onClick={() =>
+              selectedProvider &&
+              healthCheckMutation.mutate({
+                providerId: selectedProvider.id,
+                mode: "minimal_probe",
+                feeAck: true,
+              })
+            }
+          >
+            {t.confirmAck}
+          </Button>
+        </div>
+      </ModalDialog>
+    </div>
+  );
+}

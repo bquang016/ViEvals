@@ -2,6 +2,43 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 2 Remediation — Security, Functional Completeness & Regression Hardening] - 2026-12-22 (`feature/phase-2-project-target-provider`)
+
+### Security & Reliability Hardening (`A01–A05`, `M01–M05`, `MA01–MA05`)
+- **`M01`/`A01` (True Inference Probe Verification):** Tách bạch `connect_only`/`model_list` với `minimal_probe` trong `vieval_core.provider_adapters.DynamicProviderClient`; GET catalog không bao giờ trả `inference_verified`; `minimal_probe` yêu cầu `fee_warning_acknowledged=true`, model đã chọn, tiếp tục bị chặn live cloud dưới `$0` và chỉ báo `inference_verified` sau request inference synthetic hợp lệ.
+- **`M02`/`A02`/`R04` (Network Guard IP Binding):** Nâng cấp `vieval_core.network_guard` với `PinnedNetworkTransport` gắn kết nối trực tiếp vào IP đã validate (bảo toàn `Host` & TLS SNI), `trust_env=False` chống untrusted proxy env, chặn DNS rebinding giữa các lời gọi, IPv4-mapped IPv6, URL credentials và non-http schemes.
+- **`M03`/`A03` & `M04`/`A04` (Scoped Secret Authz & Credential-Safe Target Config):** Bổ sung `vieval_backend.target_security` dùng chung trên create/version/import preview/commit và lúc resolve/use; chặn cross-project `secret_ref_id` và đảm bảo atomic import; áp `extra="forbid"` và kiểm tra đệ quy chặn credential plaintext trong URL/query/headers/input_template/tweaks mà không echo secret.
+- **`M05`/`A05` (Catalog Freshness & Policy Revalidation):** Fail-closed vô hiệu hóa catalog cache khi refresh/health lỗi, disable provider, hết hạn TTL, hoặc xảy ra tranh chấp `credential_revision` đồng thời; revalidate allowlist và `data_classification` khi chọn model gắn project.
+
+### UI Completeness, Accessibility & Docs (`A06–A08`, `M06–M08`, `MA06–MA08`)
+- **`M06`/`A06` (Phase 2 UI Workflows):** Bổ sung đầy đủ luồng UI trên typed APIs: Edit Project + modal xác nhận archive, Project Allowlist remove + optional `allowed_model_ids`, Edit Target + tạo `TargetVersion` bất biến mới (no-code/JSON), Edit Provider / Replace Key / Rotate Key Encryption / Disable-Enable với confirmation dialog; phủ Playwright E2E thực tế.
+- **`M07`/`A07`/`R05` (`DropdownMenu` Keyboard/ARIA):** Bổ sung điều hướng bàn phím `ArrowUp`/`ArrowDown`/`Home`/`End`/`Enter`/`Space`/`Escape`, bỏ qua disabled item, `aria-controls` và trả focus về trigger, kiểm chứng bằng Vitest + Playwright.
+- **`M08`/`A08` (Docs Alignment):** Đồng bộ `DATA_MODEL.md` (5 providers, AES-256-GCM duy nhất, bỏ Fernet, catalog/revision, immutable target versions), `API_CONTRACT.md` (đủ routes Phase 2 thực tế), `ACCEPTANCE_CRITERIA.md` (`MA01–MA12`), `README.md`, và `CHANGELOG.md`.
+
+## [Phase 2.1 — UI Kit & Design System Foundation] - 2026-12-22 (`feature/phase-2-project-target-provider`)
+
+### Polish Closeout (`ADD-DR05-POLISH`, `R01–R03`, `R05`)
+- **Visual Polish (`R01`):** Chuyển bảng màu sang **True Neutral Zinc** (Light & OS-adaptive System Dark), nút `Button variant="primary"` mặc định **Neutral Charcoal** và giữ **Cobalt `#2563EB`** tiết chế cho `variant="accent"` & soft focus ring; nâng cấp `SemanticBadge` lên hệ thống 3 tầng (`soft`, `dot`, `outline`), bổ sung `SelectMenu` custom popover, tích hợp `DropdownMenu` trong shell/views, làm phẳng `DataTable` (`36/40px`), và bổ sung `UiIcon` hiệu chỉnh nét quang học (`1.75`/`1.5`).
+- **Approved Workspace Skills:** Tích hợp `.agents/skills/ui-craft-system/SKILL.md` và `.agents/skills/icon-craft-system/SKILL.md` đã được người dùng phê duyệt.
+- **Accessibility (`R05`):** Bổ sung điều hướng bàn phím đầy đủ (`ArrowDown`/`ArrowUp`/`Home`/`End`/`Enter`/`Space`/`Escape`), `aria-controls`, `aria-activedescendant` và trả focus về trigger cho `SelectMenu`, `SearchableCombobox` và `DropdownMenu`, kèm kiểm chứng Vitest & Playwright. *(Lưu ý: `R04` Network Guard DNS/connection binding giữ nguyên cho independent audit Phase 2 sau closeout.)*
+- **Docs & ADR Sync (`R03`):** Ghi nhận addendum `ADD-DR05-POLISH` tại `ADR-0002` và `DECISION_REGISTER.md` (không sửa lịch sử), đồng bộ `docs/engineering/UI_KIT.md` theo đúng CSS tokens và component APIs thực tế, cập nhật `ACCEPTANCE_CRITERIA.md` và `README.md`.
+
+### Added & Refactored
+- **Centralized Design Tokens (`U01`):** Chuẩn hóa toàn bộ CSS semantic tokens (surfaces, text, borders, focus/disabled/error, WCAG AA semantic verdicts, Balanced-Compact `36–40px`) trong `frontend/src/index.css`; duy trì chặt chẽ chỉ 2 chế độ `Light` và `System` (`ADD-UX02-V2`).
+- **Self-Hosted Typography (`U05`, `ADD-DR05-MONO`):** Tự đóng gói `@fontsource-variable/inter` và `@fontsource/ibm-plex-mono` (SIL OFL 1.1) trong `frontend/src/main.tsx`, gỡ toàn bộ Google Fonts/CDN khỏi `frontend/index.html` (0 external font requests lúc runtime).
+- **Modular UI Primitives & Shared Components (`U02`, `U03`):** Tách `ui.tsx` thành `frontend/src/components/ui/*` (`Button`, `Input`/`PasswordInput`/`Textarea`, `Select`/`SearchableCombobox`, `Checkbox`, `Label`/`FormField`, `ModalDialog`/`Drawer`, `DropdownMenu`, `Tooltip`, `ToastProvider`/`useToast`, `SemanticBadge`, `Card`) và `frontend/src/components/shared/*` (`DataTable` trên TanStack Table v8, `PageHeader`, `ErrorBanner`, `EmptyState`, `LoadingSkeleton`); refactor toàn bộ các màn hình Phase 2 và `App.tsx` giữ nguyên mọi API/auth/CSRF/model validation.
+- **Dev-Only Component Gallery (`U04`):** Bổ sung `/dev/ui-kit` (`UiKitGallery.tsx`) bảo vệ sau `import.meta.env.DEV`, dùng dữ liệu synthetic, 0 network calls, và bị loại bỏ hoàn toàn khỏi production build.
+- **Tests & Docs (`U06`, `U07`):** Bổ sung `UiKit.test.tsx`, mở rộng Playwright E2E kiểm tra 0 external font requests và `/dev/ui-kit` dev vs prod preview, bổ sung `docs/engineering/UI_KIT.md` và cập nhật `ADR-0002`/`DECISION_REGISTER.md`/`ACCEPTANCE_CRITERIA.md`/`README.md`.
+
+## [Phase 2 — Project, Target & Provider Management] - 2026-12-22 (`feature/phase-2-project-target-provider`)
+
+### Added
+- **Official DR-05 UI (`P2.1`):** Triển khai giao diện chính thức theo hướng **AI Eval Precision** (Neutral Slate + Cobalt Blue `#2563EB`, `Inter` + `IBM Plex Mono`, `shadcn/ui` Radix + `TanStack Table v8` + `Lucide icons`, Balanced-Compact `36–40px`), Split 2-column Login local-only, Collapsible Sidebar (`240px↔56px`), IDE-style Workspace Tab Bar (`UX03`), `VI/EN`, chỉ `Light`/`System` (`ADD-UX02-V2`), và WCAG AA Semantic Verdict Badges.
+- **Project Management (`P2.2`):** CRUD & soft-archive Project, templates (`blank`, `foodgo_langflow`, `synthetic_json_rest`), Import JSON config preview/commit fail-closed, per-project provider allowlist & data classification enforcement, và Workspace Overview đọc dữ liệu thực từ PostgreSQL.
+- **Targets & Immutable TargetVersions (`P2.3`, `P2.4`):** Hỗ trợ đa Target (`chatbot`/`agent`/`rag`/`workflow`), REST & Langflow adapters (`vieval_core.target_adapters`) qua HTTPX async với SSRF/DNS-rebinding/redirect guard (`vieval_core.network_guard`) và app-owned safe retry; phiên bản `TargetVersion` bất biến kèm SHA-256 `config_hash` và kiểm tra kết nối.
+- **Shared Provider Profiles & Dynamic Model Discovery (`P2.5`, `P2.6`, `P2.10–P2.12`):** Hỗ trợ đủ 5 loại provider first-class (`openai`, `anthropic`, `gemini`, **`deepseek`**, `openai_compatible`), AES-256-GCM encrypted credentials + key rotation, Dynamic Model Discovery theo schema riêng từng provider (pagination, deduplication, error/unsupported handling), Searchable Model Selector chỉ chọn model đã discover (không hardcode/không nhập tay), per-profile cache & invalidation khi đổi key/endpoint, phân biệt `Discovered` vs `Inference Verified`, Health Check history có fee warning & chính sách `$0` chặn gọi cloud ngoài.
+- **Database, Audit & Verification (`P2.7`, `P2.8`, `P2.9`):** Alembic migration `0002_phase2_ptp` bảo toàn dữ liệu Phase 1, bảng `audit_logs` append-only đã mask secret/PII, tái sinh OpenAPI TS client, cập nhật `ADR-0002`/`DECISION_REGISTER.md`/`ACCEPTANCE_CRITERIA.md` (`P2-AC01–P2-AC33`).
+
 ## [Phase 1 Remediation — Foundation Hardening & Regression Verification] - 2026-12-22 (`feature/phase-1-foundation`)
 
 ### Security & Reliability Hardening (`F01–F09`, `FA01–FA10`)
