@@ -2,6 +2,14 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 2 & 2.1 Acceptance Closeout] - 2026-12-22 (`dev`)
+
+### Acceptance & Merge (`VIEVALS-P02-ACCEPTANCE-MERGE`, `CM01–CM06`)
+- **Nghiệm thu:** **Phase 2: Conditionally Accepted** (single-user local MVP, không hỗ trợ concurrent credential writes trên cùng provider profile; **chưa production-ready**) và **Phase 2.1 (UI Kit & Design System): Accepted**.
+- **Merge baseline đã audit:** Merge `feature/phase-2-project-target-provider` (`8f1ef3c3932f99aa33b87c951662760f55ec6a6d`) vào `dev` (`2ddefac8bf3223902e8c0e979bd449d62f40aa09`), bao gồm toàn bộ hardening `FH01–FH07` (`IA01/IA02/IA05–IA08`) và OCC/allowlist closeout `OC01–OC04` (`IA09/IA10`, forward migration `0003_provider_state_generation`).
+- **Technical Debt (bắt buộc xử lý trước multi-user hoặc live cloud):** Nâng cấp OCC atomicity tại `update_provider` và `rotate_provider_key_encryption` (`backend/src/vieval_backend/routers/providers.py`).
+- **Pending Decisions:** Giữ nguyên `L01–L05`, `DR-04` (live cloud allowlist/budget) và `DR-06` ở trạng thái **Pending**; `L06` giữ **Verified (subject to regression)**.
+
 ## [Phase 2 Remediation — Security, Functional Completeness & Regression Hardening] - 2026-12-22 (`feature/phase-2-project-target-provider`)
 
 ### Security & Reliability Hardening (`A01–A05`, `M01–M05`, `MA01–MA05`)

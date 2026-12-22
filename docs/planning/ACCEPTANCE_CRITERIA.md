@@ -97,7 +97,7 @@
 
 ## 5. Phase 2.1 — UI Kit & Design System Foundation Verification (`UAC01–UAC08`)
 
-> **Trạng thái Phase 2 tổng thể:** Triển khai kỹ thuật Phase 2 + Phase 2.1 đang nằm trên nhánh `feature/phase-2-project-target-provider`, **chưa nghiệm thu chính thức Phase 2** (chờ review độc lập của người dùng / ChatGPT).
+> **Trạng thái nghiệm thu:** **Phase 2.1: Accepted**; **Phase 2: Conditionally Accepted** cho single-user local MVP (không hỗ trợ concurrent credential writes cùng provider) sau independent audit trên baseline `8f1ef3c3932f99aa33b87c951662760f55ec6a6d` và merge vào `dev` (`2ddefac8bf3223902e8c0e979bd449d62f40aa09`). Xem mục 10 bên dưới cho điều kiện nghiệm thu và technical debt bắt buộc xử lý trước multi-user / live cloud.
 
 | Mã tiêu chí | Mô tả tiêu chí | Bằng chứng kỹ thuật | Trạng thái |
 | :--- | :--- | :--- | :--- |
@@ -169,3 +169,21 @@
 | **OC02** | Bổ sung deterministic interleaved API/integration regressions cho `health-probe` vs `select-model`, ABA (`A→B→A`), `disable→re-enable`, `refresh` vs `select-model`, và xác minh bảo toàn dữ liệu migration `0001 -> 0002 -> 0003` trên PG16 cô lập; giữ xanh toàn bộ FH01–FH07. | `backend/tests/test_phase2_ptp_api.py` (`test_oc01_oc02_provider_occ_interleaving_and_aba_races`), isolated PG16 `0001 -> 0002 -> 0003` verification | Verified |
 | **OC03 (`IA10`)** | Nâng cấp Playwright allowlist E2E dùng fresh synthetic catalog cục bộ (`http://127.0.0.1:8196/v1`, `$0` / 0 live cloud, auth + CSRF hợp lệ) có cả model được phép (`syn-allowed-model`) và bị chặn (`syn-blocked-model`); xác minh chọn model hợp lệ trả chính xác `200` (`discovered`) và chọn model bị chặn trả chính xác `403` + `MODEL_NOT_ALLOWLISTED_FOR_PROJECT`. | `frontend/e2e/smoke.spec.ts`, isolated Playwright Dev E2E + Prod Preview | Verified |
 | **OC04** | Chạy toàn bộ quality gates (Ruff, mypy, pytest, core isolation, OpenAPI, TS, ESLint, Vitest, Vite build, Playwright dev trên PG/Redis/worker cô lập & prod preview, docs/secret scan, PG16 migration `0001->0002->0003`), cập nhật traceability `IA09/IA10`, commit/push thường duy nhất `origin/feature/phase-2-project-target-provider`, và đóng gói bản sanitized audit package ngoài repo kèm manifest SHA-256 + lockfiles. | `scripts/verify_phase1.ps1`, Playwright dev/prod, PG16 migration log, outside-repo sanitized audit archive | Verified |
+
+---
+
+## 10. Phase 2 / 2.1 Acceptance Closeout & Merge vào `dev` (`VIEVALS-P02-ACCEPTANCE-MERGE` — `CM01–CM06`)
+
+- **Quyết định nghiệm thu đã duyệt:**
+  - **Phase 2 (`VIEVALS-P02`):** **Conditionally Accepted** cho **single-user local MVP** (chính sách `$0` / local-first, không hỗ trợ ghi đồng thời credential/rotation trên cùng một provider profile). **Chưa production-ready.**
+  - **Phase 2.1 (`VIEVALS-P02-UIKIT`):** **Accepted** (Neutral Zinc / Primary Charcoal / Cobalt accent, self-hosted Inter + IBM Plex Mono, chỉ `Light` & `System`, `/dev/ui-kit` bị loại khỏi prod build, keyboard/ARIA đã xác minh).
+- **Baseline đã audit & Merge:**
+  - Audited feature baseline SHA (`feature/phase-2-project-target-provider`): `8f1ef3c3932f99aa33b87c951662760f55ec6a6d`
+  - Merge commit trên `dev`: `2ddefac8bf3223902e8c0e979bd449d62f40aa09`
+- **Technical Debt bắt buộc xử lý trước multi-user hoặc live cloud:**
+  - **OCC atomicity tại `update_provider` và `rotate_provider_key_encryption`** (`backend/src/vieval_backend/routers/providers.py`): hiện hai endpoint này cập nhật ORM `prov.state_generation += 1` trong transaction thay vì atomic conditional `UPDATE ... WHERE state_generation = :expected_gen` / `SET state_generation = state_generation + 1`; bắt buộc nâng cấp thành atomic OCC hoàn toàn trước khi mở multi-user concurrent writes hoặc live cloud.
+- **Quyết định & giới hạn giữ nguyên Pending:**
+  - `L01–L05`: **Pending** theo các phase tương ứng; `L06`: **Verified (subject to regression)**.
+  - `DR-04` (live cloud allowlist/budget) & `DR-06` (FoodGo live target): **Pending**.
+  - Bảo toàn nguyên vẹn lịch sử 161 decisions, `SUP-R2-UX`, `SUP-R5-JUDGE`, `RES01–RES12`.
+- **Bước tiếp theo:** Lập kế hoạch Phase 3 (chưa triển khai Phase 3 trong closeout này).
