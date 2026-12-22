@@ -1,4 +1,8 @@
-export { SemanticBadge, type SemanticBadgeTone } from "./badge";
+export {
+  SemanticBadge,
+  type SemanticBadgeTone,
+  type SemanticBadgeVariant,
+} from "./badge";
 export { Button, type ButtonProps } from "./button";
 export { Card } from "./card";
 export { Checkbox, type CheckboxProps } from "./checkbox";
@@ -6,6 +10,7 @@ export { cn } from "./cn";
 export { Drawer, ModalDialog, type DrawerProps, type ModalDialogProps } from "./dialog";
 export { DropdownMenu, type DropdownMenuItem, type DropdownMenuProps } from "./dropdown";
 export { FormField, Label, type FormFieldProps } from "./form-field";
+export { UiIcon, type UiIconProps, type UiIconSize } from "./icon";
 export {
   Input,
   PasswordInput,
@@ -17,8 +22,11 @@ export {
 export {
   SearchableCombobox,
   Select,
+  SelectMenu,
   type ComboboxOption,
   type SearchableComboboxProps,
+  type SelectMenuOption,
+  type SelectMenuProps,
   type SelectProps,
 } from "./select";
 export { ToastProvider, useToast, type ToastMessage, type ToastTone } from "./toast";

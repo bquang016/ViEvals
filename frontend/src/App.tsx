@@ -1,14 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bell,
+  ChevronDown,
   FolderKanban,
   LayoutDashboard,
-  LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   Server,
   ShieldCheck,
   Target,
+  User,
   X,
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
@@ -18,7 +19,7 @@ import { OverviewView } from "./components/OverviewView";
 import { ProjectsView } from "./components/ProjectsView";
 import { ProvidersView } from "./components/ProvidersView";
 import { TargetsView } from "./components/TargetsView";
-import { Button, Select, Tooltip } from "./components/ui";
+import { DropdownMenu, Select, SelectMenu, Tooltip } from "./components/ui";
 import { messages, type Locale } from "./i18n/messages";
 import { useAppStore, type ThemeMode, type WorkspaceTabKind } from "./store/useAppStore";
 
@@ -213,27 +214,24 @@ export function App() {
 
         {!sidebarCollapsed && (
           <div className="border-b border-[var(--ve-border-default)] p-2.5">
-            <label className="block text-[10px] font-semibold tracking-wider text-[var(--ve-text-muted)] uppercase">
+            <span className="mb-1 block text-[10px] font-semibold tracking-wider text-[var(--ve-text-muted)] uppercase">
               {t.navProject}
-              <Select
-                controlSize="sm"
-                aria-label={t.selectProject}
-                value={activeProjectId ?? ""}
-                onChange={(e) => setActiveProjectId(e.target.value || null)}
-                className="mt-1 w-full font-medium"
-              >
-                <option value="">{t.selectProject}</option>
-                {(projectsQuery.data ?? []).map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </Select>
-            </label>
+            </span>
+            <SelectMenu
+              ariaLabel={t.selectProject}
+              placeholder={t.selectProject}
+              value={activeProjectId ?? ""}
+              onChange={(val) => setActiveProjectId(val || null)}
+              className="w-full"
+              options={[
+                { value: "", label: t.selectProject },
+                ...(projectsQuery.data ?? []).map((p) => ({ value: p.id, label: p.name })),
+              ]}
+            />
           </div>
         )}
 
-        <nav className="flex-1 space-y-1 p-2 text-xs">
+        <nav className="flex-1 space-y-0.5 p-2 text-xs">
           {(
             [
               { kind: "overview", key: "navOverview", icon: LayoutDashboard },
@@ -241,22 +239,31 @@ export function App() {
               { kind: "targets", key: "navTargets", icon: Target },
               { kind: "providers", key: "navProviders", icon: Server },
             ] as const
-          ).map(({ kind, key, icon: Icon }) => (
-            <button
-              key={kind}
-              type="button"
-              data-testid={`nav-${kind}`}
-              onClick={() => handleNav(kind, key)}
-              className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 font-medium ${
-                activeTab?.kind === kind
-                  ? "bg-[var(--ve-bg-elevated)] text-[var(--ve-brand-primary)] shadow-2xs ring-1 ring-[var(--ve-border-default)]"
-                  : "text-[var(--ve-text-secondary)] hover:bg-[var(--ve-bg-muted)]"
-              }`}
-            >
-              <Icon className="h-4 w-4 shrink-0" />
-              {!sidebarCollapsed && <span>{t[key]}</span>}
-            </button>
-          ))}
+          ).map(({ kind, key, icon: Icon }) => {
+            const isActive = activeTab?.kind === kind;
+            return (
+              <button
+                key={kind}
+                type="button"
+                data-testid={`nav-${kind}`}
+                onClick={() => handleNav(kind, key)}
+                className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors duration-150 ${
+                  isActive
+                    ? "bg-[var(--ve-bg-muted)] font-semibold text-[var(--ve-text-primary)]"
+                    : "font-medium text-[var(--ve-text-secondary)] hover:bg-[var(--ve-bg-muted)]/60 hover:text-[var(--ve-text-primary)]"
+                }`}
+              >
+                <Icon
+                  strokeWidth={1.75}
+                  className={`h-4 w-4 shrink-0 ${
+                    isActive ? "text-[var(--ve-text-primary)]" : "text-[var(--ve-text-muted)]"
+                  }`}
+                  aria-hidden="true"
+                />
+                {!sidebarCollapsed && <span>{t[key]}</span>}
+              </button>
+            );
+          })}
         </nav>
       </aside>
 
@@ -269,10 +276,10 @@ export function App() {
                 key={tab.id}
                 role="tab"
                 aria-selected={tab.id === activeTab?.id}
-                className={`flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium ${
+                className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150 ${
                   tab.id === activeTab?.id
-                    ? "border-[var(--ve-border-default)] bg-[var(--ve-bg-muted)] text-[var(--ve-text-primary)]"
-                    : "border-transparent text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-subtle)]"
+                    ? "border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] text-[var(--ve-text-primary)] shadow-[var(--ve-shadow-xs)]"
+                    : "border-transparent text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-subtle)] hover:text-[var(--ve-text-primary)]"
                 }`}
               >
                 <button type="button" onClick={() => setActiveTab(tab.id)}>
@@ -325,16 +332,36 @@ export function App() {
                 <p className="mt-1.5 text-[var(--ve-text-muted)]">{t.noNotifications}</p>
               </div>
             )}
-            <span
-              data-testid="signed-in-user"
-              className="hidden border-l border-[var(--ve-border-default)] pl-2 font-medium sm:inline"
-            >
-              {meQuery.data.username}
-            </span>
-            <Button size="sm" variant="ghost" onClick={() => logoutMutation.mutate()}>
-              <LogOut className="h-3.5 w-3.5" />
-              {t.logoutButton}
-            </Button>
+            <div className="border-l border-[var(--ve-border-default)] pl-2">
+              <DropdownMenu
+                triggerLabel={meQuery.data.username}
+                trigger={
+                  <span className="inline-flex items-center gap-1.5">
+                    <User className="h-3.5 w-3.5 text-[var(--ve-text-muted)]" aria-hidden="true" />
+                    <span data-testid="signed-in-user">{meQuery.data.username}</span>
+                    <ChevronDown className="h-3.5 w-3.5 text-[var(--ve-text-muted)]" aria-hidden="true" />
+                  </span>
+                }
+                items={[
+                  {
+                    id: "overview",
+                    label: t.navOverview,
+                    onSelect: () => handleNav("overview", "navOverview"),
+                  },
+                  {
+                    id: "projects",
+                    label: t.navProjects,
+                    onSelect: () => handleNav("projects", "navProjects"),
+                  },
+                  {
+                    id: "logout",
+                    label: t.logoutButton,
+                    danger: true,
+                    onSelect: () => logoutMutation.mutate(),
+                  },
+                ]}
+              />
+            </div>
           </div>
         </header>
 

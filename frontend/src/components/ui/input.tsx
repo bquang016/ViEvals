@@ -12,9 +12,9 @@ export function Input({ className, hasError = false, mono = false, ...props }: I
     <input
       aria-invalid={hasError || undefined}
       className={cn(
-        "block h-9 w-full rounded-md border bg-[var(--ve-bg-elevated)] px-2.5 text-sm text-[var(--ve-text-primary)] placeholder:text-[var(--ve-text-muted)] disabled:cursor-not-allowed disabled:opacity-50",
+        "block h-9 w-full rounded-lg border bg-[var(--ve-bg-elevated)] px-3 text-[13px] text-[var(--ve-text-primary)] shadow-[var(--ve-shadow-xs)] transition-colors duration-150 placeholder:text-[var(--ve-text-muted)] hover:border-[var(--ve-border-strong)] disabled:cursor-not-allowed disabled:opacity-50",
         hasError
-          ? "border-rose-500 focus-visible:outline-rose-600"
+          ? "border-rose-500 focus:border-rose-500"
           : "border-[var(--ve-border-default)]",
         mono && "font-mono text-xs",
         className,
@@ -62,9 +62,9 @@ export function Textarea({ className, hasError = false, mono = false, ...props }
     <textarea
       aria-invalid={hasError || undefined}
       className={cn(
-        "block w-full rounded-md border bg-[var(--ve-bg-subtle)] p-2.5 text-sm text-[var(--ve-text-primary)] placeholder:text-[var(--ve-text-muted)] disabled:cursor-not-allowed disabled:opacity-50",
+        "block w-full rounded-lg border bg-[var(--ve-bg-elevated)] p-2.5 text-[13px] text-[var(--ve-text-primary)] shadow-[var(--ve-shadow-xs)] transition-colors duration-150 placeholder:text-[var(--ve-text-muted)] hover:border-[var(--ve-border-strong)] disabled:cursor-not-allowed disabled:opacity-50",
         hasError
-          ? "border-rose-500 focus-visible:outline-rose-600"
+          ? "border-rose-500 focus:border-rose-500"
           : "border-[var(--ve-border-default)]",
         mono && "font-mono text-xs",
         className,

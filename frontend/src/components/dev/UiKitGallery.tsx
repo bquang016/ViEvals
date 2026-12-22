@@ -16,9 +16,11 @@ import {
   PasswordInput,
   SearchableCombobox,
   Select,
+  SelectMenu,
   SemanticBadge,
   Textarea,
   Tooltip,
+  UiIcon,
   useToast,
 } from "../ui";
 
@@ -94,6 +96,7 @@ export function UiKitGallery() {
   const [selectedModel, setSelectedModel] = useState<string | null>("syn-deepseek-chat");
   const [checked, setChecked] = useState(true);
   const [tableLoading, setTableLoading] = useState(false);
+  const [selectedEnv, setSelectedEnv] = useState("test");
 
   return (
     <main
@@ -128,14 +131,14 @@ export function UiKitGallery() {
           }
         />
 
-        {/* Typography & Tokens */}
-        <Card className="space-y-3 p-4">
+        {/* Typography, 3-Tier Badges & Icon Optical Scale */}
+        <Card className="space-y-4 p-4">
           <div className="flex items-center gap-2 text-xs font-semibold">
-            <Layers className="h-4 w-4 text-[var(--ve-brand-primary)]" />
-            <span>Typography & Semantic Verdict Tokens (WCAG AA)</span>
+            <UiIcon icon={Layers} size="md" className="text-[var(--ve-text-muted)]" />
+            <span>Typography, 3-Tier Status Badges & Custom Popover Select</span>
           </div>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div className="space-y-1">
+            <div className="space-y-2">
               <p className="text-lg font-semibold">
                 Inter Variable — Tiêu đề tiếng Việt sắc nét (Đánh giá AI)
               </p>
@@ -146,15 +149,59 @@ export function UiKitGallery() {
               <p className="font-mono text-xs text-[var(--ve-text-muted)]">
                 IBM Plex Mono: sha256:9f86d081884c · corr_a1b2c3d4 · deepseek-chat
               </p>
+              <div className="pt-1">
+                <span className="mb-1 block text-[11px] font-medium text-[var(--ve-text-muted)]">
+                  Custom Popover SelectMenu (no native OS dropdown)
+                </span>
+                <SelectMenu
+                  ariaLabel="Sample environment"
+                  value={selectedEnv}
+                  onChange={setSelectedEnv}
+                  className="w-52"
+                  options={[
+                    { value: "test", label: "Test Environment" },
+                    { value: "staging", label: "Staging Environment" },
+                    { value: "production", label: "Production (Explicit Opt-in)" },
+                  ]}
+                />
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <SemanticBadge tone="pass">PASS</SemanticBadge>
-              <SemanticBadge tone="fail">FAIL</SemanticBadge>
-              <SemanticBadge tone="blocked">BLOCKED</SemanticBadge>
-              <SemanticBadge tone="not_evaluated">NOT_EVALUATED</SemanticBadge>
-              <SemanticBadge tone="uncertain">UNCERTAIN</SemanticBadge>
-              <SemanticBadge tone="running">RUNNING</SemanticBadge>
-              <SemanticBadge tone="neutral">NEUTRAL</SemanticBadge>
+            <div className="space-y-3">
+              <div>
+                <p className="mb-1.5 text-[11px] font-medium text-[var(--ve-text-muted)]">
+                  Tier 1 — Borderless Soft-Tint (Verdicts)
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <SemanticBadge tone="pass">PASS</SemanticBadge>
+                  <SemanticBadge tone="fail">FAIL</SemanticBadge>
+                  <SemanticBadge tone="blocked">BLOCKED</SemanticBadge>
+                  <SemanticBadge tone="not_evaluated">NOT_EVALUATED</SemanticBadge>
+                  <SemanticBadge tone="uncertain">UNCERTAIN</SemanticBadge>
+                  <SemanticBadge tone="running">RUNNING</SemanticBadge>
+                </div>
+              </div>
+              <div>
+                <p className="mb-1.5 text-[11px] font-medium text-[var(--ve-text-muted)]">
+                  Tier 2 — Dot + Plain Text (Operational Status)
+                </p>
+                <div className="flex flex-wrap items-center gap-4">
+                  <SemanticBadge tone="pass" variant="dot">Ready</SemanticBadge>
+                  <SemanticBadge tone="running" variant="dot">Running</SemanticBadge>
+                  <SemanticBadge tone="blocked" variant="dot">Degraded</SemanticBadge>
+                  <SemanticBadge tone="fail" variant="dot">Error</SemanticBadge>
+                </div>
+              </div>
+              <div>
+                <p className="mb-1.5 text-[11px] font-medium text-[var(--ve-text-muted)]">
+                  Tier 3 — Neutral Hairline Outline + Dot (Tags & Classifications)
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <SemanticBadge tone="neutral" variant="outline">internal</SemanticBadge>
+                  <SemanticBadge tone="running" variant="outline">chatbot</SemanticBadge>
+                  <SemanticBadge tone="uncertain" variant="outline">langflow</SemanticBadge>
+                  <SemanticBadge tone="blocked" variant="outline">production</SemanticBadge>
+                </div>
+              </div>
             </div>
           </div>
         </Card>
@@ -165,6 +212,9 @@ export function UiKitGallery() {
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="primary" size="sm">
               Primary
+            </Button>
+            <Button variant="accent" size="sm">
+              Accent
             </Button>
             <Button variant="secondary" size="sm">
               Secondary
@@ -191,7 +241,7 @@ export function UiKitGallery() {
               triggerLabel="Sample actions menu"
               trigger={
                 <span className="inline-flex items-center gap-1">
-                  Menu <ChevronDown className="h-3.5 w-3.5" />
+                  Menu <UiIcon icon={ChevronDown} size="sm" className="text-[var(--ve-text-muted)]" />
                 </span>
               }
               items={[
@@ -221,9 +271,9 @@ export function UiKitGallery() {
             <Tooltip content="Self-hosted Inter + IBM Plex Mono · Zero CDN calls">
               <span
                 tabIndex={0}
-                className="inline-flex items-center gap-1 rounded border border-[var(--ve-border-default)] px-2 py-1 text-xs"
+                className="inline-flex h-8 cursor-default items-center gap-1.5 rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] px-2.5 text-xs font-medium text-[var(--ve-text-secondary)] shadow-[var(--ve-shadow-xs)]"
               >
-                <Info className="h-3.5 w-3.5" /> Hover/Focus Tooltip
+                <UiIcon icon={Info} size="sm" className="text-[var(--ve-text-muted)]" /> Hover/Focus Tooltip
               </span>
             </Tooltip>
           </div>

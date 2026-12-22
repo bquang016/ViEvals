@@ -166,7 +166,10 @@ export function TargetsView() {
       colHelper.accessor("environment", {
         header: t.environment,
         cell: (info) => (
-          <SemanticBadge tone={info.getValue() === "production" ? "blocked" : "neutral"}>
+          <SemanticBadge
+            tone={info.getValue() === "production" ? "blocked" : "neutral"}
+            variant="outline"
+          >
             {info.getValue()}
           </SemanticBadge>
         ),

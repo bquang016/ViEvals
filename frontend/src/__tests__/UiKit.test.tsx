@@ -13,6 +13,7 @@ import {
   ModalDialog,
   PasswordInput,
   SearchableCombobox,
+  SelectMenu,
   SemanticBadge,
   ToastProvider,
   Tooltip,
@@ -103,6 +104,16 @@ describe("Phase 2.1 UI Kit Primitives & Shared Components", () => {
     fireEvent.change(searchInput, { target: { value: "reasoner" } });
     fireEvent.click(screen.getByRole("button", { name: "Select" }));
     expect(onSelect).toHaveBeenCalledWith("deepseek-reasoner");
+
+    // Keyboard navigation (R05): Escape clears query, ArrowDown skips disabled, Enter selects
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect(searchInput).toHaveValue("");
+    fireEvent.keyDown(searchInput, { key: "ArrowDown" });
+    fireEvent.keyDown(searchInput, { key: "ArrowDown" });
+    expect(searchInput).toHaveAttribute("aria-controls");
+    expect(searchInput).toHaveAttribute("aria-activedescendant");
+    fireEvent.keyDown(searchInput, { key: "Enter" });
+    expect(onSelect).toHaveBeenLastCalledWith("deepseek-reasoner");
   });
 
   it("opens and closes ModalDialog and Drawer via Escape key and close button", () => {
@@ -175,8 +186,8 @@ describe("Phase 2.1 UI Kit Primitives & Shared Components", () => {
       <div>
         <PageHeader title="Shared Header" subtitle="Subheading" />
         <SemanticBadge tone="pass">Pass</SemanticBadge>
-        <SemanticBadge tone="fail">Fail</SemanticBadge>
-        <SemanticBadge tone="blocked">Blocked</SemanticBadge>
+        <SemanticBadge tone="fail" variant="dot">Error</SemanticBadge>
+        <SemanticBadge tone="blocked" variant="outline">Production</SemanticBadge>
         <SemanticBadge tone="not_evaluated">Not Evaluated</SemanticBadge>
         <SemanticBadge tone="uncertain">Uncertain</SemanticBadge>
         <SemanticBadge tone="running">Running</SemanticBadge>
@@ -189,9 +200,48 @@ describe("Phase 2.1 UI Kit Primitives & Shared Components", () => {
 
     expect(screen.getByText("Shared Header")).toBeInTheDocument();
     expect(screen.getByText("Pass")).toBeInTheDocument();
+    expect(screen.getByText("Error")).toBeInTheDocument();
+    expect(screen.getByText("Production")).toBeInTheDocument();
     expect(screen.getByText("Uncertain")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("Something failed");
     expect(screen.getByText("Empty title")).toBeInTheDocument();
+  });
+
+  it("opens custom SelectMenu popover and supports keyboard navigation + focus restoration", () => {
+    const onChange = vi.fn();
+    render(
+      <SelectMenu
+        ariaLabel="Choose environment"
+        value="test"
+        onChange={onChange}
+        options={[
+          { value: "test", label: "Test" },
+          { value: "staging", label: "Staging" },
+          { value: "disabled-env", label: "Disabled Env", disabled: true },
+        ]}
+      />,
+    );
+
+    const trigger = screen.getByRole("combobox", { name: "Choose environment" });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("button", { name: "Staging" }));
+    expect(onChange).toHaveBeenCalledWith("staging");
+
+    // Keyboard open, ArrowDown, Enter, and Escape focus restoration (R05)
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(trigger).toHaveAttribute("aria-controls");
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    expect(onChange).toHaveBeenLastCalledWith("staging");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(document.activeElement).toBe(trigger);
   });
 
   it("supports DataTable loading, empty state, and keyboard/mouse row activation", () => {

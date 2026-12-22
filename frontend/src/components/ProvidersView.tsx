@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { HeartPulse, Plus, RefreshCw } from "lucide-react";
+import { HeartPulse, MoreHorizontal, Plus, RefreshCw } from "lucide-react";
 import { useMemo, useState } from "react";
 import { apiClient, normalizeApiError } from "../api/client";
 import type { components } from "../api/schema";
@@ -10,6 +10,7 @@ import { DataTable, ErrorBanner, PageHeader } from "./shared";
 import {
   Button,
   Card,
+  DropdownMenu,
   FormField,
   Input,
   ModalDialog,
@@ -232,6 +233,7 @@ export function ProvidersView() {
         header: "Health",
         cell: (info) => (
           <SemanticBadge
+            variant="dot"
             tone={
               info.getValue() === "healthy"
                 ? "pass"
@@ -325,9 +327,32 @@ export function ProvidersView() {
                     <HeartPulse className="h-3.5 w-3.5" />
                     {t.healthCheck}
                   </Button>
-                  <Button size="sm" variant="ghost" onClick={() => setFeeModalOpen(true)}>
-                    Probe
-                  </Button>
+                  <DropdownMenu
+                    triggerLabel={`More actions for ${selectedProvider.name}`}
+                    trigger={<MoreHorizontal className="h-4 w-4 text-[var(--ve-text-secondary)]" aria-hidden="true" />}
+                    items={[
+                      {
+                        id: "refresh",
+                        label: t.refreshModels,
+                        onSelect: () => refreshModelsMutation.mutate(selectedProvider.id),
+                      },
+                      {
+                        id: "health",
+                        label: `${t.healthCheck} (Model List)`,
+                        onSelect: () =>
+                          healthCheckMutation.mutate({
+                            providerId: selectedProvider.id,
+                            mode: "model_list",
+                            feeAck: false,
+                          }),
+                      },
+                      {
+                        id: "probe",
+                        label: "Minimal Inference Probe",
+                        onSelect: () => setFeeModalOpen(true),
+                      },
+                    ]}
+                  />
                 </div>
               </div>
 

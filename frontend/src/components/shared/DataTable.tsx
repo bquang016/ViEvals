@@ -4,7 +4,7 @@ import {
   useReactTable,
   type ColumnDef,
 } from "@tanstack/react-table";
-import { Card, cn } from "../ui";
+import { cn } from "../ui";
 
 export interface DataTableProps<TData> {
   data: TData[];
@@ -39,9 +39,14 @@ export function DataTable<TData>({
   });
 
   return (
-    <Card className={cn("overflow-hidden", className)}>
-      <table className="w-full border-collapse text-left text-xs">
-        <thead className="border-b border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] text-[var(--ve-text-muted)]">
+    <div
+      className={cn(
+        "overflow-hidden rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)]",
+        className,
+      )}
+    >
+      <table className="w-full border-collapse text-left text-[13px]">
+        <thead className="border-b border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] text-xs font-medium text-[var(--ve-text-muted)]">
           {table.getHeaderGroups().map((hg) => (
             <tr key={hg.id} className="h-[var(--ve-row-header)]">
               {hg.headers.map((header) => (
@@ -93,9 +98,9 @@ export function DataTable<TData>({
                   tabIndex={onRowClick ? 0 : undefined}
                   data-selected={isSelected ? "true" : undefined}
                   className={cn(
-                    "h-[var(--ve-row-data)] transition-colors hover:bg-[var(--ve-bg-subtle)]",
+                    "h-[var(--ve-row-data)] transition-colors duration-100 hover:bg-[var(--ve-bg-subtle)]",
                     onRowClick && "cursor-pointer",
-                    isSelected && "bg-blue-50/70 dark:bg-blue-950/30",
+                    isSelected && "bg-[var(--ve-bg-muted)]/75",
                   )}
                 >
                   {row.getVisibleCells().map((cell) => (
@@ -109,6 +114,6 @@ export function DataTable<TData>({
           )}
         </tbody>
       </table>
-    </Card>
+    </div>
   );
 }

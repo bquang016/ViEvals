@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { Archive, FileJson, Plus, Shield } from "lucide-react";
+import { FileJson, MoreHorizontal, Plus, Shield } from "lucide-react";
 import { useMemo, useState } from "react";
 import { apiClient, normalizeApiError } from "../api/client";
 import type { components } from "../api/schema";
@@ -9,6 +9,7 @@ import { useAppStore } from "../store/useAppStore";
 import { DataTable, ErrorBanner, PageHeader } from "./shared";
 import {
   Button,
+  DropdownMenu,
   FormField,
   Input,
   ModalDialog,
@@ -247,7 +248,11 @@ export function ProjectsView() {
       }),
       colHelper.accessor("data_classification", {
         header: t.dataClassification,
-        cell: (info) => <SemanticBadge tone="neutral">{info.getValue()}</SemanticBadge>,
+        cell: (info) => (
+          <SemanticBadge tone="neutral" variant="outline">
+            {info.getValue()}
+          </SemanticBadge>
+        ),
       }),
       colHelper.accessor("target_count", {
         header: "Targets",
@@ -261,7 +266,7 @@ export function ProjectsView() {
         id: "actions",
         header: "",
         cell: (info) => (
-          <div className="flex justify-end gap-1.5">
+          <div className="flex items-center justify-end gap-1.5">
             <Button
               size="sm"
               variant="secondary"
@@ -270,14 +275,37 @@ export function ProjectsView() {
               <Shield className="h-3.5 w-3.5" />
               Allowlist
             </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => archiveMutation.mutate(info.row.original.id)}
-            >
-              <Archive className="h-3.5 w-3.5" />
-              {t.archiveProject}
-            </Button>
+            <DropdownMenu
+              triggerLabel={`Actions for ${info.row.original.name}`}
+              trigger={<MoreHorizontal className="h-4 w-4 text-[var(--ve-text-secondary)]" aria-hidden="true" />}
+              items={[
+                {
+                  id: "open-targets",
+                  label: t.navTargets,
+                  onSelect: () => {
+                    setActiveProjectId(info.row.original.id);
+                    openTab({
+                      id: "targets",
+                      kind: "targets",
+                      titleKey: "navTargets",
+                      projectId: info.row.original.id,
+                      closable: true,
+                    });
+                  },
+                },
+                {
+                  id: "allowlist",
+                  label: "Provider Allowlist",
+                  onSelect: () => setAllowlistProjectId(info.row.original.id),
+                },
+                {
+                  id: "archive",
+                  label: t.archiveProject,
+                  danger: true,
+                  onSelect: () => archiveMutation.mutate(info.row.original.id),
+                },
+              ]}
+            />
           </div>
         ),
       }),

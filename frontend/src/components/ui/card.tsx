@@ -11,7 +11,7 @@ export function Card({
   return (
     <div
       className={cn(
-        "rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)]",
+        "rounded-xl border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] shadow-[var(--ve-shadow-xs)]",
         className,
       )}
     >

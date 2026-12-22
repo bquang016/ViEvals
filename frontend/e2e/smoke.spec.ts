@@ -36,6 +36,28 @@ test("Phase 2.1 UI Kit: /dev/ui-kit availability matches build mode and makes ze
       els.map((el) => (el as HTMLOptionElement).value),
     );
     expect(options).toEqual(["system", "light"]);
+
+    // R05 keyboard & ARIA verification on SelectMenu
+    const envMenu = page.getByRole("combobox", { name: "Sample environment" });
+    await envMenu.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(envMenu).toHaveAttribute("aria-expanded", "true");
+    await expect(envMenu).toHaveAttribute("aria-controls", /.+/);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(envMenu).toHaveAttribute("aria-expanded", "false");
+    await expect(envMenu).toContainText("Staging Environment");
+    await expect(envMenu).toBeFocused();
+
+    // R05 keyboard & ARIA verification on SearchableCombobox
+    const modelCombo = page.getByRole("combobox", { name: "Gallery model selector" });
+    await modelCombo.focus();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await expect(modelCombo).toHaveAttribute("aria-controls", /.+/);
+    await expect(modelCombo).toHaveAttribute("aria-activedescendant", /.+/);
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("Selected: syn-deepseek-reasoner")).toBeVisible();
   }
 
   expect(externalRequests).toEqual([]);
@@ -108,7 +130,9 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await page.fill('input[name="project_name"]', "E2E FoodGo Project");
   await page.fill('input[name="project_slug"]', uniqueSlug);
   await page.locator('button[type="submit"]').click();
-  await expect(page.getByRole("button", { name: "E2E FoodGo Project" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "E2E FoodGo Project", exact: true }),
+  ).toBeVisible();
 
   // 6) Open Targets IDE Tab & create synthetic REST target
   await page.getByTestId("nav-targets").click();

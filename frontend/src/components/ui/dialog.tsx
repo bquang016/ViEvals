@@ -23,10 +23,10 @@ export function ModalDialog({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-[1px]" />
+        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-[2px]" />
         <DialogPrimitive.Content
           className={cn(
-            "fixed top-1/2 left-1/2 z-50 w-full max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-5 text-[var(--ve-text-primary)] shadow-lg",
+            "fixed top-1/2 left-1/2 z-50 w-full max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-xl border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-5 text-[var(--ve-text-primary)] shadow-[var(--ve-shadow-lg)]",
             className,
           )}
         >
