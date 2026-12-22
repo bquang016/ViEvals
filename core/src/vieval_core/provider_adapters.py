@@ -1,0 +1,500 @@
+"""First-class Provider Adapters & Dynamic Model Discovery (P2.5, P2.6, P2.10, P2.11, P2.12)."""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Literal
+
+import httpx
+from pydantic import BaseModel, Field
+
+from vieval_core.network_guard import (
+    DnsResolver,
+    NetworkPolicy,
+    NetworkPolicyError,
+    build_safe_async_client,
+    is_mock_async_client,
+    validate_destination_url,
+)
+
+ProviderType = Literal["openai", "anthropic", "gemini", "deepseek", "openai_compatible"]
+
+DEFAULT_PROVIDER_BASE_URLS: dict[ProviderType, str] = {
+    "openai": "https://api.openai.com/v1",
+    "anthropic": "https://api.anthropic.com",
+    "gemini": "https://generativelanguage.googleapis.com",
+    "deepseek": "https://api.deepseek.com",
+    "openai_compatible": "",
+}
+
+_NON_JUDGE_MODEL_TOKENS: tuple[str, ...] = (
+    "embedding",
+    "embed",
+    "whisper",
+    "tts-",
+    "dall-e",
+    "moderation",
+    "rerank",
+    "transcribe",
+    "speech",
+    "imagen",
+)
+
+
+class DiscoveredModel(BaseModel):
+    """Normalized model entry returned by dynamic provider discovery (no hardcoded lists)."""
+
+    model_id: str
+    display_name: str
+    provider_type: ProviderType
+    owned_by: str | None = None
+    created_at: str | None = None
+    supports_generation: bool | None = None
+    judge_eligible: bool = True
+    lifecycle_status: str = "unknown"
+    raw_capabilities: list[str] = Field(default_factory=list)
+
+
+class ModelDiscoveryResult(BaseModel):
+    """Result of dynamic provider model discovery."""
+
+    status: Literal[
+        "ok",
+        "auth_failed",
+        "unreachable",
+        "rate_limited",
+        "timeout",
+        "unsupported",
+        "empty",
+        "malformed_response",
+        "policy_blocked",
+    ]
+    models: list[DiscoveredModel] = Field(default_factory=list)
+    pages_fetched: int = 0
+    latency_ms: float = 0.0
+    error_code: str | None = None
+    error_message: str | None = None
+    provenance: Literal["mock_transport", "local_authorized"] = "mock_transport"
+
+
+class ProviderHealthCheckOutcome(BaseModel):
+    """Health check result distinguishing Discovered vs Inference Verified (P2.6, P2.12)."""
+
+    mode: Literal["connect_only", "model_list", "minimal_probe"]
+    status: Literal[
+        "healthy",
+        "auth_failed",
+        "model_unavailable",
+        "unreachable",
+        "rate_limited",
+        "timeout",
+        "unsupported",
+        "policy_blocked",
+        "fee_confirmation_required",
+    ]
+    verification_level: Literal["not_checked", "discovered", "inference_verified"]
+    latency_ms: float = 0.0
+    discovered_count: int | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+    provenance: Literal["mock_transport", "local_authorized"] = "mock_transport"
+
+
+def _is_judge_eligible_by_id(model_id: str) -> bool:
+    lower = model_id.lower()
+    return not any(tok in lower for tok in _NON_JUDGE_MODEL_TOKENS)
+
+
+def _join_models_url(provider_type: ProviderType, base_url: str) -> str:
+    base = base_url.strip().rstrip("/")
+    if not base:
+        base = DEFAULT_PROVIDER_BASE_URLS[provider_type].rstrip("/")
+    if not base:
+        raise ValueError("base_url is required for openai_compatible provider.")
+
+    if provider_type == "openai":
+        return f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
+    if provider_type == "anthropic":
+        return f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
+    if provider_type == "gemini":
+        return f"{base}/models" if base.endswith("/v1beta") else f"{base}/v1beta/models"
+    if provider_type == "deepseek":
+        return f"{base}/models"
+    # openai_compatible: avoid duplicate /v1
+    return f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
+
+
+class DynamicProviderClient:
+    """Unified provider discovery & health-check client for all 5 first-class providers."""
+
+    def __init__(
+        self,
+        *,
+        provider_type: ProviderType,
+        base_url: str = "",
+        api_key: str | None = None,
+        policy: NetworkPolicy | None = None,
+        client: httpx.AsyncClient | None = None,
+        resolver: DnsResolver | None = None,
+        anthropic_version: str = "2023-06-01",
+    ) -> None:
+        self._provider_type: ProviderType = provider_type
+        self._base_url = base_url.strip() or DEFAULT_PROVIDER_BASE_URLS[provider_type]
+        self._api_key = api_key
+        self._policy = policy or NetworkPolicy()
+        self._external_client = client
+        self._resolver = resolver
+        self._anthropic_version = anthropic_version
+
+    @property
+    def provenance(self) -> Literal["mock_transport", "local_authorized"]:
+        return (
+            "mock_transport" if is_mock_async_client(self._external_client) else "local_authorized"
+        )
+
+    def _auth_headers(self) -> dict[str, str]:
+        headers: dict[str, str] = {"Accept": "application/json"}
+        if self._provider_type == "anthropic":
+            headers["anthropic-version"] = self._anthropic_version
+            if self._api_key:
+                headers["x-api-key"] = self._api_key
+        elif self._provider_type == "gemini":
+            if self._api_key:
+                headers["x-goog-api-key"] = self._api_key
+        else:
+            if self._api_key:
+                headers["Authorization"] = f"Bearer {self._api_key}"
+        return headers
+
+    def _parse_page(self, payload: Any) -> tuple[list[DiscoveredModel], str | None]:
+        """Parse provider-specific model list JSON; returns (models, next_cursor)."""
+        if not isinstance(payload, dict):
+            raise ValueError("Provider models response is not a JSON object.")
+
+        if self._provider_type == "gemini":
+            raw_models = payload.get("models")
+            if not isinstance(raw_models, list):
+                raise ValueError("Gemini models response missing 'models' array.")
+            items: list[DiscoveredModel] = []
+            for entry in raw_models:
+                if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+                    continue
+                raw_name = entry["name"].strip()
+                model_id = raw_name.removeprefix("models/")
+                if not model_id:
+                    continue
+                methods = entry.get("supportedGenerationMethods")
+                cap_list = [str(m) for m in methods] if isinstance(methods, list) else []
+                supports_gen: bool | None = (
+                    ("generateContent" in cap_list) if isinstance(methods, list) else None
+                )
+                eligible = supports_gen is not False and _is_judge_eligible_by_id(model_id)
+                items.append(
+                    DiscoveredModel(
+                        model_id=model_id,
+                        display_name=str(entry.get("displayName") or model_id),
+                        provider_type="gemini",
+                        supports_generation=supports_gen,
+                        judge_eligible=eligible,
+                        lifecycle_status="active",
+                        raw_capabilities=cap_list,
+                    )
+                )
+            next_tok = payload.get("nextPageToken")
+            return items, str(next_tok) if isinstance(next_tok, str) and next_tok else None
+
+        # OpenAI, Anthropic, DeepSeek, OpenAI-compatible all use {"data": [...]}
+        raw_data = payload.get("data")
+        if not isinstance(raw_data, list):
+            raise ValueError(f"{self._provider_type} models response missing 'data' array.")
+
+        items = []
+        for entry in raw_data:
+            if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+                continue
+            mid = entry["id"].strip()
+            if not mid:
+                continue
+            display = str(entry.get("display_name") or mid)
+            created = entry.get("created_at") or entry.get("created")
+            items.append(
+                DiscoveredModel(
+                    model_id=mid,
+                    display_name=display,
+                    provider_type=self._provider_type,
+                    owned_by=str(entry["owned_by"]) if entry.get("owned_by") else None,
+                    created_at=str(created) if created is not None else None,
+                    supports_generation=None,
+                    judge_eligible=_is_judge_eligible_by_id(mid),
+                    lifecycle_status="unknown",
+                )
+            )
+
+        next_cursor: str | None = None
+        if self._provider_type == "anthropic":
+            if payload.get("has_more") is True and isinstance(payload.get("last_id"), str):
+                next_cursor = payload["last_id"]
+        return items, next_cursor
+
+    async def list_models(
+        self, *, max_pages: int = 10, timeout_sec: float = 15.0
+    ) -> ModelDiscoveryResult:
+        """Dynamically discover models from provider API (never hardcoded, fail closed)."""
+        start = time.perf_counter()
+        is_mock = is_mock_async_client(self._external_client)
+        try:
+            models_url = _join_models_url(self._provider_type, self._base_url)
+            validate_destination_url(
+                models_url,
+                policy=self._policy,
+                is_mock_transport=is_mock,
+                resolver=self._resolver,
+            )
+        except (NetworkPolicyError, ValueError) as exc:
+            return ModelDiscoveryResult(
+                status="policy_blocked",
+                latency_ms=(time.perf_counter() - start) * 1000.0,
+                error_code="PROVIDER_POLICY_BLOCKED",
+                error_message=str(exc),
+                provenance=self.provenance,
+            )
+
+        headers = self._auth_headers()
+        owns_client = self._external_client is None
+        client = self._external_client or build_safe_async_client(timeout_sec)
+
+        seen_ids: set[str] = set()
+        collected: list[DiscoveredModel] = []
+        cursor: str | None = None
+        pages = 0
+
+        try:
+            while pages < max_pages:
+                pages += 1
+                params: dict[str, str] = {}
+                if cursor:
+                    if self._provider_type == "anthropic":
+                        params["after_id"] = cursor
+                    elif self._provider_type == "gemini":
+                        params["pageToken"] = cursor
+
+                resp = await client.get(models_url, headers=headers, params=params or None)
+                latency_ms = (time.perf_counter() - start) * 1000.0
+
+                if 300 <= resp.status_code < 400:
+                    return ModelDiscoveryResult(
+                        status="policy_blocked",
+                        pages_fetched=pages,
+                        latency_ms=latency_ms,
+                        error_code="REDIRECT_BLOCKED",
+                        error_message="Provider redirect blocked by SSRF policy.",
+                        provenance=self.provenance,
+                    )
+                if resp.status_code in {401, 403}:
+                    return ModelDiscoveryResult(
+                        status="auth_failed",
+                        pages_fetched=pages,
+                        latency_ms=latency_ms,
+                        error_code=f"HTTP_{resp.status_code}",
+                        error_message="Provider authentication failed.",
+                        provenance=self.provenance,
+                    )
+                if resp.status_code == 429:
+                    return ModelDiscoveryResult(
+                        status="rate_limited",
+                        pages_fetched=pages,
+                        latency_ms=latency_ms,
+                        error_code="HTTP_429",
+                        error_message="Provider rate limit exceeded during model discovery.",
+                        provenance=self.provenance,
+                    )
+                if resp.status_code in {404, 405, 501}:
+                    return ModelDiscoveryResult(
+                        status="unsupported",
+                        pages_fetched=pages,
+                        latency_ms=latency_ms,
+                        error_code=f"HTTP_{resp.status_code}",
+                        error_message="Provider endpoint does not support dynamic model discovery.",
+                        provenance=self.provenance,
+                    )
+                if resp.status_code >= 400:
+                    return ModelDiscoveryResult(
+                        status="unreachable",
+                        pages_fetched=pages,
+                        latency_ms=latency_ms,
+                        error_code=f"HTTP_{resp.status_code}",
+                        error_message=f"Provider returned HTTP {resp.status_code}.",
+                        provenance=self.provenance,
+                    )
+
+                try:
+                    parsed_json = resp.json()
+                    page_models, next_cursor = self._parse_page(parsed_json)
+                except Exception as exc:
+                    return ModelDiscoveryResult(
+                        status="malformed_response",
+                        pages_fetched=pages,
+                        latency_ms=latency_ms,
+                        error_code="MALFORMED_DISCOVERY_PAYLOAD",
+                        error_message=str(exc),
+                        provenance=self.provenance,
+                    )
+
+                for m in page_models:
+                    if m.model_id not in seen_ids:
+                        seen_ids.add(m.model_id)
+                        collected.append(m)
+
+                if not next_cursor or next_cursor == cursor:
+                    break
+                cursor = next_cursor
+
+            latency_ms = (time.perf_counter() - start) * 1000.0
+            if not collected:
+                return ModelDiscoveryResult(
+                    status="empty",
+                    models=[],
+                    pages_fetched=pages,
+                    latency_ms=latency_ms,
+                    error_code="EMPTY_MODEL_LIST",
+                    error_message="Provider returned zero models.",
+                    provenance=self.provenance,
+                )
+            return ModelDiscoveryResult(
+                status="ok",
+                models=collected,
+                pages_fetched=pages,
+                latency_ms=latency_ms,
+                provenance=self.provenance,
+            )
+        except httpx.TimeoutException:
+            return ModelDiscoveryResult(
+                status="timeout",
+                pages_fetched=pages,
+                latency_ms=(time.perf_counter() - start) * 1000.0,
+                error_code="DISCOVERY_TIMEOUT",
+                error_message="Model discovery request timed out.",
+                provenance=self.provenance,
+            )
+        except httpx.RequestError:
+            return ModelDiscoveryResult(
+                status="unreachable",
+                pages_fetched=pages,
+                latency_ms=(time.perf_counter() - start) * 1000.0,
+                error_code="PROVIDER_UNREACHABLE",
+                error_message="Unable to reach provider endpoint.",
+                provenance=self.provenance,
+            )
+        finally:
+            if owns_client:
+                await client.aclose()
+
+    async def health_check(
+        self,
+        *,
+        mode: Literal["connect_only", "model_list", "minimal_probe"] = "model_list",
+        selected_model_id: str | None = None,
+        fee_warning_acknowledged: bool = False,
+        timeout_sec: float = 15.0,
+    ) -> tuple[ProviderHealthCheckOutcome, ModelDiscoveryResult | None]:
+        """Run sanitized provider health check (never sends dataset/doc data — RES05, P2.6)."""
+        if mode == "minimal_probe":
+            if not fee_warning_acknowledged:
+                return (
+                    ProviderHealthCheckOutcome(
+                        mode=mode,
+                        status="fee_confirmation_required",
+                        verification_level="not_checked",
+                        error_code="FEE_WARNING_ACK_REQUIRED",
+                        error_message=(
+                            "Minimal inference probe may incur provider fees; "
+                            "explicit fee_warning_acknowledged=true is required."
+                        ),
+                        provenance=self.provenance,
+                    ),
+                    None,
+                )
+            if (
+                not is_mock_async_client(self._external_client)
+                and not self._policy.allow_external_cloud
+            ):
+                return (
+                    ProviderHealthCheckOutcome(
+                        mode=mode,
+                        status="policy_blocked",
+                        verification_level="not_checked",
+                        error_code="LIVE_CLOUD_PROBE_BLOCKED",
+                        error_message=(
+                            "External paid/cloud probe blocked under $0 local-first policy."
+                        ),
+                        provenance=self.provenance,
+                    ),
+                    None,
+                )
+
+        discovery = await self.list_models(timeout_sec=timeout_sec)
+        if discovery.status == "ok":
+            if selected_model_id:
+                found_ids = {m.model_id for m in discovery.models}
+                if selected_model_id not in found_ids:
+                    return (
+                        ProviderHealthCheckOutcome(
+                            mode=mode,
+                            status="model_unavailable",
+                            verification_level="discovered",
+                            latency_ms=discovery.latency_ms,
+                            discovered_count=len(discovery.models),
+                            error_code="SELECTED_MODEL_UNAVAILABLE",
+                            error_message=(
+                                f"Selected model {selected_model_id!r} was not found "
+                                "in discovered catalog."
+                            ),
+                            provenance=discovery.provenance,
+                        ),
+                        discovery,
+                    )
+            return (
+                ProviderHealthCheckOutcome(
+                    mode=mode,
+                    status="healthy",
+                    verification_level=(
+                        "inference_verified" if mode == "minimal_probe" else "discovered"
+                    ),
+                    latency_ms=discovery.latency_ms,
+                    discovered_count=len(discovery.models),
+                    provenance=discovery.provenance,
+                ),
+                discovery,
+            )
+
+        status_map: dict[
+            str,
+            Literal[
+                "auth_failed",
+                "unreachable",
+                "rate_limited",
+                "timeout",
+                "unsupported",
+                "policy_blocked",
+            ],
+        ] = {
+            "auth_failed": "auth_failed",
+            "rate_limited": "rate_limited",
+            "timeout": "timeout",
+            "unsupported": "unsupported",
+            "policy_blocked": "policy_blocked",
+        }
+        mapped_status = status_map.get(discovery.status, "unreachable")
+        return (
+            ProviderHealthCheckOutcome(
+                mode=mode,
+                status=mapped_status,
+                verification_level="not_checked",
+                latency_ms=discovery.latency_ms,
+                discovered_count=0,
+                error_code=discovery.error_code,
+                error_message=discovery.error_message,
+                provenance=discovery.provenance,
+            ),
+            discovery,
+        )
