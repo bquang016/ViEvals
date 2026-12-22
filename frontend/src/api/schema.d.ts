@@ -192,7 +192,7 @@ export interface paths {
         put?: never;
         /**
          * Preview Project Import
-         * @description Validate project JSON config import before commit (UX05, P2.2, P2-AC07).
+         * @description Validate project JSON config import before commit (UX05, P2.2, P2-AC07, M03/M04).
          */
         post: operations["preview_project_import_api_v1_projects_import_preview_post"];
         delete?: never;
@@ -212,7 +212,7 @@ export interface paths {
         put?: never;
         /**
          * Commit Project Import
-         * @description Create project + initial target versions from validated JSON config (fail closed).
+         * @description Create project + initial target versions from validated JSON config atomically.
          */
         post: operations["commit_project_import_api_v1_projects_import_commit_post"];
         delete?: never;
@@ -502,7 +502,7 @@ export interface paths {
         put?: never;
         /**
          * Run Provider Health Check
-         * @description Run sanitized health check & append history; enforces fee warning and $0 guard (P2.6).
+         * @description Run sanitized health check & append history; enforces fee warning and $0 guard.
          */
         post: operations["run_provider_health_check_api_v1_providers__provider_id__health_check_post"];
         delete?: never;

@@ -18,6 +18,7 @@ import {
   SearchableCombobox,
   Select,
   SemanticBadge,
+  useToast,
 } from "./ui";
 
 type ProviderRow = components["schemas"]["ProviderProfileResponse"];
@@ -27,12 +28,26 @@ const colHelper = createColumnHelper<ProviderRow>();
 export function ProvidersView() {
   const queryClient = useQueryClient();
   const { locale } = useAppStore();
+  const { pushToast } = useToast();
   const t = messages[locale];
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [disableConfirmOpen, setDisableConfirmOpen] = useState(false);
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
   const [feeModalOpen, setFeeModalOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [editName, setEditName] = useState("");
+  const [editBaseUrl, setEditBaseUrl] = useState("");
+  const [editDataCls, setEditDataCls] = useState<
+    "local_only" | "internal_approved" | "external_restricted"
+  >("local_only");
+  const [editSecretSource, setEditSecretSource] = useState<
+    "unchanged" | "none" | "encrypted_db" | "env_ref"
+  >("unchanged");
+  const [editApiKey, setEditApiKey] = useState("");
+  const [editEnvVar, setEditEnvVar] = useState("");
 
   const [name, setName] = useState("");
   const [providerType, setProviderType] = useState<ProviderType>("deepseek");
@@ -144,6 +159,72 @@ export function ProvidersView() {
       return data;
     },
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["providers"] });
+    },
+    onError: (err: unknown) => {
+      const norm = normalizeApiError(err);
+      setErrorMsg(`${norm.code}: ${norm.message}`);
+    },
+  });
+
+  const openEditProvider = (prov: ProviderRow) => {
+    setEditName(prov.name);
+    setEditBaseUrl(prov.base_url);
+    setEditDataCls(
+      (prov.data_classification as "local_only" | "internal_approved" | "external_restricted") ||
+        "local_only",
+    );
+    setEditSecretSource("unchanged");
+    setEditApiKey("");
+    setEditEnvVar("");
+    setEditOpen(true);
+    setErrorMsg(null);
+  };
+
+  const updateProviderMutation = useMutation({
+    mutationFn: async (body: components["schemas"]["ProviderProfileUpdateRequest"]) => {
+      if (!selectedProviderId) return null;
+      setErrorMsg(null);
+      const { data, error } = await apiClient.PATCH("/api/v1/providers/{provider_id}", {
+        params: { path: { provider_id: selectedProviderId } },
+        body,
+      });
+      if (error || !data) throw normalizeApiError(error);
+      return data;
+    },
+    onSuccess: (updated) => {
+      setEditOpen(false);
+      setDisableConfirmOpen(false);
+      setEditApiKey("");
+      setEditEnvVar("");
+      if (updated) {
+        pushToast({ tone: "success", title: updated.name, description: "Provider updated." });
+      }
+      void queryClient.invalidateQueries({ queryKey: ["providers"] });
+      void queryClient.invalidateQueries({ queryKey: ["provider-models", selectedProviderId] });
+      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+    },
+    onError: (err: unknown) => {
+      const norm = normalizeApiError(err);
+      setErrorMsg(`${norm.code}: ${norm.message}`);
+    },
+  });
+
+  const rotateKeyMutation = useMutation({
+    mutationFn: async (providerId: string) => {
+      setErrorMsg(null);
+      const { data, error } = await apiClient.POST("/api/v1/providers/{provider_id}/rotate-key", {
+        params: { path: { provider_id: providerId } },
+      });
+      if (error || !data) throw normalizeApiError(error);
+      return data;
+    },
+    onSuccess: (updated) => {
+      pushToast({
+        tone: "success",
+        title: "Key encryption rotated",
+        description: `${updated.name} (key v${updated.key_version})`,
+      });
       void queryClient.invalidateQueries({ queryKey: ["providers"] });
     },
     onError: (err: unknown) => {
@@ -297,7 +378,15 @@ export function ProvidersView() {
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ve-border-subtle)] pb-3">
                 <div>
-                  <h2 className="text-sm font-semibold">{selectedProvider.name}</h2>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-semibold">{selectedProvider.name}</h2>
+                    {!selectedProvider.is_enabled && (
+                      <SemanticBadge tone="blocked">Disabled</SemanticBadge>
+                    )}
+                    <SemanticBadge tone="neutral" variant="outline">
+                      {selectedProvider.data_classification}
+                    </SemanticBadge>
+                  </div>
                   <p className="font-mono text-[11px] text-[var(--ve-text-muted)]">
                     {selectedProvider.provider_type} · {selectedProvider.base_url}
                   </p>
@@ -307,6 +396,7 @@ export function ProvidersView() {
                     size="sm"
                     variant="secondary"
                     data-testid="refresh-models-btn"
+                    disabled={!selectedProvider.is_enabled}
                     onClick={() => refreshModelsMutation.mutate(selectedProvider.id)}
                     loading={refreshModelsMutation.isPending}
                   >
@@ -316,6 +406,7 @@ export function ProvidersView() {
                   <Button
                     size="sm"
                     variant="secondary"
+                    disabled={!selectedProvider.is_enabled}
                     onClick={() =>
                       healthCheckMutation.mutate({
                         providerId: selectedProvider.id,
@@ -332,13 +423,26 @@ export function ProvidersView() {
                     trigger={<MoreHorizontal className="h-4 w-4 text-[var(--ve-text-secondary)]" aria-hidden="true" />}
                     items={[
                       {
+                        id: "edit-provider",
+                        label: "Edit Profile / Key / Policy",
+                        onSelect: () => openEditProvider(selectedProvider),
+                      },
+                      {
+                        id: "rotate-key",
+                        label: "Rotate Key Encryption",
+                        disabled: selectedProvider.secret_source !== "encrypted_db",
+                        onSelect: () => rotateKeyMutation.mutate(selectedProvider.id),
+                      },
+                      {
                         id: "refresh",
                         label: t.refreshModels,
+                        disabled: !selectedProvider.is_enabled,
                         onSelect: () => refreshModelsMutation.mutate(selectedProvider.id),
                       },
                       {
                         id: "health",
                         label: `${t.healthCheck} (Model List)`,
+                        disabled: !selectedProvider.is_enabled,
                         onSelect: () =>
                           healthCheckMutation.mutate({
                             providerId: selectedProvider.id,
@@ -349,7 +453,22 @@ export function ProvidersView() {
                       {
                         id: "probe",
                         label: "Minimal Inference Probe",
+                        disabled: !selectedProvider.is_enabled,
                         onSelect: () => setFeeModalOpen(true),
+                      },
+                      {
+                        id: "toggle-enable",
+                        label: selectedProvider.is_enabled
+                          ? "Disable Provider"
+                          : "Enable Provider",
+                        danger: selectedProvider.is_enabled,
+                        onSelect: () => {
+                          if (selectedProvider.is_enabled) {
+                            setDisableConfirmOpen(true);
+                          } else {
+                            updateProviderMutation.mutate({ is_enabled: true });
+                          }
+                        },
                       },
                     ]}
                   />
@@ -503,6 +622,143 @@ export function ProvidersView() {
             </Button>
           </div>
         </form>
+      </ModalDialog>
+
+      <ModalDialog
+        open={editOpen}
+        onOpenChange={setEditOpen}
+        title="Edit Provider Profile"
+        description="Changing endpoint or credentials invalidates the cached model catalog."
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const payload: components["schemas"]["ProviderProfileUpdateRequest"] = {
+              name: editName,
+              base_url: editBaseUrl,
+              data_classification: editDataCls,
+            };
+            if (editSecretSource !== "unchanged") {
+              payload.secret_source = editSecretSource;
+              if (editSecretSource === "encrypted_db") {
+                payload.plaintext_api_key = editApiKey;
+              } else if (editSecretSource === "env_ref") {
+                payload.env_var_name = editEnvVar;
+              }
+            }
+            updateProviderMutation.mutate(payload);
+          }}
+          className="space-y-3"
+        >
+          <FormField label="Profile Name" htmlFor="edit-prov-name" required>
+            <Input
+              id="edit-prov-name"
+              name="edit_provider_name"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              required
+            />
+          </FormField>
+          <FormField label={t.baseUrl} htmlFor="edit-prov-url">
+            <Input
+              id="edit-prov-url"
+              mono
+              value={editBaseUrl}
+              onChange={(e) => setEditBaseUrl(e.target.value)}
+            />
+          </FormField>
+          <div className="grid grid-cols-2 gap-3">
+            <FormField label={t.dataClassification} htmlFor="edit-prov-cls">
+              <Select
+                id="edit-prov-cls"
+                className="w-full"
+                value={editDataCls}
+                onChange={(e) =>
+                  setEditDataCls(
+                    e.target.value as "local_only" | "internal_approved" | "external_restricted",
+                  )
+                }
+              >
+                <option value="local_only">local_only</option>
+                <option value="internal_approved">internal_approved</option>
+                <option value="external_restricted">external_restricted</option>
+              </Select>
+            </FormField>
+            <FormField label="Credentials" htmlFor="edit-prov-src">
+              <Select
+                id="edit-prov-src"
+                className="w-full"
+                value={editSecretSource}
+                onChange={(e) =>
+                  setEditSecretSource(
+                    e.target.value as "unchanged" | "none" | "encrypted_db" | "env_ref",
+                  )
+                }
+              >
+                <option value="unchanged">Keep existing</option>
+                <option value="none">Remove key (none)</option>
+                <option value="encrypted_db">Replace Encrypted DB key</option>
+                <option value="env_ref">Switch to Env Ref</option>
+              </Select>
+            </FormField>
+          </div>
+          {editSecretSource === "encrypted_db" && (
+            <FormField label={t.apiKeyLabel} htmlFor="edit-prov-key" required>
+              <PasswordInput
+                id="edit-prov-key"
+                autoComplete="off"
+                mono
+                value={editApiKey}
+                onChange={(e) => setEditApiKey(e.target.value)}
+                required
+              />
+            </FormField>
+          )}
+          {editSecretSource === "env_ref" && (
+            <FormField label={t.envVarLabel} htmlFor="edit-prov-env" required>
+              <Input
+                id="edit-prov-env"
+                mono
+                value={editEnvVar}
+                onChange={(e) => setEditEnvVar(e.target.value)}
+                required
+              />
+            </FormField>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="secondary" size="sm" onClick={() => setEditOpen(false)}>
+              {t.cancel}
+            </Button>
+            <Button type="submit" size="sm" loading={updateProviderMutation.isPending}>
+              {t.save}
+            </Button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      <ModalDialog
+        open={disableConfirmOpen}
+        onOpenChange={setDisableConfirmOpen}
+        title="Disable Provider Profile"
+        description={
+          selectedProvider
+            ? `Disable "${selectedProvider.name}"? Its cached model catalog will be invalidated and health checks will be blocked until re-enabled.`
+            : undefined
+        }
+      >
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="secondary" size="sm" onClick={() => setDisableConfirmOpen(false)}>
+            {t.cancel}
+          </Button>
+          <Button
+            variant="danger"
+            size="sm"
+            loading={updateProviderMutation.isPending}
+            onClick={() => updateProviderMutation.mutate({ is_enabled: false })}
+          >
+            Disable Provider
+          </Button>
+        </div>
       </ModalDialog>
 
       <ModalDialog

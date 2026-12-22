@@ -139,8 +139,10 @@ describe("Phase 2.1 UI Kit Primitives & Shared Components", () => {
     expect(onDrawerOpenChange).toHaveBeenCalledWith(false);
   });
 
-  it("opens DropdownMenu, invokes item action, and shows Tooltip on focus", () => {
+  it("opens DropdownMenu with full keyboard navigation (Arrow/Home/End/Enter/Escape, skips disabled) and shows Tooltip on focus", () => {
     const onDuplicate = vi.fn();
+    const onDelete = vi.fn();
+    const onDisabled = vi.fn();
     render(
       <div>
         <DropdownMenu
@@ -148,7 +150,8 @@ describe("Phase 2.1 UI Kit Primitives & Shared Components", () => {
           triggerLabel="Row Actions"
           items={[
             { id: "dup", label: "Duplicate", onSelect: onDuplicate },
-            { id: "del", label: "Delete", danger: true, onSelect: vi.fn() },
+            { id: "dis", label: "Unavailable", disabled: true, onSelect: onDisabled },
+            { id: "del", label: "Delete", danger: true, onSelect: onDelete },
           ]}
         />
         <Tooltip content="Balanced-Compact density">
@@ -157,9 +160,38 @@ describe("Phase 2.1 UI Kit Primitives & Shared Components", () => {
       </div>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Row Actions" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Duplicate" }));
-    expect(onDuplicate).toHaveBeenCalledTimes(1);
+    const menuTrigger = screen.getByRole("button", { name: "Row Actions" });
+    menuTrigger.focus();
+    fireEvent.keyDown(menuTrigger, { key: "ArrowDown" });
+    expect(menuTrigger).toHaveAttribute("aria-expanded", "true");
+    expect(menuTrigger).toHaveAttribute("aria-controls");
+    const dupItem = screen.getByRole("menuitem", { name: "Duplicate" });
+    const delItem = screen.getByRole("menuitem", { name: "Delete" });
+    expect(document.activeElement).toBe(dupItem);
+
+    // ArrowDown skips disabled "Unavailable" and focuses "Delete"
+    fireEvent.keyDown(dupItem, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(delItem);
+
+    // Home returns focus to first enabled item ("Duplicate"), End jumps to "Delete"
+    fireEvent.keyDown(delItem, { key: "Home" });
+    expect(document.activeElement).toBe(dupItem);
+    fireEvent.keyDown(dupItem, { key: "End" });
+    expect(document.activeElement).toBe(delItem);
+
+    // Escape closes menu and restores focus to trigger
+    fireEvent.keyDown(delItem, { key: "Escape" });
+    expect(menuTrigger).toHaveAttribute("aria-expanded", "false");
+    expect(document.activeElement).toBe(menuTrigger);
+
+    // Re-open with ArrowUp (focuses last enabled item), press Enter -> invokes Delete & restores focus
+    fireEvent.keyDown(menuTrigger, { key: "ArrowUp" });
+    const delItem2 = screen.getByRole("menuitem", { name: "Delete" });
+    expect(document.activeElement).toBe(delItem2);
+    fireEvent.keyDown(delItem2, { key: "Enter" });
+    expect(onDelete).toHaveBeenCalledTimes(1);
+    expect(onDisabled).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(menuTrigger);
 
     const trigger = screen.getByRole("button", { name: "Hover target" });
     fireEvent.focus(trigger);

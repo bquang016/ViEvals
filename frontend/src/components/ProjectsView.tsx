@@ -29,9 +29,19 @@ export function ProjectsView() {
   const t = messages[locale];
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [editProject, setEditProject] = useState<ProjectRow | null>(null);
+  const [archiveTarget, setArchiveTarget] = useState<ProjectRow | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [allowlistProjectId, setAllowlistProjectId] = useState<string | null>(null);
+  const [allowlistModelFilter, setAllowlistModelFilter] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [editName, setEditName] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [editDataCls, setEditDataCls] = useState<"internal" | "restricted" | "public_synthetic">(
+    "internal",
+  );
+  const [editRetentionDays, setEditRetentionDays] = useState(90);
 
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
@@ -141,6 +151,47 @@ export function ProjectsView() {
     },
   });
 
+  const openEditProject = (proj: ProjectRow) => {
+    setEditProject(proj);
+    setEditName(proj.name);
+    setEditDescription(proj.description ?? "");
+    setEditDataCls(
+      (proj.data_classification as "internal" | "restricted" | "public_synthetic") || "internal",
+    );
+    setEditRetentionDays(proj.retention_days ?? 90);
+    setErrorMsg(null);
+  };
+
+  const updateMutation = useMutation({
+    mutationFn: async () => {
+      if (!editProject) return null;
+      setErrorMsg(null);
+      const { data, error } = await apiClient.PATCH("/api/v1/projects/{project_id}", {
+        params: { path: { project_id: editProject.id } },
+        body: {
+          name: editName,
+          description: editDescription,
+          data_classification: editDataCls,
+          retention_days: editRetentionDays,
+        },
+      });
+      if (error || !data) throw normalizeApiError(error);
+      return data;
+    },
+    onSuccess: (updated) => {
+      setEditProject(null);
+      if (updated) {
+        pushToast({ tone: "success", title: updated.name, description: "Project updated." });
+      }
+      void queryClient.invalidateQueries({ queryKey: ["projects"] });
+      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+    },
+    onError: (err: unknown) => {
+      const norm = normalizeApiError(err);
+      setErrorMsg(`${norm.code}: ${norm.message}`);
+    },
+  });
+
   const archiveMutation = useMutation({
     mutationFn: async (projectId: string) => {
       const { error } = await apiClient.POST("/api/v1/projects/{project_id}/archive", {
@@ -149,8 +200,14 @@ export function ProjectsView() {
       if (error) throw normalizeApiError(error);
     },
     onSuccess: () => {
+      setArchiveTarget(null);
+      pushToast({ tone: "info", title: "Project archived" });
       void queryClient.invalidateQueries({ queryKey: ["projects"] });
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
+    },
+    onError: (err: unknown) => {
+      const norm = normalizeApiError(err);
+      setErrorMsg(`${norm.code}: ${norm.message}`);
     },
   });
 
@@ -201,13 +258,50 @@ export function ProjectsView() {
   const addAllowlistMutation = useMutation({
     mutationFn: async (providerProfileId: string) => {
       if (!allowlistProjectId) return;
+      setErrorMsg(null);
+      const parsedModels = allowlistModelFilter
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
       const { error } = await apiClient.POST("/api/v1/projects/{project_id}/provider-allowlist", {
         params: { path: { project_id: allowlistProjectId } },
-        body: { provider_profile_id: providerProfileId },
+        body: {
+          provider_profile_id: providerProfileId,
+          allowed_model_ids: parsedModels.length > 0 ? parsedModels : null,
+        },
       });
       if (error) throw normalizeApiError(error);
     },
     onSuccess: () => {
+      setAllowlistModelFilter("");
+      void queryClient.invalidateQueries({ queryKey: ["project-allowlist", allowlistProjectId] });
+      void queryClient.invalidateQueries({ queryKey: ["projects"] });
+    },
+    onError: (err: unknown) => {
+      const norm = normalizeApiError(err);
+      setErrorMsg(`${norm.code}: ${norm.message}`);
+    },
+  });
+
+  const removeAllowlistMutation = useMutation({
+    mutationFn: async (providerProfileId: string) => {
+      if (!allowlistProjectId) return;
+      setErrorMsg(null);
+      const { error } = await apiClient.DELETE(
+        "/api/v1/projects/{project_id}/provider-allowlist/{provider_profile_id}",
+        {
+          params: {
+            path: {
+              project_id: allowlistProjectId,
+              provider_profile_id: providerProfileId,
+            },
+          },
+        },
+      );
+      if (error) throw normalizeApiError(error);
+    },
+    onSuccess: () => {
+      pushToast({ tone: "info", title: "Removed provider from project allowlist" });
       void queryClient.invalidateQueries({ queryKey: ["project-allowlist", allowlistProjectId] });
       void queryClient.invalidateQueries({ queryKey: ["projects"] });
     },
@@ -294,6 +388,11 @@ export function ProjectsView() {
                   },
                 },
                 {
+                  id: "edit-project",
+                  label: "Edit Project",
+                  onSelect: () => openEditProject(info.row.original),
+                },
+                {
                   id: "allowlist",
                   label: "Provider Allowlist",
                   onSelect: () => setAllowlistProjectId(info.row.original.id),
@@ -302,7 +401,7 @@ export function ProjectsView() {
                   id: "archive",
                   label: t.archiveProject,
                   danger: true,
-                  onSelect: () => archiveMutation.mutate(info.row.original.id),
+                  onSelect: () => setArchiveTarget(info.row.original),
                 },
               ]}
             />
@@ -475,32 +574,161 @@ export function ProjectsView() {
       </ModalDialog>
 
       <ModalDialog
+        open={Boolean(editProject)}
+        onOpenChange={(open) => !open && setEditProject(null)}
+        title="Edit Project"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            updateMutation.mutate();
+          }}
+          className="space-y-3"
+        >
+          <FormField label={t.projectName} htmlFor="edit-proj-name" required>
+            <Input
+              id="edit-proj-name"
+              name="edit_project_name"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              required
+            />
+          </FormField>
+          <FormField label="Description" htmlFor="edit-proj-desc">
+            <Textarea
+              id="edit-proj-desc"
+              name="edit_project_description"
+              rows={2}
+              value={editDescription}
+              onChange={(e) => setEditDescription(e.target.value)}
+            />
+          </FormField>
+          <div className="grid grid-cols-2 gap-3">
+            <FormField label={t.dataClassification} htmlFor="edit-proj-cls">
+              <Select
+                id="edit-proj-cls"
+                className="w-full"
+                value={editDataCls}
+                onChange={(e) =>
+                  setEditDataCls(e.target.value as "internal" | "restricted" | "public_synthetic")
+                }
+              >
+                <option value="internal">internal</option>
+                <option value="restricted">restricted</option>
+                <option value="public_synthetic">public_synthetic</option>
+              </Select>
+            </FormField>
+            <FormField label={t.retentionDays} htmlFor="edit-proj-ret">
+              <Input
+                id="edit-proj-ret"
+                type="number"
+                mono
+                min={1}
+                max={3650}
+                value={editRetentionDays}
+                onChange={(e) => setEditRetentionDays(Number(e.target.value))}
+              />
+            </FormField>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="secondary" size="sm" onClick={() => setEditProject(null)}>
+              {t.cancel}
+            </Button>
+            <Button type="submit" size="sm" loading={updateMutation.isPending}>
+              {t.save}
+            </Button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      <ModalDialog
+        open={Boolean(archiveTarget)}
+        onOpenChange={(open) => !open && setArchiveTarget(null)}
+        title={t.archiveProject}
+        description={
+          archiveTarget
+            ? `Soft-archive "${archiveTarget.name}"? Historical data is preserved and never hard-deleted.`
+            : undefined
+        }
+      >
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="secondary" size="sm" onClick={() => setArchiveTarget(null)}>
+            {t.cancel}
+          </Button>
+          <Button
+            variant="danger"
+            size="sm"
+            loading={archiveMutation.isPending}
+            onClick={() => archiveTarget && archiveMutation.mutate(archiveTarget.id)}
+          >
+            {t.archiveProject}
+          </Button>
+        </div>
+      </ModalDialog>
+
+      <ModalDialog
         open={Boolean(allowlistProjectId)}
         onOpenChange={(open) => !open && setAllowlistProjectId(null)}
         title="Project Provider Allowlist (SEC04)"
       >
         <div className="space-y-3 text-xs">
-          <div className="space-y-1.5">
-            {(allowlistQuery.data ?? []).map((item) => (
-              <div
-                key={item.id}
-                className="flex items-center justify-between rounded border border-[var(--ve-border-default)] px-2.5 py-1.5"
-              >
-                <span>
-                  <strong>{item.provider_name}</strong> ({item.provider_type})
-                </span>
-                <SemanticBadge tone="pass">Allowed</SemanticBadge>
-              </div>
-            ))}
-          </div>
-          <div className="border-t border-[var(--ve-border-default)] pt-2">
-            <p className="mb-1.5 font-medium">Add Shared Provider:</p>
+          {(allowlistQuery.data ?? []).length === 0 ? (
+            <p className="text-[var(--ve-text-muted)]">No providers allowlisted for this project yet.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {(allowlistQuery.data ?? []).map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[var(--ve-border-default)] px-2.5 py-1.5"
+                >
+                  <div>
+                    <span className="font-medium">{item.provider_name}</span>{" "}
+                    <span className="font-mono text-[10px] text-[var(--ve-text-muted)]">
+                      ({item.provider_type})
+                    </span>
+                    {item.allowed_model_ids && item.allowed_model_ids.length > 0 && (
+                      <div className="font-mono text-[10px] text-[var(--ve-text-muted)]">
+                        Models: {item.allowed_model_ids.join(", ")}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <SemanticBadge tone="pass">Allowed</SemanticBadge>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() => removeAllowlistMutation.mutate(item.provider_profile_id)}
+                      loading={removeAllowlistMutation.isPending}
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="space-y-2 border-t border-[var(--ve-border-default)] pt-2">
+            <FormField
+              label="Optional Allowed Model IDs (comma-separated)"
+              htmlFor="allow-models-input"
+              hint="Leave empty to permit all discovered eligible models for the selected provider."
+            >
+              <Input
+                id="allow-models-input"
+                mono
+                value={allowlistModelFilter}
+                onChange={(e) => setAllowlistModelFilter(e.target.value)}
+                placeholder="e.g. deepseek-chat, deepseek-reasoner"
+              />
+            </FormField>
+            <p className="font-medium">Add Shared Provider:</p>
             <div className="flex flex-wrap gap-1.5">
               {(providersQuery.data ?? []).map((p) => (
                 <Button
                   key={p.id}
                   size="sm"
                   variant="secondary"
+                  disabled={!p.is_enabled}
                   onClick={() => addAllowlistMutation.mutate(p.id)}
                 >
                   + {p.name} ({p.provider_type})

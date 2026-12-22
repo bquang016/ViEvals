@@ -1,7 +1,7 @@
 import * as Tabs from "@radix-ui/react-tabs";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { GitCommitHorizontal, Plus, Wifi } from "lucide-react";
+import { GitCommitHorizontal, Pencil, Plus, Wifi } from "lucide-react";
 import { useMemo, useState } from "react";
 import { apiClient, normalizeApiError } from "../api/client";
 import type { components } from "../api/schema";
@@ -11,12 +11,14 @@ import { DataTable, EmptyState, ErrorBanner, PageHeader } from "./shared";
 import {
   Button,
   Card,
+  Checkbox,
   FormField,
   Input,
   ModalDialog,
   Select,
   SemanticBadge,
   Textarea,
+  useToast,
 } from "./ui";
 
 type TargetRow = components["schemas"]["TargetResponse"];
@@ -25,12 +27,25 @@ const colHelper = createColumnHelper<TargetRow>();
 export function TargetsView() {
   const queryClient = useQueryClient();
   const { locale, activeProjectId } = useAppStore();
+  const { pushToast } = useToast();
   const t = messages[locale];
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [editTargetOpen, setEditTargetOpen] = useState(false);
+  const [newVersionOpen, setNewVersionOpen] = useState(false);
   const [selectedTargetId, setSelectedTargetId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [connResult, setConnResult] = useState<string | null>(null);
+
+  const [editName, setEditName] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [editEnv, setEditEnv] = useState<"test" | "staging" | "production">("test");
+  const [editAllowProd, setEditAllowProd] = useState(false);
+
+  const [verMode, setVerMode] = useState<"nocode" | "json">("nocode");
+  const [verUrl, setVerUrl] = useState("http://127.0.0.1:8199/v1/chat");
+  const [verFlowId, setVerFlowId] = useState("foodgo-flow-01");
+  const [verJson, setVerJson] = useState("");
 
   const [targetName, setTargetName] = useState("");
   const [targetType, setTargetType] = useState<"chatbot" | "agent" | "rag" | "workflow">("chatbot");
@@ -131,6 +146,106 @@ export function TargetsView() {
     },
   });
 
+  const selectedTarget = (targetsQuery.data ?? []).find((item) => item.id === selectedTargetId);
+
+  const openEditTarget = (tgt: TargetRow) => {
+    setEditName(tgt.name);
+    setEditDescription(tgt.description ?? "");
+    setEditEnv((tgt.environment as "test" | "staging" | "production") || "test");
+    setEditAllowProd(Boolean(tgt.allow_production_run));
+    setEditTargetOpen(true);
+    setErrorMsg(null);
+  };
+
+  const openNewVersionModal = () => {
+    const latest = (versionsQuery.data ?? [])[0];
+    const cfg = (latest?.config ?? {}) as Record<string, unknown>;
+    if (selectedTarget?.adapter_type === "langflow") {
+      setVerUrl(String(cfg.base_url ?? "http://127.0.0.1:7860"));
+      setVerFlowId(String(cfg.flow_id ?? "foodgo-flow-01"));
+    } else {
+      setVerUrl(String(cfg.endpoint_url ?? "http://127.0.0.1:8199/v1/chat"));
+    }
+    setVerJson(JSON.stringify(cfg, null, 2));
+    setVerMode("nocode");
+    setNewVersionOpen(true);
+    setErrorMsg(null);
+  };
+
+  const updateTargetMutation = useMutation({
+    mutationFn: async () => {
+      if (!selectedTargetId) return null;
+      setErrorMsg(null);
+      const { data, error } = await apiClient.PATCH("/api/v1/targets/{target_id}", {
+        params: { path: { target_id: selectedTargetId } },
+        body: {
+          name: editName,
+          description: editDescription,
+          environment: editEnv,
+          allow_production_run: editEnv === "production" ? editAllowProd : false,
+        },
+      });
+      if (error || !data) throw normalizeApiError(error);
+      return data;
+    },
+    onSuccess: (updated) => {
+      setEditTargetOpen(false);
+      if (updated) {
+        pushToast({ tone: "success", title: updated.name, description: "Target updated." });
+      }
+      void queryClient.invalidateQueries({ queryKey: ["targets", activeProjectId] });
+    },
+    onError: (err: unknown) => {
+      const norm = normalizeApiError(err);
+      setErrorMsg(`${norm.code}: ${norm.message}`);
+    },
+  });
+
+  const createVersionMutation = useMutation({
+    mutationFn: async () => {
+      if (!selectedTarget) throw new Error("Select a target first.");
+      setErrorMsg(null);
+      let cfgPayload: Record<string, unknown>;
+      if (verMode === "json") {
+        cfgPayload = JSON.parse(verJson) as Record<string, unknown>;
+      } else if (selectedTarget.adapter_type === "langflow") {
+        cfgPayload = {
+          base_url: verUrl,
+          flow_id: verFlowId,
+          auth_type: "none",
+          input_type: "chat",
+          output_type: "chat",
+        };
+      } else {
+        cfgPayload = {
+          endpoint_url: verUrl,
+          http_method: "POST",
+          auth_type: "none",
+          response_text_path: "answer",
+        };
+      }
+      const { data, error } = await apiClient.POST("/api/v1/targets/{target_id}/versions", {
+        params: { path: { target_id: selectedTarget.id } },
+        body: { config: cfgPayload },
+      });
+      if (error || !data) throw normalizeApiError(error);
+      return data;
+    },
+    onSuccess: (createdVer) => {
+      setNewVersionOpen(false);
+      pushToast({
+        tone: "success",
+        title: `Created immutable v${createdVer.version_number}`,
+      });
+      void queryClient.invalidateQueries({ queryKey: ["target-versions", selectedTargetId] });
+      void queryClient.invalidateQueries({ queryKey: ["targets", activeProjectId] });
+    },
+    onError: (err: unknown) => {
+      const norm = normalizeApiError(err);
+      setErrorMsg(`${norm.code}: ${norm.message}`);
+    },
+  });
+
   const testConnMutation = useMutation({
     mutationFn: async ({ targetId, versionId }: { targetId: string; versionId: string }) => {
       setConnResult(null);
@@ -218,9 +333,33 @@ export function TargetsView() {
         </div>
 
         <Card className="p-4 lg:col-span-5">
-          <div className="mb-3 flex items-center gap-2 border-b border-[var(--ve-border-subtle)] pb-2 text-xs font-semibold">
-            <GitCommitHorizontal className="h-4 w-4 text-[var(--ve-text-muted)]" />
-            <span>{t.versionsTitle}</span>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ve-border-subtle)] pb-2 text-xs font-semibold">
+            <div className="flex items-center gap-2">
+              <GitCommitHorizontal className="h-4 w-4 text-[var(--ve-text-muted)]" />
+              <span>{t.versionsTitle}</span>
+            </div>
+            {selectedTarget && (
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  data-testid="open-edit-target"
+                  onClick={() => openEditTarget(selectedTarget)}
+                >
+                  <Pencil className="h-3 w-3" />
+                  Edit
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  data-testid="open-new-target-version"
+                  onClick={openNewVersionModal}
+                >
+                  <Plus className="h-3 w-3" />
+                  New Version
+                </Button>
+              </div>
+            )}
           </div>
           {!selectedTargetId ? (
             <p className="text-xs text-[var(--ve-text-muted)]">
@@ -371,6 +510,141 @@ export function TargetsView() {
             </Button>
             <Button type="submit" size="sm" loading={createTargetMutation.isPending}>
               {t.save}
+            </Button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      <ModalDialog open={editTargetOpen} onOpenChange={setEditTargetOpen} title="Edit Target">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            updateTargetMutation.mutate();
+          }}
+          className="space-y-3"
+        >
+          <FormField label={t.targetName} htmlFor="edit-tgt-name" required>
+            <Input
+              id="edit-tgt-name"
+              name="edit_target_name"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              required
+            />
+          </FormField>
+          <FormField label="Description" htmlFor="edit-tgt-desc">
+            <Textarea
+              id="edit-tgt-desc"
+              rows={2}
+              value={editDescription}
+              onChange={(e) => setEditDescription(e.target.value)}
+            />
+          </FormField>
+          <FormField label={t.environment} htmlFor="edit-tgt-env">
+            <Select
+              id="edit-tgt-env"
+              className="w-full"
+              value={editEnv}
+              onChange={(e) => setEditEnv(e.target.value as "test" | "staging" | "production")}
+            >
+              <option value="test">test</option>
+              <option value="staging">staging</option>
+              <option value="production">production</option>
+            </Select>
+          </FormField>
+          {editEnv === "production" && (
+            <Checkbox
+              label="Allow explicit production run permission"
+              description="Disabled by default; Phase 2 does not execute production runs."
+              checked={editAllowProd}
+              onChange={(e) => setEditAllowProd(e.target.checked)}
+            />
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="secondary" size="sm" onClick={() => setEditTargetOpen(false)}>
+              {t.cancel}
+            </Button>
+            <Button type="submit" size="sm" loading={updateTargetMutation.isPending}>
+              {t.save}
+            </Button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      <ModalDialog
+        open={newVersionOpen}
+        onOpenChange={setNewVersionOpen}
+        title="New Immutable Target Version"
+        description="Creates an append-only TargetVersion snapshot with a new SHA-256 config hash."
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            createVersionMutation.mutate();
+          }}
+          className="space-y-3"
+        >
+          <Tabs.Root value={verMode} onValueChange={(v) => setVerMode(v as "nocode" | "json")}>
+            <Tabs.List className="flex gap-1 border-b border-[var(--ve-border-default)] pb-1.5">
+              <Tabs.Trigger
+                value="nocode"
+                className="rounded px-2.5 py-1 text-xs font-medium data-[state=active]:bg-[var(--ve-bg-muted)]"
+              >
+                {t.noCodeForm}
+              </Tabs.Trigger>
+              <Tabs.Trigger
+                value="json"
+                className="rounded px-2.5 py-1 text-xs font-medium data-[state=active]:bg-[var(--ve-bg-muted)]"
+              >
+                {t.advancedJson}
+              </Tabs.Trigger>
+            </Tabs.List>
+            <Tabs.Content value="nocode" className="mt-2.5 space-y-2.5">
+              <FormField
+                label={
+                  selectedTarget?.adapter_type === "langflow"
+                    ? "Langflow Base URL"
+                    : "Endpoint URL"
+                }
+                htmlFor="ver-tgt-url"
+                required
+              >
+                <Input
+                  id="ver-tgt-url"
+                  name="version_endpoint_url"
+                  mono
+                  value={verUrl}
+                  onChange={(e) => setVerUrl(e.target.value)}
+                  required
+                />
+              </FormField>
+              {selectedTarget?.adapter_type === "langflow" && (
+                <FormField label="Flow ID" htmlFor="ver-tgt-flow" required>
+                  <Input
+                    id="ver-tgt-flow"
+                    mono
+                    value={verFlowId}
+                    onChange={(e) => setVerFlowId(e.target.value)}
+                    required
+                  />
+                </FormField>
+              )}
+            </Tabs.Content>
+            <Tabs.Content value="json" className="mt-2.5">
+              <Textarea
+                rows={6}
+                mono
+                value={verJson}
+                onChange={(e) => setVerJson(e.target.value)}
+              />
+            </Tabs.Content>
+          </Tabs.Root>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="secondary" size="sm" onClick={() => setNewVersionOpen(false)}>
+              {t.cancel}
+            </Button>
+            <Button type="submit" size="sm" loading={createVersionMutation.isPending}>
+              Create Version
             </Button>
           </div>
         </form>

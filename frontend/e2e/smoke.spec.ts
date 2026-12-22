@@ -58,6 +58,22 @@ test("Phase 2.1 UI Kit: /dev/ui-kit availability matches build mode and makes ze
     await expect(modelCombo).toHaveAttribute("aria-activedescendant", /.+/);
     await page.keyboard.press("Enter");
     await expect(page.getByText("Selected: syn-deepseek-reasoner")).toBeVisible();
+
+    // M07/A07 keyboard & ARIA verification on DropdownMenu
+    const menuBtn = page.getByRole("button", { name: "Sample actions menu" });
+    await menuBtn.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(menuBtn).toHaveAttribute("aria-expanded", "true");
+    await expect(menuBtn).toHaveAttribute("aria-controls", /.+/);
+    const firstItem = page.getByRole("menuitem", { name: "Trigger Success Toast" });
+    await expect(firstItem).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(page.getByRole("menuitem", { name: "Trigger Error Toast" })).toBeFocused();
+    await page.keyboard.press("Home");
+    await expect(firstItem).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(menuBtn).toHaveAttribute("aria-expanded", "false");
+    await expect(menuBtn).toBeFocused();
   }
 
   expect(externalRequests).toEqual([]);
@@ -123,7 +139,7 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
     timeout: 15_000,
   });
 
-  // 5) Open Projects IDE Tab & create project with FoodGo Langflow template
+  // 5) Open Projects IDE Tab, create project, and edit project metadata (M06)
   await page.getByTestId("nav-projects").click();
   await page.getByTestId("open-create-project").click();
   const uniqueSlug = `e2e-foodgo-${Date.now()}`;
@@ -134,14 +150,32 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
     page.getByRole("button", { name: "E2E FoodGo Project", exact: true }),
   ).toBeVisible();
 
-  // 6) Open Targets IDE Tab & create synthetic REST target
+  await page.getByRole("button", { name: "Actions for E2E FoodGo Project" }).click();
+  await page.getByRole("menuitem", { name: "Edit Project" }).click();
+  await page.fill('input[name="edit_project_name"]', "E2E FoodGo Edited");
+  await page.locator('button[type="submit"]').click();
+  await expect(
+    page.getByRole("button", { name: "E2E FoodGo Edited", exact: true }),
+  ).toBeVisible();
+
+  // 6) Open Targets IDE Tab, create synthetic REST target, edit it, and add immutable v2 (M06)
   await page.getByTestId("nav-targets").click();
   await page.getByTestId("open-create-target").click();
   await page.fill('input[name="target_name"]', "E2E Synthetic REST");
   await page.locator('button[type="submit"]').click();
   await expect(page.getByText("E2E Synthetic REST")).toBeVisible();
 
-  // 7) Open Shared Providers IDE Tab & create DeepSeek provider profile (no live cloud calls)
+  await page.getByTestId("open-edit-target").click();
+  await page.fill('input[name="edit_target_name"]', "E2E Synthetic REST v2");
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByRole("table").getByText("E2E Synthetic REST v2")).toBeVisible();
+
+  await page.getByTestId("open-new-target-version").click();
+  await page.fill('input[name="version_endpoint_url"]', "http://127.0.0.1:8199/v2/chat");
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByText("v2", { exact: true }).first()).toBeVisible();
+
+  // 7) Open Shared Providers IDE Tab, create DeepSeek provider, edit & disable/enable (M06)
   await page.getByTestId("nav-providers").click();
   await page.getByTestId("open-create-provider").click();
   await page.fill('input[name="provider_name"]', "E2E DeepSeek Local");
@@ -149,6 +183,32 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await page.locator('button[type="submit"]').click();
   await expect(page.getByText("E2E DeepSeek Local").first()).toBeVisible();
 
-  // 8) Verify zero external font requests across the entire session (UAC05)
+  await page.getByRole("button", { name: "More actions for E2E DeepSeek Local" }).click();
+  await page.getByRole("menuitem", { name: "Edit Profile / Key / Policy" }).click();
+  await page.fill('input[name="edit_provider_name"]', "E2E DeepSeek Updated");
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByText("E2E DeepSeek Updated").first()).toBeVisible();
+
+  await page.getByRole("button", { name: "More actions for E2E DeepSeek Updated" }).click();
+  await page.getByRole("menuitem", { name: "Disable Provider" }).click();
+  await page.getByRole("button", { name: "Disable Provider" }).click();
+  await expect(page.getByText("Disabled", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "More actions for E2E DeepSeek Updated" }).click();
+  await page.getByRole("menuitem", { name: "Enable Provider" }).click();
+  await expect(page.getByText("Disabled", { exact: true })).toHaveCount(0);
+
+  // 8) Project Provider Allowlist add & remove (M06)
+  await page.getByTestId("nav-projects").click();
+  const allowlistBtn = page
+    .locator("tr", { hasText: "E2E FoodGo Edited" })
+    .getByRole("button", { name: "Allowlist" });
+  await allowlistBtn.click();
+  await page.getByRole("button", { name: /\+ E2E DeepSeek Updated/ }).click();
+  await expect(page.getByText("Allowed", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByText("No providers allowlisted for this project yet.")).toBeVisible();
+
+  // 9) Verify zero external font requests across the entire session (UAC05)
   expect(externalFontRequests).toEqual([]);
 });
