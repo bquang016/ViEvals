@@ -521,12 +521,36 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await expect(page.getByTestId("case-row-TC-E2E-10T")).toBeVisible();
   await expect(page.getByTestId("case-row-TC-XLSX-1")).toBeVisible();
 
-  // Verify variable resolution on re-imported dataset uses restored default persona (gold)
+  // Verify variable resolution on re-imported dataset restores BOTH default persona (gold) AND dataset variables (VND) with All Valid
   await page.getByTestId("dataset-tab-variables").click();
   await page.getByTestId("run-var-preview-btn").click();
-  await expect(page.getByTestId("var-preview-output")).toContainText("gold");
+  const previewBox = page.getByTestId("var-preview-output");
+  await expect(previewBox).toContainText("All Valid");
+  await expect(previewBox).toContainText("gold");
+  await expect(previewBox).toContainText("VND");
+  await expect(previewBox).toContainText('"missing_variables": []');
 
-  // Separate Advanced JSON Parity Check (F02 / IA31-02): null, nested assertion, invalid JSON preservation
+  // T02 Conflict UI verification: change currency -> USD, save, re-upload exported XLSX -> conflict box blocks commit until explicit policy chosen
+  await page.getByTestId("dataset-vars-row-0-value").fill("USD");
+  await page.getByTestId("save-dataset-vars-btn").click();
+  await expect(page.getByText("Dataset variables & default persona saved")).toBeVisible();
+  await page.getByTestId("dataset-tab-cases").click();
+  await page.getByTestId("open-import-modal").click();
+  await page.getByTestId("import-file-input").setInputFiles({
+    name: "reimport_conflict_v1.xlsx",
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: exportedXlsxBuf,
+  });
+  await expect(page.getByTestId("dataset-vars-conflict-box")).toBeVisible();
+  await expect(page.getByTestId("confirm-import-commit")).toBeDisabled();
+  await page.getByTestId("dataset-vars-policy-select").selectOption("overwrite_variables");
+  await expect(page.getByTestId("confirm-import-commit")).toBeEnabled();
+  await page.getByTestId("confirm-import-commit").click();
+  await page.getByTestId("dataset-tab-variables").click();
+  await page.getByTestId("run-var-preview-btn").click();
+  await expect(page.getByTestId("var-preview-output")).toContainText("VND");
+
+  // Separate Advanced JSON Parity Check (F02 / T03): null, nested assertion, exact whitespace keys, invalid JSON preservation
   await page.getByTestId("dataset-tab-cases").click();
   await page.getByTestId("open-create-case").click();
   await page.getByTestId("case-mode-json").click();
@@ -538,7 +562,7 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
     business_domain: "qa",
     persona_id: null,
     fixture_id: null,
-    variables: { optional: null },
+    variables: { optional: null, "account id ": "ACC-9", nested: { "label ": "VIP" } },
     case_expected: {},
     rule_version_ids: [],
     turns: [
@@ -560,6 +584,8 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await page.getByTestId("case-mode-json").click();
   const roundTripped = JSON.parse(await jsonBox.inputValue());
   expect(roundTripped.variables.optional).toBeNull();
+  expect(roundTripped.variables["account id "]).toBe("ACC-9");
+  expect(roundTripped.variables.nested["label "]).toBe("VIP");
   expect(roundTripped.turns[0].expected_output.result).toBeNull();
   expect(roundTripped.turns[0].structured_assertions[0].value).toEqual({ ok: true });
 

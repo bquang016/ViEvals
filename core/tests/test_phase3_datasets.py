@@ -250,6 +250,60 @@ def test_p32_f01_conflicting_default_persona_in_file_flagged() -> None:
 
 
 @pytest.mark.parametrize("fmt", ["xlsx", "csv", "json", "jsonl"])
+def test_p321_t01_ia32_01_dataset_variables_roundtrip_all_formats_empty_vs_absent(
+    fmt: Literal["xlsx", "csv", "json", "jsonl"],
+) -> None:
+    """T01 (IA32-01): dataset_variables round-trips across all 4 formats without flattening."""
+    ds_vars = {
+        "currency": "VND",
+        "optional_note": None,
+        "count": 42,
+        "vip": True,
+        "nested": {"channel": "phở_app", "tags": ["a", 1, None, False]},
+        "account id ": "ACC-SPACE-1",
+    }
+    cases = [
+        {
+            "external_case_key": "T01-TC-1",
+            "title": "Uses dataset variable",
+            "lifecycle_status": "ready",
+            "business_domain": "order",
+            "variables": {"case_only": "kept"},
+            "turns": [
+                {
+                    "turn_index": 1,
+                    "input_type": "text",
+                    "input_payload": {"text": "Currency {{dataset.currency}}"},
+                    "expected_behavior": "Reply VND",
+                    "expected_output": None,
+                    "structured_assertions": [],
+                    "preconditions": {},
+                    "turn_rule_refs": [],
+                }
+            ],
+        }
+    ]
+    raw, _, _ = export_dataset_cases(
+        cases, fmt=fmt, default_persona_ref="buyer@v1", dataset_variables=ds_vars
+    )
+    parsed = parse_and_validate_import(raw_bytes=raw, fmt=fmt)
+    assert parsed.invalid_row_count == 0
+    assert parsed.default_persona_ref == "buyer@v1"
+    assert parsed.dataset_variables == ds_vars
+    # Dataset variables must NOT be flattened into case variables
+    assert parsed.valid_cases[0].variables == {"case_only": "kept"}
+
+    # Explicit empty {} vs legacy absent None
+    raw_empty, _, _ = export_dataset_cases(cases, fmt=fmt, dataset_variables={})
+    parsed_empty = parse_and_validate_import(raw_bytes=raw_empty, fmt=fmt)
+    assert parsed_empty.dataset_variables == {}
+
+    raw_absent, _, _ = export_dataset_cases(cases, fmt=fmt, dataset_variables=None)
+    parsed_absent = parse_and_validate_import(raw_bytes=raw_absent, fmt=fmt)
+    assert parsed_absent.dataset_variables is None
+
+
+@pytest.mark.parametrize("fmt", ["xlsx", "csv", "json", "jsonl"])
 def test_p31_r03_ia03_lossless_literal_equals_unicode_multiline_and_formula_defense(
     fmt: Literal["xlsx", "csv", "json", "jsonl"],
 ) -> None:

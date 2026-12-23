@@ -67,9 +67,11 @@ def _flatten_cases_to_rows(
     cases: Sequence[Mapping[str, Any]],
     *,
     default_persona_ref: str | None = None,
+    dataset_variables: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     default_persona_emitted = False
+    dataset_vars_emitted = False
     for case in cases:
         turns = sorted(case.get("turns") or [], key=lambda t: int(t.get("turn_index", 1)))
         if not turns:
@@ -107,6 +109,10 @@ def _flatten_cases_to_rows(
             if default_persona_ref and not default_persona_emitted:
                 dp_cell = default_persona_ref
                 default_persona_emitted = True
+            dv_cell = ""
+            if dataset_variables is not None and not dataset_vars_emitted:
+                dv_cell = json.dumps(dict(dataset_variables), ensure_ascii=False, sort_keys=True)
+                dataset_vars_emitted = True
 
             rows.append(
                 {
@@ -115,6 +121,7 @@ def _flatten_cases_to_rows(
                     "lifecycle_status": str(case.get("lifecycle_status", "draft")),
                     "business_domain": str(case.get("business_domain", "")),
                     "dataset_default_persona_ref": dp_cell,
+                    "dataset_variables": dv_cell,
                     "persona_ref": persona_ref if idx == 0 else "",
                     "fixture_ref": fixture_ref if idx == 0 else "",
                     "turn_index": int(turn.get("turn_index", idx + 1)),
@@ -199,34 +206,45 @@ def export_dataset_cases(
     fmt: ImportFormat,
     filename_prefix: str = "dataset_export",
     default_persona_ref: str | None = None,
+    dataset_variables: Mapping[str, Any] | None = None,
 ) -> tuple[bytes, str, str]:
     """Export cases to (raw_bytes, content_type, filename) in xlsx/csv/json/jsonl."""
     if fmt == "json":
         payload: dict[str, Any] = {"cases": _canonical_nested_cases(cases)}
         if default_persona_ref:
             payload["default_persona_ref"] = default_persona_ref
+        if dataset_variables is not None:
+            payload["dataset_variables"] = dict(dataset_variables)
         raw = json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True).encode("utf-8")
         return raw, "application/json", f"{filename_prefix}.json"
 
     if fmt == "jsonl":
         nested = _canonical_nested_cases(cases)
         lines: list[str] = []
-        if default_persona_ref:
+        if default_persona_ref or dataset_variables is not None:
             if nested:
-                nested[0] = {**nested[0], "dataset_default_persona_ref": default_persona_ref}
+                first = dict(nested[0])
+                if default_persona_ref:
+                    first["dataset_default_persona_ref"] = default_persona_ref
+                if dataset_variables is not None:
+                    first["dataset_variables"] = dict(dataset_variables)
+                nested[0] = first
             else:
-                lines.append(
-                    json.dumps(
-                        {"__dataset_meta__": True, "default_persona_ref": default_persona_ref},
-                        ensure_ascii=False,
-                        sort_keys=True,
-                    )
-                )
+                meta: dict[str, Any] = {"__dataset_meta__": True}
+                if default_persona_ref:
+                    meta["default_persona_ref"] = default_persona_ref
+                if dataset_variables is not None:
+                    meta["dataset_variables"] = dict(dataset_variables)
+                lines.append(json.dumps(meta, ensure_ascii=False, sort_keys=True))
         lines.extend(json.dumps(item, ensure_ascii=False, sort_keys=True) for item in nested)
         raw = ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8")
         return raw, "application/x-ndjson", f"{filename_prefix}.jsonl"
 
-    rows = _flatten_cases_to_rows(cases, default_persona_ref=default_persona_ref)
+    rows = _flatten_cases_to_rows(
+        cases,
+        default_persona_ref=default_persona_ref,
+        dataset_variables=dataset_variables,
+    )
 
     if fmt == "csv":
         buf = io.StringIO()

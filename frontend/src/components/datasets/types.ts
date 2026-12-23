@@ -146,6 +146,8 @@ export function detectVisualType(val: unknown): VisualValueType {
   return "string";
 }
 
+const FORBIDDEN_SPECIAL_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 export function unknownToVisualNode(
   val: unknown,
   depth = 0,
@@ -194,6 +196,18 @@ export function unknownToVisualNode(
   if (typeof val === "object") {
     const entries: VisualObjectEntry[] = [];
     for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (k === "") {
+        return {
+          node: null,
+          error: "Empty string object key \"\" is not supported in visual builder.",
+        };
+      }
+      if (FORBIDDEN_SPECIAL_KEYS.has(k)) {
+        return {
+          node: null,
+          error: `Unsafe special object key "${k}" is not permitted.`,
+        };
+      }
       const child = unknownToVisualNode(v, depth + 1, counter);
       if (child.error || !child.node) return { node: null, error: child.error };
       entries.push({ id: nextLocalId("entry"), key: k, value: child.node });
@@ -259,11 +273,17 @@ export function visualNodeToUnknown(
       const entries = node.objectEntries ?? [];
       for (let i = 0; i < entries.length; i += 1) {
         const entry = entries[i];
-        const k = entry.key.trim();
-        if (!k) {
+        const k = entry.key;
+        if (k === "") {
           return {
             value: undefined,
             error: `${path}: empty key at field #${i + 1} is not allowed.`,
+          };
+        }
+        if (FORBIDDEN_SPECIAL_KEYS.has(k)) {
+          return {
+            value: undefined,
+            error: `${path}: unsafe special key "${k}" is not permitted.`,
           };
         }
         if (seen.has(k)) {
@@ -275,7 +295,12 @@ export function visualNodeToUnknown(
         seen.add(k);
         const res = visualNodeToUnknown(entry.value, `${path}.${k}`, depth + 1, counter);
         if (res.error) return res;
-        out[k] = res.value;
+        Object.defineProperty(out, k, {
+          value: res.value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
       return { value: out, error: null };
     }
@@ -293,6 +318,12 @@ export function recordToObjectEntries(
   const counter = { count: 0 };
   const entries: VisualObjectEntry[] = [];
   for (const [k, v] of Object.entries(obj)) {
+    if (k === "") {
+      return { entries: [], error: 'Empty string object key "" is not supported.' };
+    }
+    if (FORBIDDEN_SPECIAL_KEYS.has(k)) {
+      return { entries: [], error: `Unsafe special object key "${k}" is not permitted.` };
+    }
     const res = unknownToVisualNode(v, 1, counter);
     if (res.error || !res.node) {
       return { entries: [], error: `${k}: ${res.error ?? "conversion failed"}` };

@@ -134,6 +134,57 @@ describe("Phase 3.2 F02 (IA31-02): Lossless Form <-> Advanced JSON Sync", () => 
     expect(back.error).toBeNull();
     expect(back.draft?.turns.length).toBe(10);
   });
+
+  it("T03 (IA32-02): preserves exact JSON object keys including trailing/leading whitespace and rejects unsafe special keys", () => {
+    const original = {
+      external_case_key: "IA32-02-KEYS",
+      title: "Exact key preservation",
+      lifecycle_status: "ready",
+      business_domain: "qa",
+      persona_id: null,
+      fixture_id: null,
+      variables: {
+        "account id ": "ACC-TRAILING",
+        "account id": "ACC-EXACT",
+        nested: { "label ": "Nested trailing", "  padded": null },
+      },
+      case_expected: {},
+      rule_version_ids: [],
+      turns: [
+        {
+          turn_index: 1,
+          input_type: "json",
+          input_payload: { "account id ": 123, meta: { "label ": true } },
+          expected_behavior: "Keep exact keys",
+          expected_output: { "result ": null },
+          structured_assertions: [{ type: "eq", field: "meta", value: { "label ": "ok" } }],
+          preconditions: {},
+          rule_version_ids: [],
+        },
+      ],
+    };
+
+    const parsed = jsonToCaseDraft(JSON.stringify(original));
+    expect(parsed.error).toBeNull();
+    const reserialized = caseDraftToPayload(parsed.draft!);
+    expect(reserialized.error).toBeNull();
+    expect(reserialized.payload).toEqual(original);
+
+    // Duplicate exact key with whitespace must fail
+    const entries = recordToObjectEntries({ "account id ": "A" }).entries;
+    const dup = objectEntriesToRecord([...entries, { ...entries[0], id: "dup_ws" }], "vars");
+    expect(dup.error).toMatch(/duplicate key/i);
+
+    // Empty key and unsafe special keys (__proto__, constructor, prototype) must be rejected explicitly
+    const emptyKeyRes = jsonToCaseDraft(
+      JSON.stringify({ ...original, variables: { "": "bad" } }),
+    );
+    expect(emptyKeyRes.draft).toBeNull();
+    expect(emptyKeyRes.error).toMatch(/Empty string object key/i);
+
+    const protoKeyRes = recordToObjectEntries({ constructor: "bad" });
+    expect(protoKeyRes.error).toMatch(/Unsafe special object key/i);
+  });
 });
 
 describe("Phase 3.2 F02-F05 UI Synchronization, Recursive Visual Builder, Edit Case & Placeholders", () => {

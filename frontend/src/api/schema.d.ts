@@ -1580,6 +1580,12 @@ export interface components {
              * @enum {string}
              */
             default_persona_policy: "apply_if_unset" | "overwrite_default" | "keep_existing";
+            /**
+             * Dataset Variables Policy
+             * @default apply_if_unset
+             * @enum {string}
+             */
+            dataset_variables_policy: "apply_if_unset" | "overwrite_variables" | "merge_prefer_imported" | "merge_prefer_existing" | "keep_existing";
         };
         /** ImportCommitResponse */
         ImportCommitResponse: {
@@ -1595,6 +1601,10 @@ export interface components {
             skipped_duplicate_count: number;
             /** Default Persona Id */
             default_persona_id?: string | null;
+            /** Dataset Variables */
+            dataset_variables?: {
+                [key: string]: unknown;
+            };
             /** Imported Case Ids */
             imported_case_ids?: string[];
         };
@@ -1679,6 +1689,28 @@ export interface components {
              * @default false
              */
             default_persona_action_required: boolean;
+            /** Imported Dataset Variables */
+            imported_dataset_variables?: {
+                [key: string]: unknown;
+            } | null;
+            /** Current Dataset Variables */
+            current_dataset_variables?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Dataset Variables Conflict
+             * @default false
+             */
+            dataset_variables_conflict: boolean;
+            /**
+             * Dataset Variables Action Required
+             * @default false
+             */
+            dataset_variables_action_required: boolean;
+            /** Dataset Variables Diff */
+            dataset_variables_diff?: {
+                [key: string]: string[];
+            };
             /** Detected Columns */
             detected_columns?: string[];
             /** Applied Mapping */

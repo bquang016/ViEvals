@@ -105,10 +105,9 @@ export function VisualValueEditor({
     const seen = new Set<string>();
     const dups = new Set<string>();
     for (const e of node.objectEntries ?? []) {
-      const k = e.key.trim();
-      if (!k) continue;
-      if (seen.has(k)) dups.add(k);
-      seen.add(k);
+      if (e.key === "") continue;
+      if (seen.has(e.key)) dups.add(e.key);
+      seen.add(e.key);
     }
     return dups;
   }, [node.objectEntries]);
@@ -239,7 +238,7 @@ export function VisualValueEditor({
             <p className="text-[11px] text-[var(--ve-text-muted)]">{`{}`}</p>
           ) : (
             (node.objectEntries ?? []).map((entry, eIdx) => {
-              const isDup = duplicateKeys.has(entry.key.trim());
+              const isDup = duplicateKeys.has(entry.key);
               return (
                 <div
                   key={entry.id}
@@ -270,7 +269,7 @@ export function VisualValueEditor({
                   </div>
                   {isDup && (
                     <p role="alert" className="text-[10px] text-[var(--ve-danger-text)]">
-                      Duplicate key &ldquo;{entry.key.trim()}&rdquo;
+                      Duplicate key &ldquo;{entry.key}&rdquo;
                     </p>
                   )}
                   <VisualValueEditor
@@ -445,10 +444,9 @@ export function VariableBuilder({
     const seen = new Set<string>();
     const dups = new Set<string>();
     for (const e of entries) {
-      const k = e.key.trim();
-      if (!k) continue;
-      if (seen.has(k)) dups.add(k);
-      seen.add(k);
+      if (e.key === "") continue;
+      if (seen.has(e.key)) dups.add(e.key);
+      seen.add(e.key);
     }
     return dups;
   }, [entries]);
@@ -529,7 +527,7 @@ export function VariableBuilder({
       ) : (
         <div className="space-y-2">
           {entries.map((entry, idx) => {
-            const isDup = duplicateKeys.has(entry.key.trim());
+            const isDup = duplicateKeys.has(entry.key);
             const entryPrefix = testIdPrefix ? `${testIdPrefix}-row-${idx}` : undefined;
             return (
               <div
@@ -559,7 +557,7 @@ export function VariableBuilder({
                 </div>
                 {isDup && (
                   <p role="alert" className="text-[11px] text-[var(--ve-danger-text)]">
-                    Duplicate key &ldquo;{entry.key.trim()}&rdquo;
+                    Duplicate key &ldquo;{entry.key}&rdquo;
                   </p>
                 )}
                 <VisualValueEditor

@@ -25,7 +25,11 @@ import type { components } from "../api/schema";
 import { useAppStore } from "../store/useAppStore";
 import { CaseBuilderModal } from "./datasets/CaseBuilderModal";
 import { getDatasetsCopy } from "./datasets/i18n";
-import { ImportWizardModal, type DefaultPersonaPolicy } from "./datasets/ImportWizardModal";
+import {
+  ImportWizardModal,
+  type DatasetVariablesPolicy,
+  type DefaultPersonaPolicy,
+} from "./datasets/ImportWizardModal";
 import { SuitesPanel } from "./datasets/SuitesPanel";
 import {
   objectEntriesToRecord,
@@ -455,6 +459,7 @@ export function DatasetsView() {
       previewToken: string;
       skipDuplicates: boolean;
       defaultPersonaPolicy: DefaultPersonaPolicy;
+      datasetVariablesPolicy: DatasetVariablesPolicy;
     }) => {
       const { data, error } = await apiClient.POST("/api/v1/datasets/{dataset_id}/import/commit", {
         params: { path: { dataset_id: selectedDatasetId! } },
@@ -463,6 +468,7 @@ export function DatasetsView() {
           confirm_valid_rows_only: true,
           skip_duplicates: args.skipDuplicates,
           default_persona_policy: args.defaultPersonaPolicy,
+          dataset_variables_policy: args.datasetVariablesPolicy,
         },
       });
       if (error || !data) throw normalizeApiError(error);

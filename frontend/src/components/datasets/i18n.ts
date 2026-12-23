@@ -100,6 +100,13 @@ export const datasetsCopy = {
       "File nhập có Persona mặc định khác với cấu hình hiện tại của dataset. Hãy xác nhận rõ cách xử lý:",
     keepExistingDefault: "Giữ Persona mặc định hiện tại của dataset",
     overwriteDefaultPersona: "Ghi đè bằng Persona mặc định từ file nhập",
+    datasetVarsConflictTitle: "Xung đột Biến cấp Dataset (Dataset Variables)",
+    datasetVarsConflictDesc:
+      "File nhập có biến cấp dataset khác với cấu hình hiện tại (ảnh hưởng các case kế thừa biến). Hãy xác nhận rõ cách xử lý:",
+    keepExistingVars: "Giữ nguyên biến hiện tại của dataset",
+    overwriteVars: "Ghi đè toàn bộ bằng biến từ file nhập",
+    mergePreferImportedVars: "Gộp biến (ưu tiên giá trị từ file nhập)",
+    mergePreferExistingVars: "Gộp biến (ưu tiên giá trị hiện tại)",
     skipDuplicates: "Bỏ qua các bản ghi trùng lặp chính xác khi commit",
     confirmCommitValid: (n: number) => `Xác nhận & Lưu chỉ các dòng hợp lệ (${n})`,
     // Suites
@@ -227,6 +234,13 @@ export const datasetsCopy = {
       "The imported file specifies a different default persona than the current dataset. Choose an explicit action:",
     keepExistingDefault: "Keep current dataset default persona",
     overwriteDefaultPersona: "Overwrite dataset default persona with imported ref",
+    datasetVarsConflictTitle: "Dataset Variables Conflict",
+    datasetVarsConflictDesc:
+      "The imported file has different dataset-level variables than the current dataset (affects inherited cases). Choose an explicit action:",
+    keepExistingVars: "Keep current dataset variables",
+    overwriteVars: "Overwrite all with imported dataset variables",
+    mergePreferImportedVars: "Merge variables (prefer imported values)",
+    mergePreferExistingVars: "Merge variables (prefer existing values)",
     skipDuplicates: "Skip exact duplicates on commit",
     confirmCommitValid: (n: number) => `Confirm & Commit Valid Rows Only (${n})`,
     // Suites

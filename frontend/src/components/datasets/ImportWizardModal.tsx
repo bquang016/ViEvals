@@ -10,6 +10,12 @@ import type {
 
 type ImportFmt = "xlsx" | "csv" | "json" | "jsonl";
 export type DefaultPersonaPolicy = "apply_if_unset" | "overwrite_default" | "keep_existing";
+export type DatasetVariablesPolicy =
+  | "apply_if_unset"
+  | "overwrite_variables"
+  | "merge_prefer_imported"
+  | "merge_prefer_existing"
+  | "keep_existing";
 
 const CANONICAL_MAPPING_FIELDS = [
   "external_case_key",
@@ -17,6 +23,7 @@ const CANONICAL_MAPPING_FIELDS = [
   "lifecycle_status",
   "business_domain",
   "dataset_default_persona_ref",
+  "dataset_variables",
   "persona_ref",
   "fixture_ref",
   "turn_index",
@@ -51,6 +58,7 @@ interface ImportWizardModalProps {
     previewToken: string;
     skipDuplicates: boolean;
     defaultPersonaPolicy: DefaultPersonaPolicy;
+    datasetVariablesPolicy: DatasetVariablesPolicy;
   }) => void;
 }
 
@@ -93,6 +101,8 @@ export function ImportWizardModal({
   const [skipDuplicates, setSkipDuplicates] = useState(false);
   const [defaultPersonaPolicy, setDefaultPersonaPolicy] =
     useState<DefaultPersonaPolicy>("apply_if_unset");
+  const [datasetVariablesPolicy, setDatasetVariablesPolicy] =
+    useState<DatasetVariablesPolicy>("apply_if_unset");
 
   const triggerPreview = (
     nextMapping: Record<string, string> = columnMapping,
@@ -120,6 +130,9 @@ export function ImportWizardModal({
   const hasDefaultConflict = Boolean(preview?.default_persona_conflict);
   const needsExplicitConflictChoice =
     hasDefaultConflict && defaultPersonaPolicy === "apply_if_unset";
+  const hasVarsConflict = Boolean(preview?.dataset_variables_conflict);
+  const needsExplicitVarsChoice =
+    hasVarsConflict && datasetVariablesPolicy === "apply_if_unset";
 
   const extractRefToken = (msg: string): string => {
     const match = msg.match(/'([^']+)'/);
@@ -181,6 +194,7 @@ export function ImportWizardModal({
               setColumnMapping({});
               setRefResolutions({});
               setDefaultPersonaPolicy("apply_if_unset");
+              setDatasetVariablesPolicy("apply_if_unset");
               onRunPreview({
                 format: fmt,
                 contentBase64: b64,
@@ -289,6 +303,12 @@ export function ImportWizardModal({
                   {`Default Persona: ${preview.imported_default_persona_ref}`}
                 </SemanticBadge>
               )}
+              {preview.imported_dataset_variables &&
+                Object.keys(preview.imported_dataset_variables).length > 0 && (
+                  <SemanticBadge variant="outline" tone="neutral">
+                    {`Dataset Vars: ${Object.keys(preview.imported_dataset_variables).length} key(s)`}
+                  </SemanticBadge>
+                )}
             </div>
 
             {(preview.warnings ?? []).length > 0 && (
@@ -323,6 +343,49 @@ export function ImportWizardModal({
                   <option value="apply_if_unset">-- Select explicit action --</option>
                   <option value="keep_existing">{t.keepExistingDefault}</option>
                   <option value="overwrite_default">{t.overwriteDefaultPersona}</option>
+                </Select>
+              </div>
+            )}
+
+            {/* Explicit QC Confirmation for Dataset Variables Conflict (T02 / IA32-01) */}
+            {hasVarsConflict && (
+              <div
+                data-testid="dataset-vars-conflict-box"
+                className="space-y-2 rounded border border-[var(--ve-danger-border)] bg-[var(--ve-bg-elevated)] p-2.5"
+              >
+                <p className="font-semibold text-[var(--ve-danger-text)]">
+                  {t.datasetVarsConflictTitle}
+                </p>
+                <p className="text-[11px] text-[var(--ve-text-secondary)]">
+                  {t.datasetVarsConflictDesc}
+                </p>
+                {preview.dataset_variables_diff && (
+                  <div className="flex flex-wrap gap-2 font-mono text-[10px] text-[var(--ve-text-muted)]">
+                    {(preview.dataset_variables_diff.added?.length ?? 0) > 0 && (
+                      <span>+{preview.dataset_variables_diff.added.join(", ")}</span>
+                    )}
+                    {(preview.dataset_variables_diff.changed?.length ?? 0) > 0 && (
+                      <span>~{preview.dataset_variables_diff.changed.join(", ")}</span>
+                    )}
+                    {(preview.dataset_variables_diff.removed?.length ?? 0) > 0 && (
+                      <span>-{preview.dataset_variables_diff.removed.join(", ")}</span>
+                    )}
+                  </div>
+                )}
+                <Select
+                  controlSize="sm"
+                  aria-label="Dataset Variables Conflict Resolution"
+                  data-testid="dataset-vars-policy-select"
+                  value={datasetVariablesPolicy}
+                  onChange={(e) =>
+                    setDatasetVariablesPolicy(e.target.value as DatasetVariablesPolicy)
+                  }
+                >
+                  <option value="apply_if_unset">-- Select explicit action --</option>
+                  <option value="keep_existing">{t.keepExistingVars}</option>
+                  <option value="overwrite_variables">{t.overwriteVars}</option>
+                  <option value="merge_prefer_imported">{t.mergePreferImportedVars}</option>
+                  <option value="merge_prefer_existing">{t.mergePreferExistingVars}</option>
                 </Select>
               </div>
             )}
@@ -421,13 +484,19 @@ export function ImportWizardModal({
               size="sm"
               variant="primary"
               data-testid="confirm-import-commit"
-              disabled={!preview.preview_token || isCommitting || needsExplicitConflictChoice}
+              disabled={
+                !preview.preview_token ||
+                isCommitting ||
+                needsExplicitConflictChoice ||
+                needsExplicitVarsChoice
+              }
               onClick={() => {
                 if (preview.preview_token) {
                   onConfirmCommit({
                     previewToken: preview.preview_token,
                     skipDuplicates,
                     defaultPersonaPolicy,
+                    datasetVariablesPolicy,
                   });
                 }
               }}

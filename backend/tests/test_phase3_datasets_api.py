@@ -1040,3 +1040,181 @@ def test_p32_f04_atomic_case_and_turns_edit_occ_and_published_immutability(
     )
     assert pub_edit.status_code == 409
     assert pub_edit.json()["error"]["code"] == "DATASET_VERSION_IMMUTABLE"
+
+
+def test_p321_t01_t02_t04_dataset_variables_4format_roundtrip_conflict_and_semantic_equality(
+    client: TestClient,
+) -> None:
+    """IA32-01 API regression: 4-format export/import restores dataset variables + default persona,
+    resolves identical context (all_valid=True, 0 missing), enforces explicit conflict policy,
+    and preserves legacy absent-metadata safety."""
+    seed_user(client, username="t01user", email="t01@example.com", password="T01Pass!123")
+    csrf = login_client(client, username="t01user", password="T01Pass!123")
+    proj = client.post(
+        "/api/v1/projects",
+        json={"name": "P321 T01 Proj", "slug": "p321-t01-proj"},
+        headers=_headers(csrf),
+    ).json()
+
+    p_buyer = client.post(
+        f"/api/v1/projects/{proj['id']}/personas",
+        json={"persona_key": "buyer", "name": "Buyer", "attributes": {"tier": "gold"}},
+        headers=_headers(csrf),
+    ).json()
+    ds_vars = {
+        "currency": "VND",
+        "optional_note": None,
+        "meta": {"channel": "app", "tags": ["vip", 1]},
+        "account id ": "ACC-99",
+    }
+    src_ds = client.post(
+        f"/api/v1/projects/{proj['id']}/datasets",
+        json={
+            "name": "Source T01",
+            "default_persona_id": p_buyer["id"],
+            "variables": ds_vars,
+        },
+        headers=_headers(csrf),
+    ).json()
+    client.post(
+        f"/api/v1/datasets/{src_ds['id']}/cases",
+        json={
+            "external_case_key": "T01-CASE",
+            "title": "Uses dataset & persona vars",
+            "lifecycle_status": "ready",
+            "variables": {"case_var": "override_ok"},
+            "turns": [
+                {
+                    "turn_index": 1,
+                    "input_type": "text",
+                    "input_payload": {
+                        "text": (
+                            "Currency={{dataset.currency}} "
+                            "Tier={{persona.tier}} Case={{case.case_var}}"
+                        )
+                    },
+                }
+            ],
+        },
+        headers=_headers(csrf),
+    )
+
+    src_preview = client.post(
+        f"/api/v1/dataset-versions/{src_ds['current_draft_version_id']}/preview-variables",
+        json={},
+        headers=_headers(csrf),
+    ).json()
+    assert src_preview["all_valid"] is True
+    assert (
+        src_preview["cases"][0]["turns"][0]["resolved_input"]["text"]
+        == "Currency=VND Tier=gold Case=override_ok"
+    )
+
+    # Round-trip across all 4 formats into fresh datasets -> identical resolved context
+    for fmt in ("xlsx", "csv", "json", "jsonl"):
+        exp = client.get(
+            f"/api/v1/dataset-versions/{src_ds['current_draft_version_id']}/export?format={fmt}"
+        )
+        assert exp.status_code == 200
+        dst_ds = client.post(
+            f"/api/v1/projects/{proj['id']}/datasets",
+            json={"name": f"Dst T01 {fmt}"},
+            headers=_headers(csrf),
+        ).json()
+        prev = client.post(
+            f"/api/v1/datasets/{dst_ds['id']}/import/preview",
+            json={
+                "format": fmt,
+                "content_base64": base64.b64encode(exp.content).decode("ascii"),
+            },
+            headers=_headers(csrf),
+        )
+        assert prev.status_code == 200, prev.text
+        pdata = prev.json()
+        assert pdata["imported_dataset_variables"] == ds_vars
+        assert pdata["dataset_variables_conflict"] is False
+
+        com = client.post(
+            f"/api/v1/datasets/{dst_ds['id']}/import/commit",
+            json={"preview_token": pdata["preview_token"], "confirm_valid_rows_only": True},
+            headers=_headers(csrf),
+        )
+        assert com.status_code == 200, com.text
+        assert com.json()["dataset_variables"] == ds_vars
+        assert com.json()["default_persona_id"] == p_buyer["id"]
+
+        # Verify resolved context matches source identically with all_valid=True and 0 missing
+        dst_preview = client.post(
+            f"/api/v1/dataset-versions/{dst_ds['current_draft_version_id']}/preview-variables",
+            json={},
+            headers=_headers(csrf),
+        ).json()
+        assert dst_preview["all_valid"] is True
+        turn0 = dst_preview["cases"][0]["turns"][0]
+        assert turn0["missing_variables"] == []
+        assert turn0["type_errors"] == []
+        assert turn0["cycle_errors"] == []
+        assert turn0["resolved_input"]["text"] == "Currency=VND Tier=gold Case=override_ok"
+
+    # T02: Conflict protection when target dataset has different variables
+    exp_xlsx = client.get(
+        f"/api/v1/dataset-versions/{src_ds['current_draft_version_id']}/export?format=xlsx"
+    ).content
+    conflict_ds = client.post(
+        f"/api/v1/projects/{proj['id']}/datasets",
+        json={"name": "Conflict Vars DS", "variables": {"currency": "USD", "existing_only": 1}},
+        headers=_headers(csrf),
+    ).json()
+    prev_c = client.post(
+        f"/api/v1/datasets/{conflict_ds['id']}/import/preview",
+        json={"format": "xlsx", "content_base64": base64.b64encode(exp_xlsx).decode("ascii")},
+        headers=_headers(csrf),
+    ).json()
+    assert prev_c["dataset_variables_conflict"] is True
+    assert prev_c["dataset_variables_action_required"] is True
+    assert "currency" in prev_c["dataset_variables_diff"]["changed"]
+    assert "existing_only" in prev_c["dataset_variables_diff"]["removed"]
+
+    # Default policy rejects with 409 without burning token
+    rej = client.post(
+        f"/api/v1/datasets/{conflict_ds['id']}/import/commit",
+        json={"preview_token": prev_c["preview_token"], "confirm_valid_rows_only": True},
+        headers=_headers(csrf),
+    )
+    assert rej.status_code == 409
+    assert rej.json()["error"]["code"] == "DATASET_VARIABLES_CONFLICT"
+
+    # Explicit merge_prefer_imported succeeds using the SAME unburned token
+    merged = client.post(
+        f"/api/v1/datasets/{conflict_ds['id']}/import/commit",
+        json={
+            "preview_token": prev_c["preview_token"],
+            "confirm_valid_rows_only": True,
+            "dataset_variables_policy": "merge_prefer_imported",
+        },
+        headers=_headers(csrf),
+    )
+    assert merged.status_code == 200, merged.text
+    assert merged.json()["dataset_variables"]["currency"] == "VND"
+    assert merged.json()["dataset_variables"]["existing_only"] == 1
+
+    # Legacy file without dataset_variables column NEVER clears existing dataset variables
+    legacy_csv = (
+        b"external_case_key,title,turn_index,input_type,input_payload\n"
+        b"LEG-1,Legacy Row,1,text,Hello\n"
+    )
+    prev_leg = client.post(
+        f"/api/v1/datasets/{conflict_ds['id']}/import/preview",
+        json={"format": "csv", "content_base64": base64.b64encode(legacy_csv).decode("ascii")},
+        headers=_headers(csrf),
+    ).json()
+    assert prev_leg["imported_dataset_variables"] is None
+    assert prev_leg["dataset_variables_conflict"] is False
+    com_leg = client.post(
+        f"/api/v1/datasets/{conflict_ds['id']}/import/commit",
+        json={"preview_token": prev_leg["preview_token"], "confirm_valid_rows_only": True},
+        headers=_headers(csrf),
+    )
+    assert com_leg.status_code == 200
+    assert com_leg.json()["dataset_variables"]["currency"] == "VND"
+    assert com_leg.json()["dataset_variables"]["existing_only"] == 1

@@ -2079,10 +2079,37 @@ def preview_dataset_import(
             "explicit confirmation (overwrite_default or keep_existing) is required before commit."
         )
 
+    # Dataset-level variables metadata diff & conflict detection (T01 / T02 / IA32-01)
+    current_ds_vars = _json_loads_dict(dv.variables_json)
+    imported_ds_vars = preview.dataset_variables
+    ds_vars_metadata_invalid = any(e.field == "dataset_variables" for e in preview.row_errors)
+    dataset_variables_conflict = bool(
+        imported_ds_vars is not None
+        and bool(current_ds_vars)
+        and imported_ds_vars != current_ds_vars
+    )
+    ds_vars_diff: dict[str, list[str]] = {}
+    if imported_ds_vars is not None:
+        imp_keys = set(imported_ds_vars.keys())
+        cur_keys = set(current_ds_vars.keys())
+        ds_vars_diff = {
+            "added": sorted(imp_keys - cur_keys),
+            "removed": sorted(cur_keys - imp_keys),
+            "changed": sorted(
+                k for k in (imp_keys & cur_keys) if imported_ds_vars[k] != current_ds_vars[k]
+            ),
+        }
+    if dataset_variables_conflict:
+        warnings.append(
+            "Imported dataset variables differ from current dataset variables; "
+            "explicit confirmation (keep_existing, overwrite_variables, "
+            "merge_prefer_imported, or merge_prefer_existing) is required before commit."
+        )
+
     total_invalid_rows = preview.invalid_row_count + len(extra_invalid_rows)
     preview_token: str | None = None
     expires_at: datetime | None = None
-    if resolved_valid_payloads and not dp_unresolved:
+    if resolved_valid_payloads and not dp_unresolved and not ds_vars_metadata_invalid:
         raw_token = f"imp_{secrets.token_urlsafe(32)}"
         token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
         mapping_hash = hashlib.sha256(
@@ -2112,7 +2139,10 @@ def preview_dataset_import(
                     "duplicate_count": preview.duplicate_count,
                     "imported_default_persona_ref": imported_dp_ref,
                     "imported_default_persona_id": imported_dp_id,
-                }
+                    "has_imported_dataset_variables": imported_ds_vars is not None,
+                    "imported_dataset_variables": imported_ds_vars,
+                },
+                ensure_ascii=False,
             ),
             expires_at=expires_at,
         )
@@ -2136,6 +2166,11 @@ def preview_dataset_import(
         current_default_persona_id=dv.default_persona_id,
         default_persona_conflict=default_persona_conflict,
         default_persona_action_required=default_persona_conflict,
+        imported_dataset_variables=imported_ds_vars,
+        current_dataset_variables=current_ds_vars,
+        dataset_variables_conflict=dataset_variables_conflict,
+        dataset_variables_action_required=dataset_variables_conflict,
+        dataset_variables_diff=ds_vars_diff,
         detected_columns=preview.detected_columns,
         applied_mapping=preview.applied_mapping,
         warnings=warnings,
@@ -2230,6 +2265,27 @@ def commit_dataset_import(
                 rule_version_ids=[],
             )
 
+    # Validate dataset_variables policy BEFORE consuming token (T01 / T02 / IA32-01)
+    has_imported_ds_vars = bool(summary_meta.get("has_imported_dataset_variables"))
+    imported_ds_vars = summary_meta.get("imported_dataset_variables")
+    current_ds_vars = _json_loads_dict(dv.variables_json)
+    if (
+        has_imported_ds_vars
+        and isinstance(imported_ds_vars, dict)
+        and bool(current_ds_vars)
+        and imported_ds_vars != current_ds_vars
+        and payload.dataset_variables_policy == "apply_if_unset"
+    ):
+        raise AppError(
+            status_code=409,
+            code="DATASET_VARIABLES_CONFLICT",
+            message=(
+                "Dataset already has different variables. Explicitly choose "
+                "dataset_variables_policy='keep_existing', 'overwrite_variables', "
+                "'merge_prefer_imported', or 'merge_prefer_existing'."
+            ),
+        )
+
     # Atomic single-use claim on token + OCC bump on draft_revision
     consume_res = db.execute(
         update(DatasetImportPreview)
@@ -2263,6 +2319,20 @@ def commit_dataset_import(
             and payload.default_persona_policy == "overwrite_default"
         ):
             dv.default_persona_id = imported_dp_id
+
+    if has_imported_ds_vars and isinstance(imported_ds_vars, dict):
+        if payload.dataset_variables_policy == "apply_if_unset":
+            if not current_ds_vars:
+                dv.variables_json = json.dumps(imported_ds_vars, sort_keys=True, ensure_ascii=False)
+        elif payload.dataset_variables_policy == "overwrite_variables":
+            dv.variables_json = json.dumps(imported_ds_vars, sort_keys=True, ensure_ascii=False)
+        elif payload.dataset_variables_policy == "merge_prefer_imported":
+            merged = {**current_ds_vars, **imported_ds_vars}
+            dv.variables_json = json.dumps(merged, sort_keys=True, ensure_ascii=False)
+        elif payload.dataset_variables_policy == "merge_prefer_existing":
+            merged = {**imported_ds_vars, **current_ds_vars}
+            dv.variables_json = json.dumps(merged, sort_keys=True, ensure_ascii=False)
+        # keep_existing -> leave dv.variables_json untouched
 
     existing_keys = {
         str(r[0])
@@ -2372,6 +2442,7 @@ def commit_dataset_import(
         imported_case_count=len(imported_ids),
         skipped_duplicate_count=skipped_dups,
         default_persona_id=dv.default_persona_id,
+        dataset_variables=_json_loads_dict(dv.variables_json),
         imported_case_ids=imported_ids,
     )
 
@@ -2483,11 +2554,13 @@ def export_dataset_version(
 
     safe_prefix = f"dataset_v{dv.version_number}_{ds.id[:8]}"
     default_persona_ref = pid_to_ref.get(dv.default_persona_id) if dv.default_persona_id else None
+    ds_vars_export = _json_loads_dict(dv.variables_json)
     raw_bytes, content_type, filename = export_dataset_cases(
         export_payload,
         fmt=format,
         filename_prefix=safe_prefix,
         default_persona_ref=default_persona_ref,
+        dataset_variables=ds_vars_export,
     )
     return Response(
         content=raw_bytes,

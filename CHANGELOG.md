@@ -2,6 +2,13 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 3.2.1 — Final Data Integrity Patch] - 2026-12-23 (`feature/phase-3-dataset-management`)
+
+### Targeted Data Integrity Remediation (`VIEVALS-P03.2.1`, `IA32-01–IA32-03`, `T01–T05`)
+- **`T01`/`T02` (`IA32-01` — Dataset Variables 4-Format Round-Trip & Explicit Conflict Policy):** Bổ sung xuất/nhập lossless `dataset_variables` (tách biệt case variables, bảo toàn `null`, nested Object/Array, Unicode, whitespace keys, empty `{}` vs legacy absent `None`) qua cả 4 định dạng `.xlsx`/`.csv`/`.json`/`.jsonl`; bổ sung `dataset_variables_conflict` + `dataset_variables_diff` trong preview, chặn `409 DATASET_VARIABLES_CONFLICT` (không đốt token) nếu chưa xác nhận chính sách (`keep_existing`/`overwrite_variables`/`merge_prefer_imported`/`merge_prefer_existing`), và hộp thoại chọn chính sách VI/EN trên `ImportWizardModal`.
+- **`T03` (`IA32-02` — Exact JSON Object Keys Preservation):** Bỏ `.trim()` trên `entry.key` trong `visualNodeToUnknown` / `objectEntriesToRecord` và `VariableBuilder.tsx` để bảo toàn nguyên vẹn valid JSON object keys có khoảng trắng đầu/cuối (`"account id "`, `"label "`), kiểm tra duplicate theo exact key, và từ chối tường minh empty key `""` cùng unsafe special keys (`__proto__`, `constructor`, `prototype`).
+- **`T04`/`T05` (`IA32-03` — End-to-End Semantic Resolution & Baseline Evidence):** Mở rộng test Core/API 4 định dạng & Playwright No-code actual `.xlsx` download/reimport assert đủ `All Valid`, `gold`, `VND`, `missing_variables: []`, conflict UI và JSON exact-key parity; lưu raw baseline preflight tại `f8de336` trước sửa và đồng bộ docs.
+
 ## [Phase 3.2 — Final No-code & Data Integrity Closeout] - 2026-12-23 (`feature/phase-3-dataset-management`)
 
 ### Remediation of Independent Re-Audit Findings (`VIEVALS-P03.2`, `IA31-01–IA31-07`, `F01–F08`)

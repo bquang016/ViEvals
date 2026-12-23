@@ -574,6 +574,11 @@ class ImportPreviewResponse(BaseModel):
     current_default_persona_id: str | None = None
     default_persona_conflict: bool = False
     default_persona_action_required: bool = False
+    imported_dataset_variables: dict[str, Any] | None = None
+    current_dataset_variables: dict[str, Any] = Field(default_factory=dict)
+    dataset_variables_conflict: bool = False
+    dataset_variables_action_required: bool = False
+    dataset_variables_diff: dict[str, list[str]] = Field(default_factory=dict)
     detected_columns: list[str] = Field(default_factory=list)
     applied_mapping: dict[str, str] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
@@ -589,6 +594,13 @@ class ImportCommitRequest(StrictRequestModel):
     default_persona_policy: Literal["apply_if_unset", "overwrite_default", "keep_existing"] = (
         "apply_if_unset"
     )
+    dataset_variables_policy: Literal[
+        "apply_if_unset",
+        "overwrite_variables",
+        "merge_prefer_imported",
+        "merge_prefer_existing",
+        "keep_existing",
+    ] = "apply_if_unset"
 
 
 class ImportCommitResponse(BaseModel):
@@ -598,6 +610,7 @@ class ImportCommitResponse(BaseModel):
     imported_case_count: int
     skipped_duplicate_count: int
     default_persona_id: str | None = None
+    dataset_variables: dict[str, Any] = Field(default_factory=dict)
     imported_case_ids: list[str] = Field(default_factory=list)
 
 
