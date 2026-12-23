@@ -600,3 +600,195 @@ def test_h05_per_turn_payload_validation_blocks_bad_later_turn_and_path_collisio
     res_col = validate_all_turns_payload_mapping(colliding, turns=[turns_payload[0]])
     assert res_col.is_valid is False
     assert any(i.code == "PAYLOAD_TARGET_PATH_COLLISION" for i in res_col.issues)
+
+
+# --- Final Hardening F01 (IA403-01) & F02 (IA403-02) Negative & Positive Tests ---
+
+
+def test_f01_ia403_01_generated_duplicate_and_unheaded_keys_never_collide_with_real_headers() -> (
+    None
+):
+    """IA403-01: real headers colliding with generated duplicate/unheaded keys never overwrite."""
+    profile = build_company_six_field_template_profile()
+
+    # 1. Exact audit reproduction: ['id', 'custom_preconds', 'custom_nlp_sample',
+    #    'custom_nlp_sample', 'custom_nlp_sample__col_4']
+    wb1 = openpyxl.Workbook()
+    ws1 = wb1.active
+    assert ws1 is not None
+    ws1.title = "Test data"
+    ws1.append(
+        [
+            "id",
+            "custom_preconds",
+            "custom_nlp_sample",
+            "custom_nlp_sample",
+            "custom_nlp_sample__col_4",
+        ]
+    )
+    ws1.append(["a", "$RESET", "first", "second", "third"])
+    buf1 = io.BytesIO()
+    wb1.save(buf1)
+
+    prev1 = parse_workbook_with_profile(
+        raw_bytes=buf1.getvalue(),
+        filename="f01_dup_collision_after.xlsx",
+        profile=profile,
+        sheet_name="Test data",
+    )
+    assert prev1.can_publish is False
+    assert "DUPLICATE_HEADER" in {i.code for i in prev1.row_issues}
+    raw_vals1 = list(prev1.raw_rows[0].raw_fields.values())
+    assert "first" in raw_vals1
+    assert "second" in raw_vals1
+    assert "third" in raw_vals1
+
+    # 2. Reverse ordering + case variant: real header 'Custom_NLP_Sample__col_5' BEFORE duplicates
+    wb2 = openpyxl.Workbook()
+    ws2 = wb2.active
+    assert ws2 is not None
+    ws2.title = "Test data"
+    ws2.append(
+        [
+            "id",
+            "custom_preconds",
+            "Custom_NLP_Sample__col_5",
+            "custom_nlp_sample",
+            "custom_nlp_sample",
+        ]
+    )
+    ws2.append(["b", "$RESET", "real_third", "first_v", "second_v"])
+    buf2 = io.BytesIO()
+    wb2.save(buf2)
+
+    prev2 = parse_workbook_with_profile(
+        raw_bytes=buf2.getvalue(),
+        filename="f01_dup_collision_before.xlsx",
+        profile=profile,
+        sheet_name="Test data",
+    )
+    assert prev2.can_publish is False
+    assert "DUPLICATE_HEADER" in {i.code for i in prev2.row_issues}
+    raw_vals2 = list(prev2.raw_rows[0].raw_fields.values())
+    assert "real_third" in raw_vals2
+    assert "first_v" in raw_vals2
+    assert "second_v" in raw_vals2
+
+    # 3. Real header colliding with generated unheaded key '__unheaded_col_4' (both orderings)
+    wb3 = openpyxl.Workbook()
+    ws3 = wb3.active
+    assert ws3 is not None
+    ws3.title = "Test data"
+    ws3.append(["id", "custom_preconds", "custom_nlp_sample", None, "__unheaded_col_4"])
+    ws3.append(["c", "$RESET", "prompt_c", "unheaded_val", "real_col_val"])
+    buf3 = io.BytesIO()
+    wb3.save(buf3)
+
+    prev3 = parse_workbook_with_profile(
+        raw_bytes=buf3.getvalue(),
+        filename="f01_unheaded_collision.xlsx",
+        profile=profile,
+        sheet_name="Test data",
+    )
+    assert prev3.can_publish is False
+    assert "UNHEADED_COLUMN_DATA" in {i.code for i in prev3.row_issues}
+    raw_vals3 = list(prev3.raw_rows[0].raw_fields.values())
+    assert "unheaded_val" in raw_vals3
+    assert "real_col_val" in raw_vals3
+
+
+def test_f02_ia403_02_empty_metadata_validated_with_inheritance_reset_and_defaults() -> None:
+    """IA403-02: empty metadata validates schema; inheritance, reset & defaults work."""
+    profile = build_company_six_field_template_profile()
+
+    # 1. Required metadata schema + row with $RESET only (empty metadata) -> MUST block!
+    req_schema = MetadataSchemaConfig(
+        schema_key="req_meta_v1",
+        name="Required Metadata",
+        fields=[
+            MetadataFieldSpec(name="external_user_id", field_type="string", required=True),
+            MetadataFieldSpec(
+                name="language",
+                field_type="string",
+                required=False,
+                has_default=True,
+                default_value="vi",
+            ),
+        ],
+    )
+    wb_empty = openpyxl.Workbook()
+    ws_e = wb_empty.active
+    assert ws_e is not None
+    ws_e.title = "Test data"
+    ws_e.append(["id", "custom_preconds", "custom_nlp_sample"])
+    ws_e.append(["R1", "$RESET", "First turn with no metadata"])
+    buf_e = io.BytesIO()
+    wb_empty.save(buf_e)
+
+    prev_empty_req = parse_workbook_with_profile(
+        raw_bytes=buf_e.getvalue(),
+        filename="empty_meta_req.xlsx",
+        profile=profile,
+        sheet_name="Test data",
+        metadata_schema=req_schema,
+    )
+    assert prev_empty_req.can_publish is False
+    assert "METADATA_REQUIRED_MISSING" in {i.code for i in prev_empty_req.row_issues}
+
+    # 2. Optional-only + default schema + empty metadata -> VALID and default applied!
+    opt_schema = MetadataSchemaConfig(
+        schema_key="opt_meta_v1",
+        name="Optional Default Metadata",
+        fields=[
+            MetadataFieldSpec(
+                name="language",
+                field_type="string",
+                required=True,
+                has_default=True,
+                default_value="vi",
+            ),
+            MetadataFieldSpec(name="notes", field_type="string", required=False),
+        ],
+    )
+    prev_opt = parse_workbook_with_profile(
+        raw_bytes=buf_e.getvalue(),
+        filename="empty_meta_opt.xlsx",
+        profile=profile,
+        sheet_name="Test data",
+        metadata_schema=opt_schema,
+    )
+    assert prev_opt.can_publish is True
+    assert prev_opt.compiled_conversations[0].resolved_metadata["language"] == "vi"
+    assert prev_opt.compiled_conversations[0].turns[0].resolved_metadata["language"] == "vi"
+
+    # 3. Continuation inherits valid conv1 metadata (no false failure), but $RESET does NOT inherit!
+    wb_inh = openpyxl.Workbook()
+    ws_p = wb_inh.active
+    assert ws_p is not None
+    ws_p.title = "PRECONDITIONS"
+    ws_p.append(["key", "json"])
+    ws_p.append(["_USER_METADATA_OK", '{"external_user_id":"syn_u1"}'])
+    ws_d = wb_inh.create_sheet("Test data")
+    ws_d.append(["id", "custom_preconds", "custom_nlp_sample"])
+    ws_d.append(["T1", "$RESET _USER_METADATA_OK", "Turn 1 valid"])
+    ws_d.append(["T2", "", "Turn 2 continues conv 1 (inherits metadata)"])
+    ws_d.append(["T3", "$RESET", "Turn 3 new isolated session with NO metadata -> MUST block"])
+    buf_inh = io.BytesIO()
+    wb_inh.save(buf_inh)
+
+    prev_inh = parse_workbook_with_profile(
+        raw_bytes=buf_inh.getvalue(),
+        filename="inherit_and_reset.xlsx",
+        profile=profile,
+        sheet_name="Test data",
+        metadata_schema=req_schema,
+    )
+    assert prev_inh.can_publish is False
+    conv1, conv2 = prev_inh.compiled_conversations
+    assert conv1.has_blocking_issues is False
+    assert conv1.turns[0].resolved_metadata == {"external_user_id": "syn_u1", "language": "vi"}
+    assert conv1.turns[1].resolved_metadata == {"external_user_id": "syn_u1", "language": "vi"}
+    assert conv2.has_blocking_issues is True
+    assert any(
+        i.row_number == 4 and i.code == "METADATA_REQUIRED_MISSING" for i in prev_inh.row_issues
+    )

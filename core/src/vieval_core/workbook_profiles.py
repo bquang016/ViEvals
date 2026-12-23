@@ -29,7 +29,7 @@ from vieval_core.metadata_schema import (
     MetadataSchemaConfig,
     PreconditionEntry,
     TraceabilityLinkSpec,
-    validate_metadata_against_schema,
+    resolve_layered_metadata,
 )
 
 
@@ -348,6 +348,20 @@ def _find_matching_sheet(available_sheets: list[str], aliases: list[str]) -> str
     return None
 
 
+def _alloc_unique_col_key(base_key: str, reserved_lower: set[str]) -> str:
+    """Allocate a case-insensitively unique internal key that never collides with real headers."""
+    if base_key.lower() not in reserved_lower:
+        reserved_lower.add(base_key.lower())
+        return base_key
+    suffix = 1
+    while True:
+        cand = f"{base_key}_dup{suffix}"
+        if cand.lower() not in reserved_lower:
+            reserved_lower.add(cand.lower())
+            return cand
+        suffix += 1
+
+
 def _read_sheet_table(
     ws: Any,
     *,
@@ -360,6 +374,8 @@ def _read_sheet_table(
     detected_headers: list[str] = []
     records: list[tuple[int, dict[str, Any]]] = []
     issues: list[WorkbookRowIssue] = []
+    reserved_keys_lower: set[str] = set()
+    extra_unheaded_keys: dict[int, str] = {}
 
     for r_idx, r_vals in enumerate(ws.iter_rows(values_only=True), start=1):
         if r_idx < header_row:
@@ -371,15 +387,22 @@ def _read_sheet_table(
                     "IMPORT_MISSING_HEADERS",
                     f"Header row {header_row} in sheet '{sheet_name}' is empty.",
                 )
+            # IA403-01: Pre-reserve ALL real headers (normalized) so generated duplicate/unheaded
+            # keys can NEVER collide with any real header regardless of column order.
+            reserved_keys_lower = {h.lower() for h in raw_headers if h}
             seen_norm: dict[str, tuple[int, str]] = {}
             for col_idx, col_name in enumerate(raw_headers):
                 if not col_name:
-                    col_keys.append(f"__unheaded_col_{col_idx + 1}")
+                    col_keys.append(
+                        _alloc_unique_col_key(f"__unheaded_col_{col_idx + 1}", reserved_keys_lower)
+                    )
                     continue
                 norm = col_name.lower()
                 if norm in seen_norm:
                     first_col_idx, first_name = seen_norm[norm]
-                    pos_key = f"{col_name}__col_{col_idx + 1}"
+                    pos_key = _alloc_unique_col_key(
+                        f"{col_name}__col_{col_idx + 1}", reserved_keys_lower
+                    )
                     col_keys.append(pos_key)
                     detected_headers.append(pos_key)
                     issues.append(
@@ -421,7 +444,14 @@ def _read_sheet_table(
             if col_idx < len(raw_headers) and raw_headers[col_idx]:
                 row_dict[col_keys[col_idx]] = val
             elif has_val:
-                unheaded_key = f"__unheaded_col_{col_idx + 1}"
+                if col_idx < len(col_keys):
+                    unheaded_key = col_keys[col_idx]
+                else:
+                    if col_idx not in extra_unheaded_keys:
+                        extra_unheaded_keys[col_idx] = _alloc_unique_col_key(
+                            f"__unheaded_col_{col_idx + 1}", reserved_keys_lower
+                        )
+                    unheaded_key = extra_unheaded_keys[col_idx]
                 row_dict[unheaded_key] = val
                 issues.append(
                     WorkbookRowIssue(
@@ -843,6 +873,8 @@ def parse_workbook_with_profile(
     sheet_name: str | None = None,
     header_row: int | None = None,
     metadata_schema: MetadataSchemaConfig | None = None,
+    dataset_metadata: Mapping[str, Any] | None = None,
+    target_default_metadata: Mapping[str, Any] | None = None,
     known_precondition_refs: Mapping[str, Any] | None = None,
     existing_external_keys: set[str] | None = None,
     max_bytes: int = MAX_IMPORT_BYTES,
@@ -1273,33 +1305,6 @@ def parse_workbook_with_profile(
                     )
                 )
 
-            # Validate resolved metadata against MetadataSchemaConfig if provided
-            if metadata_schema is not None and row_metadata:
-                mval = validate_metadata_against_schema(row_metadata, metadata_schema)
-                row_metadata = mval.normalized_data
-                for missue in mval.issues:
-                    row_has_blocking = True
-                    row_issues.append(
-                        WorkbookRowIssue(
-                            row_number=row_no,
-                            sheet_name=selected_sheet,
-                            field=f"metadata.{missue.path}",
-                            code=missue.code,
-                            severity="blocking",
-                            message=missue.message,
-                        )
-                    )
-
-            # Also check unmapped user_id column if present (for P40-AC28 visibility)
-            ext_user_id: str | None = None
-            for uid_key in ("external_user_id", "user_id"):
-                if uid_key in row_metadata and row_metadata[uid_key] is not None:
-                    ext_user_id = str(row_metadata[uid_key])
-                    break
-                if uid_key in cleaned_row and cleaned_row[uid_key] is not None:
-                    ext_user_id = str(cleaned_row[uid_key]).strip() or None
-                    break
-
             # CP06: Session boundary compilation strictly by sheet row order
             start_new_conv = False
             conv_session_policy: Literal["new_session", "implicit_initial_session"] = "new_session"
@@ -1341,6 +1346,68 @@ def parse_workbook_with_profile(
             else:
                 start_new_conv = current_conv is None
 
+            # IA403-02: Compute effective layered metadata AFTER session boundary resolution.
+            # New/reset sessions NEVER inherit prior conversation metadata; continuations without
+            # new row metadata inherit current_conv.resolved_metadata. Validate even when empty!
+            if start_new_conv:
+                effective_turn_meta: dict[str, Any] = dict(row_metadata)
+            else:
+                assert current_conv is not None
+                effective_turn_meta = (
+                    dict(row_metadata) if row_metadata else dict(current_conv.resolved_metadata)
+                )
+
+            if metadata_schema is not None:
+                layered_val = resolve_layered_metadata(
+                    target_default=target_default_metadata,
+                    dataset_metadata=dataset_metadata,
+                    case_metadata=effective_turn_meta,
+                    schema=metadata_schema,
+                )
+                effective_turn_meta = layered_val.request_metadata
+                for missue in layered_val.issues:
+                    row_has_blocking = True
+                    row_issues.append(
+                        WorkbookRowIssue(
+                            row_number=row_no,
+                            sheet_name=selected_sheet,
+                            field=f"metadata.{missue.path}",
+                            code=missue.code,
+                            severity="blocking",
+                            message=missue.message,
+                        )
+                    )
+            elif dataset_metadata or target_default_metadata:
+                layered_no_schema = resolve_layered_metadata(
+                    target_default=target_default_metadata,
+                    dataset_metadata=dataset_metadata,
+                    case_metadata=effective_turn_meta,
+                    schema=None,
+                )
+                effective_turn_meta = layered_no_schema.request_metadata
+                for missue in layered_no_schema.issues:
+                    row_has_blocking = True
+                    row_issues.append(
+                        WorkbookRowIssue(
+                            row_number=row_no,
+                            sheet_name=selected_sheet,
+                            field=f"metadata.{missue.path}",
+                            code=missue.code,
+                            severity="blocking",
+                            message=missue.message,
+                        )
+                    )
+
+            # Also check unmapped user_id column if present (for P40-AC28 visibility)
+            ext_user_id: str | None = None
+            for uid_key in ("external_user_id", "user_id"):
+                if uid_key in effective_turn_meta and effective_turn_meta[uid_key] is not None:
+                    ext_user_id = str(effective_turn_meta[uid_key])
+                    break
+                if uid_key in cleaned_row and cleaned_row[uid_key] is not None:
+                    ext_user_id = str(cleaned_row[uid_key]).strip() or None
+                    break
+
             if start_new_conv:
                 conv_counter += 1
                 conv_key = f"{selected_sheet.replace(' ', '_').lower()}_conv_{conv_counter:04d}"
@@ -1350,7 +1417,7 @@ def parse_workbook_with_profile(
                     source_sheet=selected_sheet,
                     external_user_id=ext_user_id,
                     session_policy=conv_session_policy,
-                    resolved_metadata=dict(row_metadata),
+                    resolved_metadata=dict(effective_turn_meta),
                     has_blocking_issues=row_has_blocking,
                 )
                 compiled_conversations.append(current_conv)
@@ -1358,7 +1425,7 @@ def parse_workbook_with_profile(
                 assert current_conv is not None
                 # Surface mid-conversation metadata change rather than guessing (CP06)
                 if row_metadata and current_conv.resolved_metadata:
-                    if not json_semantic_equal(current_conv.resolved_metadata, row_metadata):
+                    if not json_semantic_equal(current_conv.resolved_metadata, effective_turn_meta):
                         row_issues.append(
                             WorkbookRowIssue(
                                 row_number=row_no,
@@ -1371,11 +1438,11 @@ def parse_workbook_with_profile(
                                     f"('{current_conv.conversation_key}'). Target mid-session "
                                     f"metadata contract is unverified; review before P4.1."
                                 ),
-                                raw_value=row_metadata,
+                                raw_value=effective_turn_meta,
                             )
                         )
-                elif row_metadata and not current_conv.resolved_metadata:
-                    current_conv.resolved_metadata = dict(row_metadata)
+                elif effective_turn_meta and not current_conv.resolved_metadata:
+                    current_conv.resolved_metadata = dict(effective_turn_meta)
                 if row_has_blocking:
                     current_conv.has_blocking_issues = True
 
@@ -1429,7 +1496,7 @@ def parse_workbook_with_profile(
                 expected_flow=expected_flow,
                 preconditions_raw=precond_raw,
                 preconditions=parsed_preconds,
-                resolved_metadata=dict(row_metadata or current_conv.resolved_metadata),
+                resolved_metadata=dict(effective_turn_meta),
                 traceability_links=turn_trace_links,
                 raw_fields=dict(cleaned_row),
                 unmapped_fields=unmapped_fields,

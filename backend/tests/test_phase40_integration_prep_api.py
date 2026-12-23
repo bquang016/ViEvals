@@ -729,3 +729,91 @@ def test_h05_per_turn_payload_validation_stale_draft_edit_and_inline_config_free
     assert snap["frozen_snapshot"]["metadata_schema"]["source"] == "inline"
     assert snap["frozen_snapshot"]["payload_mapping"] is not None
     assert snap["frozen_snapshot"]["payload_mapping"]["source"] == "inline"
+
+
+def test_f02_ia403_02_api_publish_blocks_empty_edited_metadata_when_schema_requires_fields(
+    client: TestClient,
+) -> None:
+    """IA403-02: clearing turn resolved_metadata to {} in draft fails schema check on publish."""
+    client.app.state.artifact_store._max_bytes = 5 * 1024 * 1024  # type: ignore[attr-defined]
+    seed_user(
+        client,
+        username="f02_user",
+        email="f02@synthetic.local",
+        password="F02SyntheticPass!123",
+    )
+    csrf = _login(client, "f02_user", "F02SyntheticPass!123")
+    hdrs = _headers(csrf)
+
+    proj_id = client.post(
+        "/api/v1/projects",
+        json={"name": "F02 Meta Proj", "slug": "f02-meta-proj"},
+        headers=hdrs,
+    ).json()["id"]
+    ds_id = client.post(
+        f"/api/v1/projects/{proj_id}/datasets",
+        json={"name": "F02 Dataset", "description": ""},
+        headers=hdrs,
+    ).json()["id"]
+
+    schema_id = client.post(
+        f"/api/v1/projects/{proj_id}/metadata-schemas",
+        json={"schema_config": build_foodgo_synthetic_metadata_schema().model_dump()},
+        headers=hdrs,
+    ).json()["id"]
+    prof_id = client.post(
+        f"/api/v1/projects/{proj_id}/import-profiles",
+        json={"config": build_company_six_field_template_profile().model_dump()},
+        headers=hdrs,
+    ).json()["id"]
+
+    # Commit valid FoodGo workbook with metadata schema ONLY (no payload mapping, so only metadata
+    # schema guards required fields!)
+    fg_b64 = base64.b64encode(build_synthetic_foodgo_workbook_bytes()).decode("ascii")
+    commit_ok = client.post(
+        f"/api/v1/datasets/{ds_id}/workbook/commit-draft",
+        json={
+            "filename": "synthetic_foodgo.xlsx",
+            "content_base64": fg_b64,
+            "import_profile_id": prof_id,
+            "metadata_schema_id": schema_id,
+            "sheet_name": "Test data",
+        },
+        headers=hdrs,
+    )
+    assert commit_ok.status_code == 200
+    assert commit_ok.json()["can_publish"] is True
+
+    # Edit Turn 2 to have EMPTY resolved_metadata {} -> publish MUST block (IA403-02)!
+    cases_now = client.get(f"/api/v1/datasets/{ds_id}/cases").json()["items"]
+    conv1_case = next(c for c in cases_now if len(c["turns"]) == 2)
+    orig_clean_turns = [
+        {k: v for k, v in t.items() if k not in {"id", "test_case_id", "created_at", "updated_at"}}
+        for t in conv1_case["turns"]
+    ]
+    empty_meta_turns = [dict(t) for t in orig_clean_turns]
+    empty_meta_turns[1]["preconditions"] = {
+        "raw": "",
+        "entries": [],
+        "resolved_metadata": {},
+    }
+    upd = client.patch(
+        f"/api/v1/datasets/{ds_id}/cases/{conv1_case['id']}",
+        json={"title": conv1_case["title"], "turns": empty_meta_turns},
+        headers=hdrs,
+    )
+    assert upd.status_code == 200
+
+    pub_blocked = client.post(f"/api/v1/datasets/{ds_id}/publish", json={}, headers=hdrs)
+    assert pub_blocked.status_code == 409
+    assert pub_blocked.json()["error"]["code"] == "DATASET_BLOCKING_ISSUES_PRESENT"
+
+    # Restore valid metadata and verify publish succeeds
+    upd_ok = client.patch(
+        f"/api/v1/datasets/{ds_id}/cases/{conv1_case['id']}",
+        json={"title": conv1_case["title"], "turns": orig_clean_turns},
+        headers=hdrs,
+    )
+    assert upd_ok.status_code == 200
+    pub_ok = client.post(f"/api/v1/datasets/{ds_id}/publish", json={}, headers=hdrs)
+    assert pub_ok.status_code == 200

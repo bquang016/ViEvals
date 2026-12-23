@@ -865,6 +865,13 @@ def preview_dataset_workbook(
     ds = _get_owned_dataset_for_prep(db, dataset_id, user)
     raw = _decode_b64_xlsx(payload.content_base64)
     profile_cfg, schema_cfg, payload_cfg = _resolve_profile_and_schema(db, ds.project_id, payload)
+    ds_meta: dict[str, Any] | None = None
+    if ds.current_draft_version_id:
+        dv_cur = db.get(DatasetVersion, ds.current_draft_version_id)
+        if dv_cur is not None and dv_cur.variables_json:
+            loaded_vars = json.loads(dv_cur.variables_json)
+            if isinstance(loaded_vars, dict) and loaded_vars:
+                ds_meta = loaded_vars
     try:
         preview = parse_workbook_with_profile(
             raw_bytes=raw,
@@ -873,6 +880,7 @@ def preview_dataset_workbook(
             sheet_name=payload.sheet_name,
             header_row=payload.header_row,
             metadata_schema=schema_cfg,
+            dataset_metadata=ds_meta,
         )
     except DatasetImportError as exc:
         raise AppError(status_code=400, code=exc.code, message=exc.message) from exc
@@ -910,6 +918,11 @@ def commit_dataset_workbook_draft(
     raw = _decode_b64_xlsx(payload.content_base64)
     # IA402-03: Validate ALL integration IDs & inline equivalence BEFORE any artifact/DB write!
     profile_cfg, schema_cfg, payload_cfg = _resolve_profile_and_schema(db, ds.project_id, payload)
+    ds_vars_dict: dict[str, Any] | None = None
+    if dv.variables_json:
+        loaded_dv_vars = json.loads(dv.variables_json)
+        if isinstance(loaded_dv_vars, dict) and loaded_dv_vars:
+            ds_vars_dict = loaded_dv_vars
     try:
         preview = parse_workbook_with_profile(
             raw_bytes=raw,
@@ -918,6 +931,7 @@ def commit_dataset_workbook_draft(
             sheet_name=payload.sheet_name,
             header_row=payload.header_row,
             metadata_schema=schema_cfg,
+            dataset_metadata=ds_vars_dict,
         )
     except DatasetImportError as exc:
         raise AppError(status_code=400, code=exc.code, message=exc.message) from exc

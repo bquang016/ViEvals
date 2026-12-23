@@ -856,7 +856,8 @@ def publish_dataset_draft(
                     if isinstance(precond_dict.get("resolved_metadata"), dict)
                     else case_meta
                 )
-                if eff_schema_obj is not None and turn_meta:
+                # IA403-02: Always validate effective layered metadata even when empty {}
+                if eff_schema_obj is not None:
                     layered_val = resolve_layered_metadata(
                         dataset_metadata=ds_vars_cur,
                         case_metadata=turn_meta,
