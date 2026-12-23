@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { messages, type Locale } from "../i18n/messages";
 import { useAppStore, type ThemeMode } from "../store/useAppStore";
-import { SceneToggle, sceneBrandIcon } from "./SceneToggle";
+import { SceneToggle, sceneBrandLockup, sceneBrandWordmark } from "./SceneToggle";
 import { WinterBackdrop } from "./WinterBackdrop";
 import { ErrorBanner } from "./shared";
 import { Button, FormField, Input, PasswordInput, Select } from "./ui";
@@ -18,7 +18,8 @@ export function LoginPage({ onLogin, isSubmitting, errorMsg }: LoginPageProps) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const isChristmas = scene === "christmas";
-  const brandIcon = sceneBrandIcon[scene];
+  const brandWordmark = sceneBrandWordmark[scene];
+  const brandLockup = sceneBrandLockup[scene];
 
   return (
     <main
@@ -45,14 +46,15 @@ export function LoginPage({ onLogin, isSubmitting, errorMsg }: LoginPageProps) {
         )}
 
         <div className="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-2 sm:px-8">
-          <div className="flex items-center gap-2.5">
-            <img src={brandIcon} alt="" className="h-8 w-8 shrink-0 object-contain" />
-            <div className="flex items-baseline gap-2">
-              <span className="text-base font-semibold tracking-tight">{t.appName}</span>
-              <span className="hidden text-xs text-[var(--ve-text-muted)] sm:inline">
-                {t.appSubtitle}
-              </span>
-            </div>
+          <div className="flex items-center gap-3">
+            <img
+              src={brandWordmark}
+              alt={t.appName}
+              className="h-8 w-auto shrink-0 object-contain"
+            />
+            <span className="hidden border-l border-[var(--ve-border-default)] pl-3 text-xs text-[var(--ve-text-muted)] sm:inline">
+              {t.appSubtitle}
+            </span>
           </div>
 
           <div className="flex items-center gap-2">
@@ -205,19 +207,11 @@ export function LoginPage({ onLogin, isSubmitting, errorMsg }: LoginPageProps) {
 
           <div className="relative z-10 p-7 sm:p-8">
             <div className="flex flex-col items-center text-center">
-              <div
-                className={`flex items-center justify-center rounded-2xl transition-all duration-300 ${
-                  isChristmas
-                    ? "h-16 w-16 bg-gradient-to-b from-sky-100/70 to-emerald-50/45 shadow-sm ring-1 ring-sky-200/75 dark:from-sky-400/15 dark:to-emerald-400/10 dark:ring-sky-300/20"
-                    : "h-12 w-12"
-                }`}
-              >
-                <img
-                  src={brandIcon}
-                  alt={t.appName}
-                  className="h-12 w-12 object-contain"
-                />
-              </div>
+              <img
+                src={brandLockup}
+                alt={t.appName}
+                className="h-24 w-auto object-contain"
+              />
               <h1 className="mt-4 text-xl font-semibold tracking-tight">{t.loginTitle}</h1>
               <p className="mt-1.5 text-xs leading-relaxed text-[var(--ve-text-secondary)]">
                 {t.loginSubtitle}

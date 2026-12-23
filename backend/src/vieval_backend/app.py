@@ -18,6 +18,7 @@ from vieval_backend.routers import (
     dataset_resources,
     datasets,
     health,
+    integration_prep,
     mock_jobs,
     providers,
     resources,
@@ -91,5 +92,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(mock_jobs.router, prefix=api_prefix)
     app.include_router(datasets.router, prefix=api_prefix)
     app.include_router(dataset_resources.router, prefix=api_prefix)
+    app.include_router(integration_prep.router, prefix=api_prefix)
 
     return app

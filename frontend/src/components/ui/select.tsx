@@ -55,6 +55,9 @@ export interface SelectMenuProps {
   ariaLabel: string;
   placeholder?: string;
   size?: "sm" | "md";
+  align?: "left" | "right";
+  disabled?: boolean;
+  testId?: string;
   className?: string;
 }
 
@@ -84,6 +87,9 @@ export function SelectMenu({
   ariaLabel,
   placeholder = "Select...",
   size = "sm",
+  align = "left",
+  disabled = false,
+  testId,
   className,
 }: SelectMenuProps) {
   const [open, setOpen] = useState(false);
@@ -170,6 +176,8 @@ export function SelectMenu({
         ref={triggerRef}
         type="button"
         role="combobox"
+        data-testid={testId}
+        disabled={disabled}
         aria-label={ariaLabel}
         aria-expanded={open}
         aria-haspopup="listbox"
@@ -178,7 +186,7 @@ export function SelectMenu({
         onClick={() => (open ? setOpen(false) : openMenu())}
         onKeyDown={handleTriggerKeyDown}
         className={cn(
-          "inline-flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] px-2.5 font-medium text-[var(--ve-text-primary)] shadow-[var(--ve-shadow-xs)] transition-colors duration-150 hover:border-[var(--ve-border-strong)] hover:bg-[var(--ve-bg-subtle)]",
+          "inline-flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] px-2.5 font-medium text-[var(--ve-text-primary)] shadow-[var(--ve-shadow-xs)] transition-colors duration-150 hover:border-[var(--ve-border-strong)] hover:bg-[var(--ve-bg-subtle)] focus-visible:border-[var(--ve-focus-ring)] focus-visible:shadow-[0_0_0_3px_var(--ve-brand-ring)] focus-visible:outline-2 focus-visible:outline-transparent disabled:cursor-not-allowed disabled:opacity-50",
           size === "sm" ? "h-8 text-xs" : "h-9 text-[13px]",
         )}
       >
@@ -194,7 +202,10 @@ export function SelectMenu({
           id={listboxId}
           role="listbox"
           aria-label={ariaLabel}
-          className="absolute left-0 z-30 mt-1.5 max-h-60 min-w-full overflow-y-auto rounded-xl border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-1.5 shadow-[var(--ve-shadow-md)]"
+          className={cn(
+            "absolute z-40 mt-1.5 max-h-60 min-w-[max(100%,8rem)] overflow-y-auto rounded-xl border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-1.5 shadow-[var(--ve-shadow-md)]",
+            align === "right" ? "right-0" : "left-0",
+          )}
         >
           {options.map((opt, idx) => {
             const isSelected = opt.value === value;

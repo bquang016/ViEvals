@@ -22,11 +22,15 @@ from vieval_backend.errors import AppError
 from vieval_backend.models import (
     Dataset,
     DatasetImportPreview,
+    DatasetIntegrationConfig,
     DatasetVersion,
     DocumentVersion,
     Fixture,
+    ImportProfile,
+    MetadataSchemaProfile,
     Persona,
     RuleVersion,
+    TargetPayloadMapping,
     TestCase,
     TestCaseRuleLink,
     TestTurn,
@@ -724,11 +728,208 @@ def publish_dataset_draft(
                 "severity": rv.severity,
             }
 
-    frozen_refs = {
+    # Phase 4.0 CP09 / P40-AC19-AC20 + IA402-03/05:
+    # Defensive ownership recheck, authoritative current-draft validation & exact effective freeze
+    int_cfg = db.execute(
+        select(DatasetIntegrationConfig).where(DatasetIntegrationConfig.dataset_version_id == dv.id)
+    ).scalar_one_or_none()
+    if int_cfg is not None and int_cfg.blocking_issue_count > 0:
+        raise AppError(
+            status_code=409,
+            code="DATASET_BLOCKING_ISSUES_PRESENT",
+            message=(
+                f"Cannot publish dataset draft while {int_cfg.blocking_issue_count} "
+                "blocking workbook/precondition/metadata issue(s) remain."
+            ),
+        )
+
+    frozen_integration_prep: dict[str, Any] | None = None
+    if int_cfg is not None:
+        from vieval_core.metadata_schema import (
+            MetadataSchemaConfig,
+            TargetPayloadMappingConfig,
+            resolve_layered_metadata,
+            validate_all_turns_payload_mapping,
+        )
+
+        compiled_preview_dict = _json_loads_dict(int_cfg.compiled_preview_json)
+        raw_eff = compiled_preview_dict.get("_effective_configs")
+        eff_cfgs: dict[str, Any] = raw_eff if isinstance(raw_eff, dict) else {}
+
+        # IA402-03: Defensive project-ownership recheck on all persisted integration IDs
+        prof_snap: dict[str, Any] | None = None
+        if int_cfg.import_profile_id:
+            prof_rec = db.get(ImportProfile, int_cfg.import_profile_id)
+            if prof_rec is None or prof_rec.project_id != ds.project_id:
+                raise AppError(
+                    status_code=404,
+                    code="IMPORT_PROFILE_NOT_FOUND",
+                    message="Referenced import profile not found in project.",
+                )
+            prof_snap = {
+                "source": "persisted",
+                "id": prof_rec.id,
+                "profile_key": prof_rec.profile_key,
+                "version_number": prof_rec.version_number,
+                "config": _json_loads_dict(prof_rec.config_json),
+            }
+        elif isinstance(eff_cfgs.get("import_profile"), dict):
+            prof_snap = dict(eff_cfgs["import_profile"])
+
+        schema_snap: dict[str, Any] | None = None
+        eff_schema_obj: MetadataSchemaConfig | None = None
+        if int_cfg.metadata_schema_id:
+            schema_rec = db.get(MetadataSchemaProfile, int_cfg.metadata_schema_id)
+            if schema_rec is None or schema_rec.project_id != ds.project_id:
+                raise AppError(
+                    status_code=404,
+                    code="METADATA_SCHEMA_NOT_FOUND",
+                    message="Referenced metadata schema profile not found in project.",
+                )
+            eff_schema_obj = MetadataSchemaConfig.model_validate_json(schema_rec.schema_json)
+            schema_snap = {
+                "source": "persisted",
+                "id": schema_rec.id,
+                "schema_key": schema_rec.schema_key,
+                "version_number": schema_rec.version_number,
+                "schema": eff_schema_obj.model_dump(),
+            }
+        elif isinstance(eff_cfgs.get("metadata_schema"), dict):
+            schema_snap = dict(eff_cfgs["metadata_schema"])
+            if isinstance(schema_snap.get("schema"), dict):
+                eff_schema_obj = MetadataSchemaConfig.model_validate(schema_snap["schema"])
+
+        pmap_snap: dict[str, Any] | None = None
+        eff_pmap_obj: TargetPayloadMappingConfig | None = None
+        if int_cfg.payload_mapping_id:
+            pmap_rec = db.get(TargetPayloadMapping, int_cfg.payload_mapping_id)
+            if pmap_rec is None or pmap_rec.project_id != ds.project_id:
+                raise AppError(
+                    status_code=404,
+                    code="PAYLOAD_MAPPING_NOT_FOUND",
+                    message="Referenced target payload mapping not found in project.",
+                )
+            eff_pmap_obj = TargetPayloadMappingConfig.model_validate_json(pmap_rec.mapping_json)
+            pmap_snap = {
+                "source": "persisted",
+                "id": pmap_rec.id,
+                "mapping_key": pmap_rec.mapping_key,
+                "version_number": pmap_rec.version_number,
+                "mapping": eff_pmap_obj.model_dump(),
+            }
+        elif isinstance(eff_cfgs.get("payload_mapping"), dict):
+            pmap_snap = dict(eff_cfgs["payload_mapping"])
+            if isinstance(pmap_snap.get("mapping"), dict):
+                eff_pmap_obj = TargetPayloadMappingConfig.model_validate(pmap_snap["mapping"])
+
+        # IA402-05: Authoritative current-draft validation across ALL cases & turns (0 network)
+        ds_vars_cur = _json_loads_dict(dv.variables_json)
+        turns_for_payload_val: list[dict[str, Any]] = []
+        for cr in case_responses:
+            case_vars = cr.variables if isinstance(cr.variables, dict) else {}
+            case_meta = (
+                case_vars.get("input_metadata")
+                if isinstance(case_vars.get("input_metadata"), dict)
+                else {}
+            )
+            case_session_policy = str(case_vars.get("session_policy") or "new_session")
+            for tr in cr.turns:
+                precond_dict = tr.preconditions if isinstance(tr.preconditions, dict) else {}
+                entries = precond_dict.get("entries")
+                if isinstance(entries, list):
+                    for entry in entries:
+                        if isinstance(entry, dict) and entry.get("status") in (
+                            "unresolved",
+                            "invalid",
+                        ):
+                            raise AppError(
+                                status_code=409,
+                                code="DATASET_BLOCKING_ISSUES_PRESENT",
+                                message=(
+                                    f"Cannot publish: case '{cr.external_case_key}' turn "
+                                    f"{tr.turn_index} has unresolved/invalid precondition "
+                                    f"'{entry.get('raw_token', '')}'."
+                                ),
+                            )
+                turn_meta = (
+                    precond_dict.get("resolved_metadata")
+                    if isinstance(precond_dict.get("resolved_metadata"), dict)
+                    else case_meta
+                )
+                # IA403-02: Always validate effective layered metadata even when empty {}
+                if eff_schema_obj is not None:
+                    layered_val = resolve_layered_metadata(
+                        dataset_metadata=ds_vars_cur,
+                        case_metadata=turn_meta,
+                        schema=eff_schema_obj,
+                    )
+                    if not layered_val.is_valid:
+                        first_m = layered_val.issues[0]
+                        raise AppError(
+                            status_code=409,
+                            code="DATASET_BLOCKING_ISSUES_PRESENT",
+                            message=(
+                                f"Cannot publish: metadata validation failed on case "
+                                f"'{cr.external_case_key}' turn {tr.turn_index} "
+                                f"({first_m.path}: {first_m.message})"
+                            ),
+                        )
+                    turn_meta = layered_val.request_metadata
+                turns_for_payload_val.append(
+                    {
+                        "conversation_key": cr.external_case_key,
+                        "turn_index": tr.turn_index,
+                        "source_row_number": int(
+                            (tr.expected_output or {}).get("source_row_number") or 0
+                        ),
+                        "session_policy": (
+                            case_session_policy if tr.turn_index == 1 else "continue_session"
+                        ),
+                        "turn_input": tr.input_payload,
+                        "resolved_metadata": turn_meta,
+                        "variables": ds_vars_cur,
+                    }
+                )
+
+        authoritative_payload_summary: dict[str, Any] | None = None
+        if eff_pmap_obj is not None:
+            batch_val = validate_all_turns_payload_mapping(
+                eff_pmap_obj, turns=turns_for_payload_val
+            )
+            authoritative_payload_summary = batch_val.model_dump()
+            if not batch_val.is_valid:
+                first_p = batch_val.issues[0]
+                raise AppError(
+                    status_code=409,
+                    code="DATASET_PAYLOAD_VALIDATION_FAILED",
+                    message=(
+                        f"Cannot publish: payload mapping validation failed on "
+                        f"{batch_val.failed_turn_count}/{batch_val.total_turns_checked} turn(s) "
+                        f"(first: {first_p.conversation_key} T{first_p.turn_index} "
+                        f"{first_p.target_path}: {first_p.message})"
+                    ),
+                )
+
+        frozen_integration_prep = {
+            "source_filename": int_cfg.source_filename,
+            "source_checksum_sha256": int_cfg.source_checksum_sha256,
+            "source_artifact_ref_id": int_cfg.source_artifact_ref_id,
+            "selected_sheet": int_cfg.selected_sheet,
+            "header_row": int_cfg.header_row,
+            "import_profile": prof_snap,
+            "metadata_schema": schema_snap,
+            "payload_mapping": pmap_snap,
+            "payload_validation_summary": authoritative_payload_summary,
+            "compiled_preview": compiled_preview_dict,
+        }
+
+    frozen_refs: dict[str, Any] = {
         "personas": frozen_personas,
         "fixtures": frozen_fixtures,
         "rules": frozen_rules,
     }
+    if frozen_integration_prep is not None:
+        frozen_refs["integration_prep"] = frozen_integration_prep
     cases_canonical = [
         {
             "id": cr.id,
@@ -790,6 +991,13 @@ def publish_dataset_draft(
             code="DRAFT_REVISION_CONFLICT",
             message="Draft modified concurrently during publish.",
         )
+
+    if int_cfg is not None and frozen_integration_prep is not None:
+        int_cfg.frozen_snapshot_json = json.dumps(
+            frozen_integration_prep, sort_keys=True, ensure_ascii=False
+        )
+        int_cfg.is_immutable = True
+        int_cfg.updated_at = now
 
     ds.latest_published_version_id = dv.id
     ds.current_draft_version_id = None
@@ -926,6 +1134,31 @@ def create_new_draft_copy_on_write(
                 )
             for rid in rules_by_src.get(sc.id, []):
                 db.add(TestCaseRuleLink(test_case_id=cloned_case.id, rule_version_id=rid))
+
+        # IA402-04: Clone DatasetIntegrationConfig onto new mutable draft (parent stays immutable)
+        src_int_cfg = db.execute(
+            select(DatasetIntegrationConfig).where(
+                DatasetIntegrationConfig.dataset_version_id == source_ver.id
+            )
+        ).scalar_one_or_none()
+        if src_int_cfg is not None:
+            db.add(
+                DatasetIntegrationConfig(
+                    dataset_version_id=new_draft.id,
+                    import_profile_id=src_int_cfg.import_profile_id,
+                    metadata_schema_id=src_int_cfg.metadata_schema_id,
+                    payload_mapping_id=src_int_cfg.payload_mapping_id,
+                    source_artifact_ref_id=src_int_cfg.source_artifact_ref_id,
+                    source_filename=src_int_cfg.source_filename,
+                    source_checksum_sha256=src_int_cfg.source_checksum_sha256,
+                    selected_sheet=src_int_cfg.selected_sheet,
+                    header_row=src_int_cfg.header_row,
+                    blocking_issue_count=src_int_cfg.blocking_issue_count,
+                    compiled_preview_json=src_int_cfg.compiled_preview_json,
+                    frozen_snapshot_json=None,
+                    is_immutable=False,
+                )
+            )
 
     ds.current_draft_version_id = new_draft.id
     record_audit_event(

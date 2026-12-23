@@ -13,6 +13,16 @@ export const sceneBrandIcon = {
   christmas: "/vieval-christmas-icon.png",
 };
 
+export const sceneBrandWordmark = {
+  default: "/vieval-wordmark-light.png",
+  christmas: "/vieval-christmas-wordmark.png",
+};
+
+export const sceneBrandLockup = {
+  default: "/vieval-lockup-light.png",
+  christmas: "/vieval-christmas-lockup.png",
+};
+
 export function SceneToggle() {
   const { locale, scene, setScene } = useAppStore();
   const t = messages[locale];

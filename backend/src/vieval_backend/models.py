@@ -687,3 +687,136 @@ class Suite(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
     )
+
+
+# --- Phase 4.0: QA/QC Workbook Format & Integration Preparation ---
+
+
+class ImportProfile(Base):
+    """Project-scoped versioned reusable Import Profile (P4.0 CP02, P40-AC03-AC04)."""
+
+    __tablename__ = "import_profiles"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "profile_key", "version_number", name="uq_import_profile_key_ver"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    profile_key: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    config_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class MetadataSchemaProfile(Base):
+    """Project-scoped versioned No-code Metadata Schema Profile (P4.0 CP05, P40-AC09-AC12)."""
+
+    __tablename__ = "metadata_schema_profiles"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "schema_key", "version_number", name="uq_metadata_schema_key_ver"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    schema_key: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    schema_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class TargetPayloadMapping(Base):
+    """Project-scoped versioned Target Payload Mapping (P4.0 CP08, P40-AC16-AC17)."""
+
+    __tablename__ = "target_payload_mappings"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "mapping_key", "version_number", name="uq_payload_mapping_key_ver"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    target_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("targets.id", ondelete="SET NULL"), nullable=True
+    )
+    mapping_key: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    adapter_type: Mapped[str] = mapped_column(String(32), default="rest", nullable=False)
+    mapping_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class DatasetIntegrationConfig(Base):
+    """Per-DatasetVersion Phase 4.0 workbook provenance, blocking guard & frozen snapshot."""
+
+    __tablename__ = "dataset_integration_configs"
+    __table_args__ = (UniqueConstraint("dataset_version_id", name="uq_dataset_integration_ver"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    dataset_version_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("dataset_versions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    import_profile_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("import_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    metadata_schema_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("metadata_schema_profiles.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    payload_mapping_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("target_payload_mappings.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    source_artifact_ref_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("artifact_refs.id", ondelete="SET NULL"), nullable=True
+    )
+    source_filename: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    source_checksum_sha256: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    selected_sheet: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    header_row: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    blocking_issue_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    compiled_preview_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    frozen_snapshot_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_immutable: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )

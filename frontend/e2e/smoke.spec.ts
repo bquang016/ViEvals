@@ -384,7 +384,8 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await expect(page.getByText("R-P31 v1 (critical)")).toBeVisible();
 
   // Select Dataset Default Persona & add Dataset Variables visually (string + null + nested object)
-  await page.getByLabel("Dataset Default Persona").selectOption({ index: 1 });
+  await page.getByRole("combobox", { name: "Dataset Default Persona" }).click();
+  await page.getByRole("option").nth(1).click();
   await page.getByTestId("add-dataset-var-btn").click();
   await page.getByTestId("dataset-vars-row-0-key").fill("currency");
   await page.getByTestId("dataset-vars-row-0-value").fill("VND");
@@ -599,6 +600,108 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await jsonBox.fill(JSON.stringify(parityPayload, null, 2));
   await page.getByTestId("submit-create-case").click();
   await expect(page.getByTestId("case-row-TC-JSON-PARITY")).toBeVisible();
+
+  // 8.5) Phase 4.0 No-code Workbook & Integration Prep (IA400-02 parity + IA400-03 multi-width layout checks)
+  await page.getByTestId("dataset-tab-integration").click();
+  await expect(page.getByTestId("integration-prep-panel")).toBeVisible();
+
+  // Demonstrate independent IT Helpdesk JSON target first (configurable #NEW_TICKET_SESSION, no FoodGo/Langfuse)
+  await page.getByTestId("load-synthetic-helpdesk").click();
+  await expect(page.getByTestId("p40-sheet-select")).toContainText("Helpdesk Cases");
+  await expect(page.getByTestId("p40-reset-markers")).toHaveValue("#NEW_TICKET_SESSION");
+  await page.getByTestId("p40-preview-compile").click();
+  await expect(page.getByTestId("p40-compilation-summary")).toContainText("1 conversations");
+  await expect(page.getByTestId("p40-compilation-summary")).toContainText("0 blocking issues");
+
+  // Switch to Synthetic FoodGo 6-field workbook and verify full No-code editors (column map, nested metadata, payload map, traceability)
+  await page.getByTestId("load-synthetic-foodgo").click();
+  await expect(page.getByTestId("p40-sheet-select")).toContainText("Test data");
+  await page.getByTestId("p40-toggle-col-map").click();
+  await expect(page.getByTestId("p40-column-mapper")).toBeVisible();
+  await page.getByTestId("p40-toggle-col-map").click();
+  await page.getByTestId("p40-toggle-payload-mapper").click();
+  await expect(page.getByTestId("p40-payload-mapper")).toBeVisible();
+  await page.getByTestId("p40-toggle-payload-mapper").click();
+
+  // Save profile, schema, payload map & verify toast sits at bottom-right (never overlaps central inputs)
+  await page.getByTestId("p40-save-profile").click();
+  await page.getByTestId("p40-save-schema").click();
+  await page.getByTestId("p40-save-payload-map").click();
+  await page.getByTestId("p40-preview-compile").click();
+  await expect(page.getByTestId("p40-compilation-summary")).toContainText("2 conversations");
+  await expect(page.getByTestId("p40-compilation-summary")).toContainText("0 blocking issues");
+  await expect(page.getByTestId("p40-compilation-summary")).toContainText("extra_notes");
+  await expect(page.getByTestId("p40-payload-val-badge")).toContainText("3/3 turns valid");
+  // IA402-02: FG-SYN-001 has RULE-O1; FG-SYN-002 (same flow) MUST NOT leak row-bound RULE-O1!
+  await expect(page.getByTestId("p40-trace-links-test_data_conv_0001-1")).toContainText("RULE-O1");
+  await expect(page.getByTestId("p40-trace-links-test_data_conv_0001-2")).toHaveCount(0);
+
+  // IA400-02: Real No-code interaction for Named Preconditions + Explicit Traceability Scope/Version
+  await page.getByTestId("p40-toggle-precond-builder").click();
+  await expect(page.getByTestId("p40-precond-builder")).toBeVisible();
+  await page.getByTestId("p40-add-precond-def").click();
+  await expect(page.getByTestId("p40-precond-key-0")).toBeVisible();
+  await page.getByTestId("p40-toggle-precond-builder").click();
+
+  await page.getByTestId("p40-toggle-trace-builder").click();
+  await expect(page.getByTestId("p40-trace-builder")).toBeVisible();
+  await page.getByTestId("p40-add-trace-rule").click();
+  await page.getByTestId("p40-trace-scope-0").click();
+  await page.getByRole("option", { name: "flow" }).click();
+  await page.getByTestId("p40-trace-target-0").fill("recommendation_weather_o1");
+  await page.getByTestId("p40-trace-rule-0").fill("RULE-UI-FLOW-01");
+  await expect(page.getByTestId("p40-profile-dirty-badge")).toBeVisible();
+  await page.getByTestId("p40-save-profile").click();
+  await page.getByTestId("p40-preview-compile").click();
+  // Explicit flow-scoped rule added in UI now compiles onto Turn 2 (FG-SYN-002)!
+  await expect(page.getByTestId("p40-trace-links-test_data_conv_0001-2")).toContainText(
+    "RULE-UI-FLOW-01",
+  );
+  await page.getByTestId("p40-toggle-trace-builder").click();
+
+  await page.getByTestId("p40-dry-preview-btn").click();
+  await expect(page.getByTestId("p40-dry-preview-output")).toContainText("network_calls_made: 0");
+  await page.getByTestId("p40-commit-draft").click();
+  await expect(page.getByTestId("p40-publish-btn")).toBeEnabled();
+
+  // IA400-03 Layout overflow & clipping assertions at 1280px, 1100px, and 1440px
+  const assertNoOverflow = async (width: number, height: number, shotName?: string) => {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(150);
+    const metrics = await page.evaluate(() => {
+      const panel = document.querySelector('[data-testid="integration-prep-panel"]');
+      const sel = document.querySelector('[data-testid="p40-saved-profile-select"]');
+      const card = sel?.closest("div.rounded-lg, section, div[class*='border']");
+      const pRect = panel?.getBoundingClientRect();
+      const sRect = sel?.getBoundingClientRect();
+      const cRect = card?.getBoundingClientRect();
+      return {
+        panelOverflow: panel ? panel.scrollWidth - panel.clientWidth : 0,
+        selectSpillRight: sRect && cRect ? Math.round(sRect.right - cRect.right) : 0,
+        panelWidth: pRect ? Math.round(pRect.width) : 0,
+      };
+    });
+    expect(metrics.panelOverflow).toBeLessThanOrEqual(2);
+    expect(metrics.selectSpillRight).toBeLessThanOrEqual(2);
+    if (shotName && process.env.E2E_SCREENSHOT_DIR) {
+      await page.screenshot({
+        path: `${process.env.E2E_SCREENSHOT_DIR}/${shotName}`,
+        fullPage: true,
+      });
+    }
+  };
+
+  await assertNoOverflow(1280, 900, "p40_after_1280_toast.png");
+  // Wait for auto-dismissing success toasts (2.5s) to capture clean no-toast state
+  await page.waitForTimeout(2800);
+  await assertNoOverflow(1280, 900, "p40_after_1280_notoast.png");
+  await assertNoOverflow(1100, 860, "p40_after_1100.png");
+  await assertNoOverflow(1440, 960, "p40_after_1440.png");
+  await page.setViewportSize({ width: 1280, height: 720 });
+
+  await page.getByTestId("p40-publish-btn").click();
+  await page.getByTestId("confirm-publish-dataset").click();
+  await expect(page.getByText(/Immutable Snapshot \(Published\)|Snapshot bất biến/i)).toBeVisible();
 
   // Screenshot capture for audit evidence when E2E_SCREENSHOT_DIR is set
   if (process.env.E2E_SCREENSHOT_DIR) {
