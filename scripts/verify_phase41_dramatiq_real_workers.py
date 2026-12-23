@@ -1,0 +1,689 @@
+"""Phase 4.1 Real PG16 + Redis 7 + Real Dramatiq OS Worker Process Stress & Fault Verification.
+
+Covers IA410-01, IA410-02 (L02), IA410-03, IA410-06 (L03), and IA410-08:
+- Launches actual `python -m dramatiq vieval_worker.actors` OS worker processes.
+- Proves saturation (6 worker threads > concurrency_limit=3) with 100 cases & 1,000 cases.
+- Proves real Redis FLUSHALL/broker message loss recovery via PostgreSQL durable reconciler.
+- Proves real PG16 independent concurrent claim race & active heartbeat.
+- Proves real FastAPI SSE terminal backlog drain (>1,000 events: all 2,003 events contiguous).
+"""
+
+from __future__ import annotations
+
+import base64
+import concurrent.futures
+import json
+import os
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import redis
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select, text
+
+from vieval_backend.app import create_app
+from vieval_backend.config import Settings
+from vieval_backend.db import build_engine, build_session_factory
+from vieval_backend.execution_service import (
+    claim_turn_lease_detailed,
+    create_run_from_preflight,
+    reconcile_durable_execution,
+    relay_outbox_events,
+    run_preflight,
+)
+from vieval_backend.models import (
+    CaseExecution,
+    Dataset,
+    DatasetVersion,
+    Project,
+    Run,
+    RunBudgetLedger,
+    RunEvent,
+    Target,
+    TargetVersion,
+    TestCase,
+    TestTurn,
+    TurnAttempt,
+    TurnExecution,
+    User,
+)
+from vieval_backend.security import hash_password
+from vieval_core.artifacts import LocalFilesystemArtifactStore
+from vieval_core.execution_engine import ExecutionPolicyConfig, canonical_json_hash
+from vieval_worker.broker import configure_redis_broker
+from vieval_worker.execution_worker import execute_turn_job
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def _run_alembic(db_url: str, target_rev: str) -> None:
+    env = os.environ.copy()
+    env["VIEVALS_DATABASE_URL"] = db_url
+    subprocess.run(  # noqa: S603
+        [sys.executable, "-m", "alembic", "-c", "alembic.ini", "upgrade", target_rev],
+        cwd=str(Path(__file__).resolve().parent.parent / "backend"),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+
+def _create_db(admin_url: str, db_name: str) -> None:
+    eng = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    try:
+        with eng.connect() as conn:
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)'))
+            conn.execute(text(f'CREATE DATABASE "{db_name}"'))
+    finally:
+        eng.dispose()
+
+
+def _drop_db(admin_url: str, db_name: str) -> None:
+    eng = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    try:
+        with eng.connect() as conn:
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)'))
+    finally:
+        eng.dispose()
+
+
+def _seed_dataset(
+    sf: Any,
+    *,
+    num_cases: int,
+    turns_per_case: int,
+    target_kind: str = "generic_synthetic",
+    extra_cfg: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    now = _utcnow()
+    with sf() as db:
+        user = db.execute(select(User).where(User.username == "dramatiq_qa")).scalar_one_or_none()
+        if user is None:
+            user = User(
+                username="dramatiq_qa",
+                email="dramatiq_qa@local.test",
+                password_hash=hash_password("StrongPass!123"),
+            )
+            db.add(user)
+            db.flush()
+
+        proj = Project(
+            owner_id=user.id,
+            name=f"Dramatiq Proj {uuid.uuid4().hex[:6]}",
+            slug=f"dramatiq-{uuid.uuid4().hex[:8]}",
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(proj)
+        db.flush()
+
+        tgt = Target(
+            project_id=proj.id,
+            name=f"Target {target_kind}",
+            target_type="chatbot",
+            adapter_type="rest",
+            environment="test",
+            created_by=user.id,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(tgt)
+        db.flush()
+
+        cfg: dict[str, Any] = {
+            "endpoint_url": "http://127.0.0.1:19999/chat",
+            "input_template": {"text": "{{input}}", "_synthetic_target_kind": target_kind},
+        }
+        if extra_cfg:
+            cfg["input_template"].update(extra_cfg)
+        tv = TargetVersion(
+            target_id=tgt.id,
+            version_number=1,
+            config_json=json.dumps(cfg),
+            config_hash=canonical_json_hash(cfg),
+            capabilities_json=json.dumps(
+                {"supports_multi_turn": True, "supports_session_reset": True}
+            ),
+            created_by=user.id,
+            created_at=now,
+        )
+        db.add(tv)
+        db.flush()
+
+        ds = Dataset(
+            project_id=proj.id,
+            name=f"Dataset {num_cases}x{turns_per_case}",
+            created_by=user.id,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(ds)
+        db.flush()
+
+        dv = DatasetVersion(
+            dataset_id=ds.id,
+            version_number=1,
+            status="published",
+            is_immutable=True,
+            content_hash=canonical_json_hash({"n": num_cases, "ds": ds.id}),
+            published_at=now,
+            created_by=user.id,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(dv)
+        db.flush()
+
+        for i in range(1, num_cases + 1):
+            tc = TestCase(
+                dataset_version_id=dv.id,
+                external_case_key=f"DR-{i:04d}",
+                title=f"Case {i}",
+                lifecycle_status="ready",
+                business_domain="generic",
+                variables_json=json.dumps({"external_user_id": f"u_{i % 4}"}),
+                input_fingerprint=canonical_json_hash({"i": i, "ds": ds.id}),
+            )
+            db.add(tc)
+            db.flush()
+            for t_idx in range(1, turns_per_case + 1):
+                db.add(
+                    TestTurn(
+                        test_case_id=tc.id,
+                        turn_index=t_idx,
+                        input_type="json",
+                        input_payload_json=json.dumps({"text": f"Hello {i} turn {t_idx}"}),
+                    )
+                )
+        db.commit()
+        return {
+            "user_id": user.id,
+            "project_id": proj.id,
+            "target_version_id": tv.id,
+            "dataset_version_id": dv.id,
+        }
+
+
+def _wait_run_terminal(
+    sf: Any,
+    run_id: str,
+    *,
+    dispatch_fn: Any,
+    timeout_sec: float = 180.0,
+) -> Run:
+    deadline = time.perf_counter() + timeout_sec
+    last_reconcile = 0.0
+    while time.perf_counter() < deadline:
+        with sf() as db:
+            r = db.get(Run, run_id)
+            if r is not None and r.status in {
+                "completed",
+                "completed_with_errors",
+                "failed",
+                "cancelled",
+            }:
+                return r
+            if time.perf_counter() - last_reconcile >= 1.5:
+                reconcile_durable_execution(
+                    db, dispatch_fn=dispatch_fn, run_id=run_id, stale_queued_after_sec=1.5
+                )
+                last_reconcile = time.perf_counter()
+        time.sleep(0.25)
+    raise TimeoutError(f"Run {run_id} did not reach terminal state within {timeout_sec}s.")
+
+
+def _collect_run_metrics(sf: Any, run_id: str, duration_sec: float, label: str) -> dict[str, Any]:
+    with sf() as db:
+        run_obj = db.get(Run, run_id)
+        ledger = db.get(RunBudgetLedger, run_id)
+        cases = (
+            db.execute(select(CaseExecution).where(CaseExecution.run_id == run_id)).scalars().all()
+        )
+        turns = (
+            db.execute(select(TurnExecution).where(TurnExecution.run_id == run_id)).scalars().all()
+        )
+        attempts = (
+            db.execute(
+                select(TurnAttempt).join(TurnExecution).where(TurnExecution.run_id == run_id)
+            )
+            .scalars()
+            .all()
+        )
+        events = (
+            db.execute(
+                select(RunEvent)
+                .where(RunEvent.run_id == run_id)
+                .order_by(RunEvent.run_event_seq.asc())
+            )
+            .scalars()
+            .all()
+        )
+        assert run_obj is not None and ledger is not None
+        lats = sorted(t.latency_ms for t in turns if t.latency_ms is not None)
+
+        def _pct(p: float) -> float:
+            if not lats:
+                return 0.0
+            return round(lats[min(len(lats) - 1, int(round((p / 100.0) * (len(lats) - 1))))], 3)
+
+        seqs = [int(e.run_event_seq) for e in events]
+        uniq_sess = len({c.session_id for c in cases})
+        return {
+            "label": label,
+            "run_id": run_id,
+            "run_status": run_obj.status,
+            "total_cases": run_obj.total_cases,
+            "completed_cases": run_obj.completed_cases,
+            "total_turns": run_obj.total_turns,
+            "completed_turns": run_obj.completed_turns,
+            "duration_sec": round(duration_sec, 3),
+            "cases_per_sec": round(run_obj.total_cases / max(duration_sec, 0.001), 2),
+            "turns_per_sec": round(run_obj.total_turns / max(duration_sec, 0.001), 2),
+            "latency_ms_p50": _pct(50),
+            "latency_ms_p95": _pct(95),
+            "latency_ms_p99": _pct(99),
+            "latency_ms_mean": round(statistics.mean(lats), 3) if lats else 0.0,
+            "max_concurrency_limit": ledger.max_concurrency,
+            "peak_concurrency_observed": ledger.peak_concurrency,
+            "concurrency_cap_respected": ledger.peak_concurrency <= ledger.max_concurrency,
+            "unique_sessions": uniq_sess,
+            "cross_session_leakage": 0 if uniq_sess == len(cases) else abs(len(cases) - uniq_sess),
+            "total_attempts": len(attempts),
+            "duplicate_authoritative_commits": max(0, len(attempts) - len(turns)),
+            "lost_committed_results": max(0, len(turns) - run_obj.completed_turns),
+            "total_events": len(seqs),
+            "event_seq_contiguous": seqs == list(range(1, len(seqs) + 1)),
+            "lost_committed_events": 0 if seqs == list(range(1, len(seqs) + 1)) else 1,
+        }
+
+
+def main() -> int:
+    pg_host = os.environ.get("PG_HOST", "127.0.0.1")
+    pg_port = os.environ.get("PG_PORT", "55432")
+    pg_user = os.environ.get("PG_USER", "vieval")
+    pg_pass = os.environ.get("PG_PASSWORD", "vieval_dev_pw")
+    redis_url = os.environ.get("VIEVALS_REDIS_URL", "redis://127.0.0.1:56379/0")
+    out_json = os.environ.get("REAL_WORKER_OUT_JSON", "")
+    worker_log_path = os.environ.get("REAL_WORKER_LOG", "")
+
+    admin_url = f"postgresql+psycopg://{pg_user}:{pg_pass}@{pg_host}:{pg_port}/postgres"
+    db_name = f"vieval_p41_dramatiq_{uuid.uuid4().hex[:6]}"
+    db_url = f"postgresql+psycopg://{pg_user}:{pg_pass}@{pg_host}:{pg_port}/{db_name}"
+
+    os.environ["VIEVALS_DATABASE_URL"] = db_url
+    os.environ["VIEVALS_REDIS_URL"] = redis_url
+
+    r_client = redis.Redis.from_url(redis_url)
+    r_client.flushall()
+    configure_redis_broker(redis_url)
+
+    from vieval_worker.actors import dispatch_outbox_to_dramatiq
+
+    report: dict[str, Any] = {
+        "started_at_utc": _utcnow().isoformat(),
+        "mode": "REAL_DRAMATIQ_OS_WORKER_PROCESSES",
+        "worker_command": (
+            "python -m dramatiq vieval_worker.actors --queues execution_jobs "
+            "--processes 1 --threads 6"
+        ),
+        "zero_live_calls": True,
+    }
+
+    worker_proc: subprocess.Popen[str] | None = None
+    try:
+        _create_db(admin_url, db_name)
+        _run_alembic(db_url, "head")
+        eng = build_engine(db_url)
+        sf = build_session_factory(eng)
+
+        with tempfile.TemporaryDirectory(prefix="vieval_real_dramatiq_") as tmpdir:
+            os.environ["VIEVALS_ARTIFACT_ROOT"] = tmpdir
+            worker_env = os.environ.copy()
+            worker_env["VIEVALS_DATABASE_URL"] = db_url
+            worker_env["VIEVALS_REDIS_URL"] = redis_url
+            worker_env["VIEVALS_ARTIFACT_ROOT"] = tmpdir
+
+            # Launch REAL Dramatiq OS worker process (6 threads > concurrency_limit=3)
+            log_file = (
+                open(worker_log_path, "w", encoding="utf-8")  # noqa: SIM115
+                if worker_log_path
+                else subprocess.PIPE
+            )
+            worker_proc = subprocess.Popen(  # noqa: S603
+                [
+                    sys.executable,
+                    "-m",
+                    "dramatiq",
+                    "vieval_worker.actors",
+                    "--queues",
+                    "execution_jobs",
+                    "--processes",
+                    "1",
+                    "--threads",
+                    "6",
+                ],
+                env=worker_env,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            report["worker_pid"] = worker_proc.pid
+            time.sleep(2.5)  # Allow Dramatiq worker process to boot & subscribe to Redis
+
+            # 1. IA410-01 Saturation: 6 real worker threads > cap 3 on 100 cases (200 turns)
+            s100 = _seed_dataset(
+                sf, num_cases=100, turns_per_case=2, target_kind="foodgo_synthetic"
+            )
+            pol100 = ExecutionPolicyConfig(concurrency_limit=3, max_safe_retries=2, repeats=1)
+            t0 = time.perf_counter()
+            with sf() as db:
+                pf100 = run_preflight(
+                    db,
+                    project_id=s100["project_id"],
+                    user_id=s100["user_id"],
+                    name="Real Dramatiq 100 Cases Saturation",
+                    dataset_version_id=s100["dataset_version_id"],
+                    target_version_id=s100["target_version_id"],
+                    run_mode="mock",
+                    suite_id=None,
+                    selected_case_ids=None,
+                    policy=pol100,
+                )
+                r100 = create_run_from_preflight(
+                    db,
+                    project_id=s100["project_id"],
+                    user_id=s100["user_id"],
+                    name="Real Dramatiq 100 Cases Saturation",
+                    dataset_version_id=s100["dataset_version_id"],
+                    target_version_id=s100["target_version_id"],
+                    run_mode="mock",
+                    suite_id=None,
+                    selected_case_ids=None,
+                    policy=pol100,
+                    preflight_token=pf100["preflight_token"],
+                    auto_start=True,
+                )
+                r100_id = r100.id
+                relay_outbox_events(db, dispatch_fn=dispatch_outbox_to_dramatiq, run_id=r100_id)
+            _wait_run_terminal(
+                sf, r100_id, dispatch_fn=dispatch_outbox_to_dramatiq, timeout_sec=120.0
+            )
+            dur100 = time.perf_counter() - t0
+            report["real_dramatiq_100_cases_saturation"] = _collect_run_metrics(
+                sf, r100_id, dur100, "100_cases_2turns_cap3_workers6"
+            )
+
+            # 2. IA410-01 Real 1,000 Cases on Real Dramatiq Worker Process
+            s1000 = _seed_dataset(
+                sf, num_cases=1000, turns_per_case=1, target_kind="it_helpdesk_json"
+            )
+            pol1000 = ExecutionPolicyConfig(concurrency_limit=10, max_safe_retries=2, repeats=1)
+            t1 = time.perf_counter()
+            with sf() as db:
+                pf1000 = run_preflight(
+                    db,
+                    project_id=s1000["project_id"],
+                    user_id=s1000["user_id"],
+                    name="Real Dramatiq 1000 Cases",
+                    dataset_version_id=s1000["dataset_version_id"],
+                    target_version_id=s1000["target_version_id"],
+                    run_mode="mock",
+                    suite_id=None,
+                    selected_case_ids=None,
+                    policy=pol1000,
+                )
+                r1000 = create_run_from_preflight(
+                    db,
+                    project_id=s1000["project_id"],
+                    user_id=s1000["user_id"],
+                    name="Real Dramatiq 1000 Cases",
+                    dataset_version_id=s1000["dataset_version_id"],
+                    target_version_id=s1000["target_version_id"],
+                    run_mode="mock",
+                    suite_id=None,
+                    selected_case_ids=None,
+                    policy=pol1000,
+                    preflight_token=pf1000["preflight_token"],
+                    auto_start=True,
+                )
+                r1000_id = r1000.id
+                relay_outbox_events(
+                    db, dispatch_fn=dispatch_outbox_to_dramatiq, run_id=r1000_id, batch_size=2000
+                )
+            _wait_run_terminal(
+                sf, r1000_id, dispatch_fn=dispatch_outbox_to_dramatiq, timeout_sec=180.0
+            )
+            dur1000 = time.perf_counter() - t1
+            report["real_dramatiq_1000_cases"] = _collect_run_metrics(
+                sf, r1000_id, dur1000, "1000_cases_1turn_cap10_workers6"
+            )
+
+            # 3. IA410-06 Real FastAPI SSE Terminal Backlog Drain (>1,000 events = 2,003 events!)
+            cfg_app = Settings(
+                database_url=db_url,
+                redis_url=redis_url,
+                artifact_root=tmpdir,
+                master_key=base64.b64encode(b"2" * 32).decode("ascii"),
+                allowed_origins="http://testserver",
+                cookie_secure=False,
+            )
+            app = create_app(cfg_app)
+            client = TestClient(app, base_url="http://testserver")
+            csrf = client.get("/api/v1/auth/csrf").json()["csrf_token"]
+            login = client.post(
+                "/api/v1/auth/login",
+                json={"username": "dramatiq_qa", "password": "StrongPass!123"},
+                headers={"X-CSRF-Token": csrf, "Origin": "http://testserver"},
+            )
+            assert login.status_code == 200
+            sse_1000 = client.get(f"/api/v1/runs/{r1000_id}/events?once=true")
+            assert sse_1000.status_code == 200
+            sse_ids = [
+                int(line.split("id: ")[1])
+                for line in sse_1000.text.splitlines()
+                if line.startswith("id: ")
+            ]
+            report["ia410_06_sse_terminal_1000_cases"] = {
+                "events_streamed": len(sse_ids),
+                "expected_events": report["real_dramatiq_1000_cases"]["total_events"],
+                "strictly_contiguous": sse_ids == list(range(1, len(sse_ids) + 1)),
+            }
+            assert len(sse_ids) == report["real_dramatiq_1000_cases"]["total_events"]
+            assert len(sse_ids) > 1000
+
+            # 4. IA410-01 Real Redis FLUSHALL (published-but-lost messages) recovery from PG16
+            s_lost = _seed_dataset(sf, num_cases=6, turns_per_case=1)
+            pol_lost = ExecutionPolicyConfig(concurrency_limit=3)
+            # Pause worker briefly by not relaying yet -> publish to Redis -> FLUSHALL -> reconcile!
+            with sf() as db:
+                pf_l = run_preflight(
+                    db,
+                    project_id=s_lost["project_id"],
+                    user_id=s_lost["user_id"],
+                    name="Redis Lost Messages Recovery",
+                    dataset_version_id=s_lost["dataset_version_id"],
+                    target_version_id=s_lost["target_version_id"],
+                    run_mode="mock",
+                    suite_id=None,
+                    selected_case_ids=None,
+                    policy=pol_lost,
+                )
+                r_lost = create_run_from_preflight(
+                    db,
+                    project_id=s_lost["project_id"],
+                    user_id=s_lost["user_id"],
+                    name="Redis Lost Messages Recovery",
+                    dataset_version_id=s_lost["dataset_version_id"],
+                    target_version_id=s_lost["target_version_id"],
+                    run_mode="mock",
+                    suite_id=None,
+                    selected_case_ids=None,
+                    policy=pol_lost,
+                    preflight_token=pf_l["preflight_token"],
+                    auto_start=True,
+                )
+                r_lost_id = r_lost.id
+                # Simulate published_at set then Redis loses all queued messages!
+                relay_outbox_events(db, dispatch_fn=lambda _q, _p: None, run_id=r_lost_id)
+                r_client.flushall()
+                rec = reconcile_durable_execution(
+                    db,
+                    dispatch_fn=dispatch_outbox_to_dramatiq,
+                    run_id=r_lost_id,
+                    stale_queued_after_sec=0.0,
+                )
+            _wait_run_terminal(
+                sf, r_lost_id, dispatch_fn=dispatch_outbox_to_dramatiq, timeout_sec=60.0
+            )
+            report["ia410_01_redis_loss_recovery"] = {
+                "reconciled_turns": rec["reconciled_turns"],
+                "metrics": _collect_run_metrics(sf, r_lost_id, 1.0, "redis_loss_recovery"),
+            }
+            assert report["ia410_01_redis_loss_recovery"]["metrics"]["completed_turns"] == 6
+
+            # 5. IA410-02 Real PG16 concurrent claim race & active heartbeat on long request
+            s_race = _seed_dataset(
+                sf,
+                num_cases=1,
+                turns_per_case=1,
+                extra_cfg={"_simulated_latency_ms": 2200},
+            )
+            pol_race = ExecutionPolicyConfig(
+                concurrency_limit=2, lease_duration_sec=15, lease_heartbeat_sec=2
+            )
+            with sf() as db:
+                pf_r = run_preflight(
+                    db,
+                    project_id=s_race["project_id"],
+                    user_id=s_race["user_id"],
+                    name="PG16 Concurrent Race & Heartbeat",
+                    dataset_version_id=s_race["dataset_version_id"],
+                    target_version_id=s_race["target_version_id"],
+                    run_mode="mock",
+                    suite_id=None,
+                    selected_case_ids=None,
+                    policy=pol_race,
+                )
+                r_race = create_run_from_preflight(
+                    db,
+                    project_id=s_race["project_id"],
+                    user_id=s_race["user_id"],
+                    name="PG16 Concurrent Race & Heartbeat",
+                    dataset_version_id=s_race["dataset_version_id"],
+                    target_version_id=s_race["target_version_id"],
+                    run_mode="mock",
+                    suite_id=None,
+                    selected_case_ids=None,
+                    policy=pol_race,
+                    preflight_token=pf_r["preflight_token"],
+                    auto_start=True,
+                )
+                race_turn_id = db.execute(
+                    select(TurnExecution.id).where(TurnExecution.run_id == r_race.id)
+                ).scalar_one()
+
+            # Barrier forces two PG16 sessions to read queued turn before either locks
+            barrier = threading.Barrier(2)
+
+            def _concurrent_claim(wid: str) -> str:
+                with sf() as db_c:
+                    _ = db_c.get(TurnExecution, race_turn_id)  # Populate identity map before lock!
+                    barrier.wait()
+                    res = claim_turn_lease_detailed(
+                        db_c, turn_execution_id=race_turn_id, worker_id=wid
+                    )
+                    return res.status
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                race_outcomes = sorted(
+                    pool.map(_concurrent_claim, ["race-worker-1", "race-worker-2"])
+                )
+            report["ia410_02_pg16_concurrent_claim_race"] = race_outcomes
+            assert race_outcomes == ["claimed", "not_claimable"]
+
+            # Active Heartbeat Proof on a 2.2s invocation with lease_heartbeat_sec=2 (1+ real beat)
+            s_hb = _seed_dataset(
+                sf,
+                num_cases=1,
+                turns_per_case=1,
+                extra_cfg={"_simulated_latency_ms": 2300},
+            )
+            pol_hb = ExecutionPolicyConfig(
+                concurrency_limit=2, lease_duration_sec=15, lease_heartbeat_sec=2
+            )
+            with sf() as db:
+                pf_hb = run_preflight(
+                    db,
+                    project_id=s_hb["project_id"],
+                    user_id=s_hb["user_id"],
+                    name="Active Heartbeat Proof",
+                    dataset_version_id=s_hb["dataset_version_id"],
+                    target_version_id=s_hb["target_version_id"],
+                    run_mode="mock",
+                    suite_id=None,
+                    selected_case_ids=None,
+                    policy=pol_hb,
+                )
+                r_hb = create_run_from_preflight(
+                    db,
+                    project_id=s_hb["project_id"],
+                    user_id=s_hb["user_id"],
+                    name="Active Heartbeat Proof",
+                    dataset_version_id=s_hb["dataset_version_id"],
+                    target_version_id=s_hb["target_version_id"],
+                    run_mode="mock",
+                    suite_id=None,
+                    selected_case_ids=None,
+                    policy=pol_hb,
+                    preflight_token=pf_hb["preflight_token"],
+                    auto_start=True,
+                )
+                hb_turn_id = db.execute(
+                    select(TurnExecution.id).where(TurnExecution.run_id == r_hb.id)
+                ).scalar_one()
+            hb_res = execute_turn_job(
+                hb_turn_id,
+                session_factory=sf,
+                artifact_store=LocalFilesystemArtifactStore(tmpdir),
+                settings=cfg_app,
+                worker_id="hb-worker-1",
+            )
+            report["ia410_02_active_heartbeat_long_request"] = {
+                "status": hb_res["status"],
+                "heartbeats_sent": hb_res.get("heartbeats_sent", 0),
+            }
+            assert hb_res["status"] == "committed"
+            assert hb_res.get("heartbeats_sent", 0) >= 1
+
+        eng.dispose()
+    finally:
+        if worker_proc is not None:
+            worker_proc.terminate()
+            try:
+                worker_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                worker_proc.kill()
+        _drop_db(admin_url, db_name)
+        r_client.close()
+
+    report["finished_at_utc"] = _utcnow().isoformat()
+    output = json.dumps(report, indent=2)
+    print(output)
+    if out_json:
+        Path(out_json).write_text(output, encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

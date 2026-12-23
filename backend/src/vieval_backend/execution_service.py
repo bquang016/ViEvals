@@ -65,6 +65,12 @@ from vieval_core.execution_engine import (
     redact_preview_text,
     validate_run_lifecycle_transition,
 )
+from vieval_core.metadata_schema import (
+    MetadataSchemaConfig,
+    TargetPayloadMappingConfig,
+    render_target_payload_dry_preview,
+    resolve_layered_metadata,
+)
 
 
 def _utcnow() -> datetime:
@@ -83,14 +89,18 @@ def _is_postgres(db: Session) -> bool:
 
 
 def _lock_row(db: Session, model: Any, pk_col: Any, pk_val: Any) -> Any:
-    stmt = select(model).where(pk_col == pk_val)
+    stmt = select(model).where(pk_col == pk_val).execution_options(populate_existing=True)
     if _is_postgres(db):
         stmt = stmt.with_for_update()
     return db.execute(stmt).scalar_one_or_none()
 
 
 class StaleLeaseFenceError(Exception):
-    """Raised when a worker attempts to mutate state with an obsolete lease epoch/owner (L02)."""
+    """Raised when a worker attempts to mutate state with an obsolete/expired lease (L02)."""
+
+
+class LifecycleAdmissionBlockedError(Exception):
+    """Raised when a run paused/cancelled after claim before target invocation (R03)."""
 
 
 @dataclass
@@ -111,9 +121,24 @@ class ClaimedTurnLease:
     config_snapshot: dict[str, Any]
     request_timeout_sec: float
     max_safe_retries: int
+    lease_duration_sec: int
+    lease_heartbeat_sec: int
     attempt_no: int
     unit_cost_usd: Decimal | None
     cost_classification: str
+    fixture_status: str = "not_required"
+    fixture_setup_spec: dict[str, Any] | None = None
+    fixture_teardown_spec: dict[str, Any] | None = None
+    is_last_turn: bool = False
+
+
+@dataclass
+class ClaimLeaseOutcome:
+    """Distinguishes temporary concurrency saturation from terminal/duplicate skips (R01)."""
+
+    status: Literal["claimed", "saturated", "not_claimable"]
+    lease: ClaimedTurnLease | None = None
+    reason: str = ""
 
 
 def append_run_event(
@@ -834,7 +859,7 @@ def create_run_from_preflight(
                             else "manual_required"
                         )
                     else:
-                        fixture_status = "setup_ok"
+                        fixture_status = "setup_pending"
 
             ce_id = str(uuid.uuid4())
             session_id = make_isolated_session_id(
@@ -863,6 +888,27 @@ def create_run_from_preflight(
                 if p is not None:
                     persona_attrs.update(json.loads(p.attributes_json or "{}"))
             case_vars = json.loads(tc.variables_json or "{}")
+            p40_meta_schema: MetadataSchemaConfig | None = None
+            p40_payload_mapping: TargetPayloadMappingConfig | None = None
+            if integration_cfg and integration_cfg.frozen_snapshot_json:
+                try:
+                    frozen_p40 = json.loads(integration_cfg.frozen_snapshot_json)
+                    p40_eff = frozen_p40.get("frozen_integration_prep") or frozen_p40
+                    ms_raw = (p40_eff.get("metadata_schema") or {}).get("config")
+                    if isinstance(ms_raw, dict) and ms_raw:
+                        p40_meta_schema = MetadataSchemaConfig.model_validate(ms_raw)
+                    pm_raw = (p40_eff.get("payload_mapping") or {}).get("config")
+                    if isinstance(pm_raw, dict) and pm_raw:
+                        p40_payload_mapping = TargetPayloadMappingConfig.model_validate(pm_raw)
+                except Exception:
+                    p40_meta_schema = None
+                    p40_payload_mapping = None
+
+            target_default_meta = (
+                target_config.get("default_metadata", {})
+                if isinstance(target_config.get("default_metadata"), dict)
+                else {}
+            )
 
             for trn in turns:
                 raw_in = json.loads(trn.input_payload_json or "{}")
@@ -879,11 +925,36 @@ def create_run_from_preflight(
                     else {"text": str(resolved.resolved_payload)}
                 )
                 preconds = json.loads(trn.preconditions_json or "{}")
-                req_meta = {
-                    **ds_vars,
+                case_turn_meta = {
                     **case_vars,
                     **(preconds.get("metadata", {}) if isinstance(preconds, dict) else {}),
                 }
+                layered = resolve_layered_metadata(
+                    target_default=target_default_meta,
+                    dataset_metadata=ds_vars,
+                    case_metadata=case_turn_meta,
+                    schema=p40_meta_schema,
+                )
+                req_meta = layered.request_metadata
+                if p40_payload_mapping is not None:
+                    mapped = render_target_payload_dry_preview(
+                        p40_payload_mapping,
+                        turn_input=resolved_payload,
+                        resolved_metadata=req_meta,
+                        variables={**ds_vars, **case_vars, **persona_attrs},
+                        session_policy="new_session" if trn.turn_index == 1 else "continue_session",
+                        conversation_key=ce.conversation_key,
+                        turn_index=trn.turn_index,
+                    )
+                    if mapped.rendered_payload:
+                        # Replace dry-run session placeholder with the real isolated session_id
+                        mapped_json = json.dumps(mapped.rendered_payload, default=str)
+                        mapped_json = mapped_json.replace(
+                            f"{{{{DRY_RUN_SESSION_NEW:{ce.conversation_key}}}}}", session_id
+                        ).replace(
+                            f"{{{{DRY_RUN_SESSION_CONTINUE:{ce.conversation_key}}}}}", session_id
+                        )
+                        resolved_payload = json.loads(mapped_json)
                 te_id = str(uuid.uuid4())
                 idem_key = f"idem_{run.id[:8]}_{ce_id[:8]}_t{trn.turn_index}"
                 req_fp = canonical_json_hash(
@@ -904,7 +975,7 @@ def create_run_from_preflight(
                     idempotency_key=idem_key,
                     request_fingerprint=req_fp,
                     session_continuity_status=(
-                        "verified" if capabilities.supports_session_reset else "not_supported"
+                        "unknown" if capabilities.supports_session_reset else "not_supported"
                     ),
                     resolved_input_json=json.dumps(resolved_payload, default=str),
                     request_metadata_json=json.dumps(req_meta, default=str),
@@ -1282,45 +1353,47 @@ def relay_outbox_events(
     return published, failed
 
 
-def claim_turn_lease(
+def claim_turn_lease_detailed(
     db: Session,
     *,
     turn_execution_id: str,
     worker_id: str,
-) -> ClaimedTurnLease | None:
-    """Atomically claim lease + concurrency + request + budget reservation (L02, R11, R17)."""
+) -> ClaimLeaseOutcome:
+    """Atomically claim lease + concurrency + request + budget reservation (L02, R01-R03)."""
     te_probe = db.get(TurnExecution, turn_execution_id)
     if te_probe is None:
-        return None
+        return ClaimLeaseOutcome(status="not_claimable", reason="turn_not_found")
 
     # Deterministic lock order: Run -> RunBudgetLedger -> CaseExecution -> TurnExecution
     run = _lock_row(db, Run, Run.id, te_probe.run_id)
     if run is None or run.status != "running":
-        return None
+        return ClaimLeaseOutcome(status="not_claimable", reason="run_not_running")
 
     ledger = _lock_row(db, RunBudgetLedger, RunBudgetLedger.run_id, run.id)
     ce = _lock_row(db, CaseExecution, CaseExecution.id, te_probe.case_execution_id)
     te = _lock_row(db, TurnExecution, TurnExecution.id, turn_execution_id)
     if ledger is None or ce is None or te is None:
-        return None
+        return ClaimLeaseOutcome(status="not_claimable", reason="entities_missing")
 
     if te.status not in {"pending", "queued", "retry_wait"}:
-        return None
+        return ClaimLeaseOutcome(status="not_claimable", reason=f"turn_status_{te.status}")
 
     # Strict turn sequential invariant (R06, P41-AC08)
     if te.turn_index > 1:
         prev = db.execute(
-            select(TurnExecution).where(
+            select(TurnExecution)
+            .where(
                 TurnExecution.case_execution_id == ce.id,
                 TurnExecution.turn_index == te.turn_index - 1,
             )
+            .execution_options(populate_existing=True)
         ).scalar_one_or_none()
         if prev is None or prev.status != "completed":
-            return None
+            return ClaimLeaseOutcome(status="not_claimable", reason="prior_turn_incomplete")
 
-    # Concurrency cap check (R17, P41-AC09, ST04)
+    # Concurrency cap check: temporary saturation is DISTINCT from terminal/duplicate (R01)!
     if ledger.active_concurrency >= ledger.max_concurrency:
-        return None
+        return ClaimLeaseOutcome(status="saturated", reason="concurrency_cap_saturated")
 
     snap = json.loads(run.config_snapshot_json or "{}")
     unit_cost_raw = snap.get("unit_cost_usd")
@@ -1338,16 +1411,18 @@ def claim_turn_lease(
             reason_msg=f"Run max_requests cap ({ledger.max_requests}) reached.",
         )
         db.commit()
-        return None
+        return ClaimLeaseOutcome(status="not_claimable", reason="max_requests_cap_reached")
 
-    # Monetary budget cap check (R17-R18, P41-AC24-25)
+    # Monetary budget cap check including uncertain_reserved_usd without double-count (R03)
     if unit_cost is not None and unit_cost > Decimal("0"):
-        projected_exec = ledger.actual_execution_usd + ledger.reserved_execution_usd + unit_cost
-        projected_total = (
-            projected_exec
-            + ledger.actual_evaluation_usd
-            + ledger.reserved_evaluation_usd
+        projected_exec = (
+            ledger.actual_execution_usd
+            + ledger.reserved_execution_usd
             + ledger.uncertain_reserved_usd
+            + unit_cost
+        )
+        projected_total = (
+            projected_exec + ledger.actual_evaluation_usd + ledger.reserved_evaluation_usd
         )
         if (
             ledger.execution_budget_cap_usd is not None
@@ -1365,7 +1440,7 @@ def claim_turn_lease(
                 reason_msg="Run monetary budget cap reached; stopped admitting new turns.",
             )
             db.commit()
-            return None
+            return ClaimLeaseOutcome(status="not_claimable", reason="budget_cap_exceeded")
 
     now = _utcnow()
     ledger.active_concurrency += 1
@@ -1390,6 +1465,21 @@ def claim_turn_lease(
         ce.started_at = now
         ce.updated_at = now
 
+    # Load fixture specs and determine whether this is the final turn of the case
+    fx_setup: dict[str, Any] | None = None
+    fx_teardown: dict[str, Any] | None = None
+    tc = db.get(TestCase, ce.test_case_id)
+    if tc is not None and tc.fixture_id:
+        fx = db.get(Fixture, tc.fixture_id)
+        if fx is not None:
+            fx_setup = json.loads(fx.setup_spec_json or "{}")
+            fx_teardown = json.loads(fx.teardown_spec_json or "{}")
+
+    max_turn_idx = db.execute(
+        select(func.max(TurnExecution.turn_index)).where(TurnExecution.case_execution_id == ce.id)
+    ).scalar_one()
+    is_last_turn = int(max_turn_idx or te.turn_index) == te.turn_index
+
     append_run_event(
         db,
         run_id=run.id,
@@ -1406,7 +1496,7 @@ def claim_turn_lease(
     )
     db.commit()
 
-    return ClaimedTurnLease(
+    lease = ClaimedTurnLease(
         run_id=run.id,
         project_id=run.project_id,
         case_execution_id=ce.id,
@@ -1423,10 +1513,29 @@ def claim_turn_lease(
         config_snapshot=snap,
         request_timeout_sec=run.request_timeout_sec,
         max_safe_retries=run.max_safe_retries,
+        lease_duration_sec=run.lease_duration_sec,
+        lease_heartbeat_sec=run.lease_heartbeat_sec,
         attempt_no=te.attempt_count,
         unit_cost_usd=unit_cost,
         cost_classification=cost_class,
+        fixture_status=ce.fixture_status,
+        fixture_setup_spec=fx_setup,
+        fixture_teardown_spec=fx_teardown,
+        is_last_turn=is_last_turn,
     )
+    return ClaimLeaseOutcome(status="claimed", lease=lease)
+
+
+def claim_turn_lease(
+    db: Session,
+    *,
+    turn_execution_id: str,
+    worker_id: str,
+) -> ClaimedTurnLease | None:
+    """Backwards-compatible wrapper returning ClaimedTurnLease or None."""
+    return claim_turn_lease_detailed(
+        db, turn_execution_id=turn_execution_id, worker_id=worker_id
+    ).lease
 
 
 def mark_turn_running(
@@ -1435,18 +1544,57 @@ def mark_turn_running(
     turn_execution_id: str,
     worker_id: str,
     lease_epoch: int,
+    now_override: datetime | None = None,
 ) -> None:
-    """Verify monotonic fence and mark turn 'running' immediately before target invocation."""
+    """Verify monotonic fence, real expiry & run lifecycle before target invocation (R02, R03)."""
+    now = now_override or _utcnow()
+    te_probe = db.get(TurnExecution, turn_execution_id)
+    if te_probe is None:
+        raise StaleLeaseFenceError("Turn execution missing.")
+    run = _lock_row(db, Run, Run.id, te_probe.run_id)
+    ledger = _lock_row(db, RunBudgetLedger, RunBudgetLedger.run_id, te_probe.run_id)
     te = _lock_row(db, TurnExecution, TurnExecution.id, turn_execution_id)
+    if run is None or ledger is None or te is None:
+        raise StaleLeaseFenceError("Execution entities missing.")
+    exp = _as_utc(te.lease_expires_at)
     if (
-        te is None
-        or te.lease_owner != worker_id
+        te.lease_owner != worker_id
         or int(te.lease_epoch) != lease_epoch
         or te.status != "leased"
+        or exp is None
+        or now >= exp
     ):
-        raise StaleLeaseFenceError("Stale lease fence rejected before target invocation.")
+        raise StaleLeaseFenceError("Stale or expired lease fence rejected before invocation.")
+
+    # Lifecycle admission guard after lease before send (R03)
+    if run.status != "running":
+        snap = json.loads(run.config_snapshot_json or "{}")
+        unit_cost_raw = snap.get("unit_cost_usd")
+        unit_cost = Decimal(str(unit_cost_raw)) if unit_cost_raw is not None else None
+        ledger.active_concurrency = max(0, int(ledger.active_concurrency) - 1)
+        ledger.reserved_requests = max(0, int(ledger.reserved_requests) - 1)
+        if unit_cost is not None:
+            ledger.reserved_execution_usd = max(
+                Decimal("0"), ledger.reserved_execution_usd - unit_cost
+            )
+        ledger.updated_at = now
+        te.lease_owner = None
+        te.lease_expires_at = None
+        te.attempt_count = max(0, int(te.attempt_count) - 1)
+        if run.status == "cancelled":
+            te.status = "cancelled"
+            te.completed_at = now
+            run.cancelled_turns += 1
+        else:
+            te.status = "queued"
+        te.updated_at = now
+        db.commit()
+        raise LifecycleAdmissionBlockedError(
+            f"Run transitioned to '{run.status}' before target invocation; released lease cleanly."
+        )
+
     te.status = "running"
-    te.updated_at = _utcnow()
+    te.updated_at = now
     db.commit()
 
 
@@ -1457,20 +1605,65 @@ def heartbeat_turn_lease(
     worker_id: str,
     lease_epoch: int,
     lease_duration_sec: int = DEFAULT_LEASE_DURATION_SEC,
+    now_override: datetime | None = None,
 ) -> bool:
-    """Extend lease only if worker still holds the active monotonic epoch (R11)."""
+    """Extend lease only if worker holds active unexpired monotonic epoch (R02, L02)."""
+    now = now_override or _utcnow()
     te = _lock_row(db, TurnExecution, TurnExecution.id, turn_execution_id)
+    if te is None:
+        return False
+    exp = _as_utc(te.lease_expires_at)
     if (
-        te is None
-        or te.lease_owner != worker_id
+        te.lease_owner != worker_id
         or int(te.lease_epoch) != lease_epoch
         or te.status not in {"leased", "running"}
+        or exp is None
+        or now >= exp
     ):
         return False
-    te.lease_expires_at = _utcnow() + timedelta(seconds=lease_duration_sec)
-    te.updated_at = _utcnow()
+    te.lease_expires_at = now + timedelta(seconds=lease_duration_sec)
+    te.updated_at = now
     db.commit()
     return True
+
+
+def record_fixture_hook_outcome(
+    db: Session,
+    *,
+    run_id: str,
+    case_execution_id: str,
+    phase: Literal["setup", "teardown"],
+    ok: bool,
+    error_code: str | None = None,
+) -> str:
+    """Persist truthful fixture setup/teardown outcome & request accounting (R05, IA410-05)."""
+    run = _lock_row(db, Run, Run.id, run_id)
+    ledger = _lock_row(db, RunBudgetLedger, RunBudgetLedger.run_id, run_id)
+    ce = _lock_row(db, CaseExecution, CaseExecution.id, case_execution_id)
+    if run is None or ledger is None or ce is None:
+        return "not_required"
+    now = _utcnow()
+    ledger.completed_requests += 1
+    ledger.reserved_requests += 1
+    ledger.updated_at = now
+    if phase == "setup":
+        ce.fixture_status = "setup_ok" if ok else "setup_failed"
+    else:
+        ce.fixture_status = "teardown_ok" if ok else "teardown_failed"
+    ce.updated_at = now
+    append_run_event(
+        db,
+        run_id=run.id,
+        event_type=f"fixture_{phase}_{'ok' if ok else 'failed'}",
+        payload={
+            "case_execution_id": ce.id,
+            "fixture_status": ce.fixture_status,
+            "error_code": error_code,
+        },
+        run_locked=run,
+    )
+    db.commit()
+    return ce.fixture_status
 
 
 def _block_turn_and_dependents(
@@ -1615,8 +1808,13 @@ def commit_turn_outcome(
     error_message: str | None,
     started_at: datetime,
     finished_at: datetime,
+    session_continuity_status: str | None = None,
+    trace_ref_id: str | None = None,
+    trace_status: str | None = None,
+    now_override: datetime | None = None,
 ) -> dict[str, Any]:
-    """Atomically verify lease fence and commit attempt, turn, budget, outbox & event (L02, L03)."""
+    """Atomically verify unexpired lease fence and commit attempt, turn & event (L02/L03)."""
+    now = now_override or _utcnow()
     run = _lock_row(db, Run, Run.id, lease.run_id)
     if run is None:
         raise StaleLeaseFenceError("Run no longer exists.")
@@ -1626,14 +1824,17 @@ def commit_turn_outcome(
     if ledger is None or ce is None or te is None:
         raise StaleLeaseFenceError("Execution entities missing.")
 
-    # MONOTONIC LEASE FENCING CHECK (L02, R11, P41-AC20, ST11)
+    # MONOTONIC LEASE FENCING + REAL EXPIRY CHECK EVEN BEFORE SWEEP (L02, R02, IA410-02)
+    exp = _as_utc(te.lease_expires_at)
     if (
         te.lease_owner != lease.worker_id
         or int(te.lease_epoch) != lease.lease_epoch
         or te.status not in {"leased", "running"}
+        or exp is None
+        or now >= exp
     ):
         raise StaleLeaseFenceError(
-            f"Stale lease rejected for turn {te.id}: worker={lease.worker_id} "
+            f"Stale or expired lease rejected for turn {te.id}: worker={lease.worker_id} "
             f"epoch={lease.lease_epoch} vs current owner={te.lease_owner} epoch={te.lease_epoch}"
         )
 
@@ -1715,6 +1916,12 @@ def commit_turn_outcome(
     te.cost_usd = actual_cost
     te.error_code = error_code
     te.error_message = error_message
+    if session_continuity_status is not None:
+        te.session_continuity_status = session_continuity_status
+    if trace_ref_id is not None:
+        te.trace_ref_id = trace_ref_id
+    if trace_status is not None:
+        te.trace_status = trace_status
     te.updated_at = finished_at
 
     next_turn_enqueued: str | None = None
@@ -1898,6 +2105,35 @@ def sweep_stale_leases(
                 run_locked=run,
             )
             marked_uncertain += 1
+        elif te.attempt_count >= run.max_safe_retries + 1:
+            # Enforce bounded retry limit on recovery (R03, IA410-03)
+            te.status = "error"
+            te.error_code = "STALE_LEASE_RETRIES_EXHAUSTED"
+            te.error_message = (
+                f"Worker lease expired after {te.attempt_count} attempts "
+                f"(max_safe_retries={run.max_safe_retries} exhausted)."
+            )
+            te.completed_at = now
+            run.error_turns += 1
+            _block_turn_and_dependents(
+                db,
+                run=run,
+                ce=ce,
+                te=te,
+                reason_code="STALE_LEASE_RETRIES_EXHAUSTED",
+                reason_msg=te.error_message,
+            )
+            append_run_event(
+                db,
+                run_id=run.id,
+                event_type="turn_error",
+                payload={
+                    "turn_execution_id": te.id,
+                    "new_lease_epoch": te.lease_epoch,
+                    "reason": "stale_lease_retries_exhausted",
+                },
+                run_locked=run,
+            )
         else:
             te.status = "retry_wait"
             if run.status == "running":
@@ -1922,6 +2158,74 @@ def sweep_stale_leases(
         db.commit()
 
     return {"recovered": recovered, "marked_uncertain": marked_uncertain}
+
+
+def reconcile_durable_execution(
+    db: Session,
+    *,
+    dispatch_fn: Callable[[str, dict[str, Any]], None],
+    run_id: str | None = None,
+    stale_queued_after_sec: float = 2.0,
+) -> dict[str, int]:
+    """Periodic durable dispatcher & broker-loss reconciler from PostgreSQL (R01, IA410-01).
+
+    Sweeps expired leases, detects queued/retry_wait turns whose broker message may have been
+    lost (e.g. Redis restart/flush) or held back by saturation, enqueues durable OutboxEvents,
+    and relays unpublished outbox rows to Dramatiq.
+    """
+    sweep = sweep_stale_leases(db, run_id=run_id)
+    now = _utcnow()
+    cutoff = now - timedelta(seconds=stale_queued_after_sec)
+
+    run_stmt = select(Run).where(Run.status == "running")
+    if run_id is not None:
+        run_stmt = run_stmt.where(Run.id == run_id)
+    active_runs = db.execute(run_stmt).scalars().all()
+
+    reconciled_turns = 0
+    bucket = int(now.timestamp() // max(1, int(stale_queued_after_sec)))
+    for r in active_runs:
+        waiting = (
+            db.execute(
+                select(TurnExecution)
+                .where(
+                    TurnExecution.run_id == r.id,
+                    TurnExecution.status.in_(["queued", "retry_wait"]),
+                    TurnExecution.updated_at <= cutoff,
+                )
+                .order_by(TurnExecution.turn_index.asc(), TurnExecution.id.asc())
+                .limit(200)
+            )
+            .scalars()
+            .all()
+        )
+        for te in waiting:
+            if te.turn_index > 1:
+                prev = db.execute(
+                    select(TurnExecution).where(
+                        TurnExecution.case_execution_id == te.case_execution_id,
+                        TurnExecution.turn_index == te.turn_index - 1,
+                    )
+                ).scalar_one_or_none()
+                if prev is None or prev.status != "completed":
+                    continue
+            enqueue_outbox_turn(
+                db,
+                run_id=r.id,
+                turn_execution_id=te.id,
+                dedupe_suffix=f"reconcile_b{bucket}",
+            )
+            reconciled_turns += 1
+        if reconciled_turns > 0:
+            db.commit()
+
+    pub, fail = relay_outbox_events(db, dispatch_fn=dispatch_fn, run_id=run_id, batch_size=500)
+    return {
+        **sweep,
+        "reconciled_turns": reconciled_turns,
+        "outbox_published": pub,
+        "outbox_failed": fail,
+    }
 
 
 # --- Offline Response Import (R22, P41-AC28) ---

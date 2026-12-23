@@ -16,10 +16,16 @@ from vieval_backend.app import create_app
 from vieval_backend.config import Settings
 from vieval_backend.db import Base
 from vieval_backend.execution_service import (
+    LifecycleAdmissionBlockedError,
     StaleLeaseFenceError,
+    append_run_event,
     claim_turn_lease,
+    claim_turn_lease_detailed,
     commit_turn_outcome,
+    control_run,
+    heartbeat_turn_lease,
     mark_turn_running,
+    reconcile_durable_execution,
     relay_outbox_events,
     sweep_stale_leases,
 )
@@ -722,3 +728,133 @@ def test_p41_ac15_ac16_outbox_recovery_after_broker_outage(tmp_path: Path) -> No
 
     _drain_dispatched_turns(app)
     assert client.get(f"/api/v1/runs/{run_id}").json()["status"] == "completed"
+
+
+def test_ia410_01_02_03_saturation_expired_fence_before_sweep_lifecycle_guard_and_sse_pages(
+    tmp_path: Path,
+) -> None:
+    app, client, headers = _make_app_and_client(tmp_path)
+    seeded = _seed_project_dataset_target(client, headers)
+
+    pf = client.post(
+        f"/api/v1/projects/{seeded['project_id']}/runs/preflight",
+        json={
+            "name": "IA410 Remediation Proof",
+            "dataset_version_id": seeded["dataset_version_id"],
+            "target_version_id": seeded["target_version_id"],
+            "run_mode": "mock",
+            "policy": {"concurrency_limit": 1, "max_safe_retries": 0},
+        },
+        headers=headers,
+    ).json()
+    run_id = client.post(
+        f"/api/v1/projects/{seeded['project_id']}/runs",
+        json={
+            "name": "IA410 Remediation Proof",
+            "dataset_version_id": seeded["dataset_version_id"],
+            "target_version_id": seeded["target_version_id"],
+            "run_mode": "mock",
+            "policy": {"concurrency_limit": 1, "max_safe_retries": 0},
+            "preflight_token": pf["preflight_token"],
+            "auto_start": True,
+        },
+        headers=headers,
+    ).json()["id"]
+
+    with app.state.session_factory() as db:
+        turns = (
+            db.execute(
+                select(TurnExecution)
+                .where(TurnExecution.run_id == run_id, TurnExecution.turn_index == 1)
+                .order_by(TurnExecution.id.asc())
+            )
+            .scalars()
+            .all()
+        )
+        t1_id, t2_id = turns[0].id, turns[1].id
+
+    # IA410-01: concurrency_limit=1 -> second claim returns status="saturated" (NOT not_claimable!)
+    with app.state.session_factory() as db:
+        c1 = claim_turn_lease_detailed(db, turn_execution_id=t1_id, worker_id="w1")
+        assert c1.status == "claimed" and c1.lease is not None
+        c2 = claim_turn_lease_detailed(db, turn_execution_id=t2_id, worker_id="w2")
+        assert c2.status == "saturated" and c2.lease is None
+
+    # IA410-02: Expired lease rejected at heartbeat, pre-send, and commit EVEN BEFORE sweep!
+    past_expiry = datetime.now(UTC) + timedelta(seconds=300)
+    with app.state.session_factory() as db:
+        assert (
+            heartbeat_turn_lease(
+                db,
+                turn_execution_id=t1_id,
+                worker_id="w1",
+                lease_epoch=c1.lease.lease_epoch,
+                now_override=past_expiry,
+            )
+            is False
+        )
+        with pytest.raises(StaleLeaseFenceError):
+            mark_turn_running(
+                db,
+                turn_execution_id=t1_id,
+                worker_id="w1",
+                lease_epoch=c1.lease.lease_epoch,
+                now_override=past_expiry,
+            )
+        with pytest.raises(StaleLeaseFenceError):
+            commit_turn_outcome(
+                db,
+                artifact_store=app.state.artifact_store,
+                lease=c1.lease,
+                outcome="completed",
+                attempt_outcome="completed",
+                request_correlation_id="corr_exp",
+                raw_request_bytes=b"{}",
+                raw_response_bytes=b"{}",
+                response_text="expired",
+                parse_status="ok",
+                http_status=200,
+                latency_ms=1.0,
+                usage_metadata=None,
+                error_code=None,
+                error_message=None,
+                started_at=datetime.now(UTC),
+                finished_at=datetime.now(UTC),
+                now_override=past_expiry,
+            )
+
+    # IA410-03: Pause after claim before send -> mark_turn_running blocks admission cleanly!
+    with app.state.session_factory() as db:
+        control_run(db, run_id=run_id, user_id="qa_p41", command="pause")
+        with pytest.raises(LifecycleAdmissionBlockedError):
+            mark_turn_running(
+                db,
+                turn_execution_id=t1_id,
+                worker_id="w1",
+                lease_epoch=c1.lease.lease_epoch,
+            )
+
+    # Resume and reconcile lost broker messages from PG16
+    with app.state.session_factory() as db:
+        control_run(db, run_id=run_id, user_id="qa_p41", command="resume")
+        rec = reconcile_durable_execution(
+            db,
+            dispatch_fn=app.state.outbox_dispatcher,
+            run_id=run_id,
+            stale_queued_after_sec=0.0,
+        )
+        assert rec["reconciled_turns"] >= 1
+
+    # IA410-06: Terminal SSE drains ALL >200 (260) persisted events without truncating at page 1!
+    with app.state.session_factory() as db:
+        for i in range(260):
+            append_run_event(db, run_id=run_id, event_type="bulk_probe", payload={"i": i})
+        db.commit()
+
+    sse_resp = client.get(f"/api/v1/runs/{run_id}/events?once=true")
+    assert sse_resp.status_code == 200
+    event_ids = [
+        int(line.split("id: ")[1]) for line in sse_resp.text.splitlines() if line.startswith("id: ")
+    ]
+    assert len(event_ids) >= 260
+    assert event_ids == list(range(1, len(event_ids) + 1))

@@ -926,6 +926,10 @@ async def stream_run_events_sse(
                         }
                     )
                     yield f"id: {seq}\nevent: {ev.event_type}\ndata: {data}\n\n"
+                # If a full page of 200 events was returned, continue draining ALL pages
+                # before terminating even when once=true or run is terminal (R06, L03, IA410-06)!
+                if len(new_events) == 200:
+                    continue
             else:
                 idle_ticks += 1
                 if idle_ticks >= heartbeat_ticks:

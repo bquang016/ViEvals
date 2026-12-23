@@ -90,11 +90,18 @@ export function RunsView() {
   const [maxSafeRetries, setMaxSafeRetries] = useState("2");
   const [repeats, setRepeats] = useState("1");
   const [maxRequests, setMaxRequests] = useState("");
+  const [executionBudgetCapUsd, setExecutionBudgetCapUsd] = useState("");
+  const [evaluationBudgetCapUsd, setEvaluationBudgetCapUsd] = useState("");
+  const [totalBudgetCapUsd, setTotalBudgetCapUsd] = useState("");
+  const [selectedCaseIdsText, setSelectedCaseIdsText] = useState("");
+  const [evaluatorProfileRefsText, setEvaluatorProfileRefsText] = useState("");
   const [manualFixtureAck, setManualFixtureAck] = useState(false);
   const [unknownCostOptIn, setUnknownCostOptIn] = useState(false);
   const [advancedJsonText, setAdvancedJsonText] = useState("");
   const [advancedJsonError, setAdvancedJsonError] = useState<string | null>(null);
   const [preflightResult, setPreflightResult] = useState<RunPreflight | null>(null);
+  const preservedTopExtraRef = useRef<Record<string, unknown>>({});
+  const preservedPolicyExtraRef = useRef<Record<string, unknown>>({});
 
   // Offline Import Modal state
   const [offlineOpen, setOfflineOpen] = useState(false);
@@ -271,14 +278,19 @@ export function RunsView() {
       for (const ev of incoming) {
         if (!seenEventSeqRef.current.has(ev.run_event_seq)) {
           seenEventSeqRef.current.add(ev.run_event_seq);
-          if (ev.run_event_seq > lastSeqRef.current) {
-            lastSeqRef.current = ev.run_event_seq;
-          }
           fresh.push(ev);
         }
       }
+      // Advance contiguous cursor strictly without skipping gaps (R06, IA410-06, L03)
+      while (seenEventSeqRef.current.has(lastSeqRef.current + 1)) {
+        lastSeqRef.current += 1;
+      }
       if (fresh.length > 0) {
-        setLiveEvents((prev) => [...prev, ...fresh].slice(-100));
+        setLiveEvents((prev) =>
+          [...prev, ...fresh]
+            .sort((a, b) => a.run_event_seq - b.run_event_seq)
+            .slice(-200),
+        );
         void queryClient.invalidateQueries({ queryKey: ["run-detail", selectedRunId] });
         void queryClient.invalidateQueries({ queryKey: ["run-cases", selectedRunId] });
         void queryClient.invalidateQueries({ queryKey: ["runs", activeProjectId] });
@@ -286,15 +298,21 @@ export function RunsView() {
     };
 
     const pollOnce = async () => {
-      if (closed) return;
-      const { data } = await apiClient.GET("/api/v1/runs/{run_id}/events/history", {
-        params: {
-          path: { run_id: selectedRunId },
-          query: { after_seq: lastSeqRef.current, limit: 200 },
-        },
-      });
-      if (data && !closed) {
+      // Drain all paginated history pages until caught up to last_event_seq (R06, IA410-06)
+      let cursor = lastSeqRef.current;
+      for (let pageGuard = 0; pageGuard < 50 && !closed; pageGuard += 1) {
+        const { data } = await apiClient.GET("/api/v1/runs/{run_id}/events/history", {
+          params: {
+            path: { run_id: selectedRunId },
+            query: { after_seq: cursor, limit: 200 },
+          },
+        });
+        if (!data || closed) break;
         ingestEvents(data.items);
+        if (data.items.length < 200) break;
+        const lastItem = data.items[data.items.length - 1];
+        if (!lastItem || lastItem.run_event_seq <= cursor) break;
+        cursor = lastItem.run_event_seq;
       }
     };
 
@@ -368,25 +386,58 @@ export function RunsView() {
     };
   }, [selectedRunId, activeRunStatus, activeProjectId, queryClient]);
 
-  const buildPreflightPayload = () => ({
-    name: runName.trim() || "Execution Run",
-    dataset_version_id: datasetVersionId,
-    target_version_id: runMode === "offline" ? null : targetVersionId || null,
-    run_mode: runMode,
-    suite_id: suiteId || null,
-    policy: {
-      concurrency_limit: Math.max(1, Math.min(20, Number(concurrencyLimit) || 5)),
-      request_timeout_sec: Math.max(1, Math.min(120, Number(requestTimeoutSec) || 30)),
-      max_safe_retries: Math.max(0, Math.min(5, Number(maxSafeRetries) || 2)),
-      repeats: Math.max(1, Math.min(50, Number(repeats) || 1)),
-      lease_duration_sec: 90,
-      lease_heartbeat_sec: 10,
-      max_requests: maxRequests.trim() ? Number(maxRequests) : null,
-      manual_fixture_acknowledged: manualFixtureAck,
-      unknown_cost_opt_in: unknownCostOptIn,
-      judge_enabled: false,
-    },
-  });
+  const parseStrictInt = (raw: string, fallback: number, min: number, max: number): number => {
+    const trimmed = raw.trim();
+    if (trimmed === "") return fallback;
+    const num = Number(trimmed);
+    if (!Number.isInteger(num)) return fallback;
+    return Math.max(min, Math.min(max, num));
+  };
+
+  const parseStrictFloat = (raw: string, fallback: number, min: number, max: number): number => {
+    const trimmed = raw.trim();
+    if (trimmed === "") return fallback;
+    const num = Number(trimmed);
+    if (!Number.isFinite(num)) return fallback;
+    return Math.max(min, Math.min(max, num));
+  };
+
+  const buildPreflightPayload = () => {
+    const selectedCases = selectedCaseIdsText
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const evalRefs = evaluatorProfileRefsText
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return {
+      ...preservedTopExtraRef.current,
+      name: runName || "Execution Run",
+      dataset_version_id: datasetVersionId,
+      target_version_id: runMode === "offline" ? null : targetVersionId || null,
+      run_mode: runMode,
+      suite_id: suiteId || null,
+      selected_case_ids: selectedCases.length > 0 ? selectedCases : null,
+      policy: {
+        ...preservedPolicyExtraRef.current,
+        concurrency_limit: parseStrictInt(concurrencyLimit, 5, 1, 20),
+        request_timeout_sec: parseStrictFloat(requestTimeoutSec, 30, 1, 120),
+        max_safe_retries: parseStrictInt(maxSafeRetries, 2, 0, 5),
+        repeats: parseStrictInt(repeats, 1, 1, 50),
+        lease_duration_sec: 90,
+        lease_heartbeat_sec: 10,
+        execution_budget_cap_usd: executionBudgetCapUsd.trim() || null,
+        evaluation_budget_cap_usd: evaluationBudgetCapUsd.trim() || null,
+        total_budget_cap_usd: totalBudgetCapUsd.trim() || null,
+        max_requests: maxRequests.trim() ? Number(maxRequests) : null,
+        manual_fixture_acknowledged: manualFixtureAck,
+        unknown_cost_opt_in: unknownCostOptIn,
+        judge_enabled: false,
+        evaluator_profile_refs: evalRefs,
+      },
+    };
+  };
 
   const switchToJsonMode = () => {
     setAdvancedJsonText(JSON.stringify(buildPreflightPayload(), null, 2));
@@ -396,25 +447,90 @@ export function RunsView() {
 
   const switchToNoCodeMode = () => {
     try {
-      const parsed = JSON.parse(advancedJsonText) as ReturnType<typeof buildPreflightPayload>;
-      if (parsed.name) setRunName(String(parsed.name));
-      if (parsed.dataset_version_id) setDatasetVersionId(String(parsed.dataset_version_id));
-      if (parsed.target_version_id) setTargetVersionId(String(parsed.target_version_id));
-      if (parsed.suite_id !== undefined) setSuiteId(parsed.suite_id ? String(parsed.suite_id) : "");
-      if (parsed.run_mode) setRunMode(parsed.run_mode);
-      if (parsed.policy) {
-        if (parsed.policy.concurrency_limit !== undefined)
-          setConcurrencyLimit(String(parsed.policy.concurrency_limit));
-        if (parsed.policy.request_timeout_sec !== undefined)
-          setRequestTimeoutSec(String(parsed.policy.request_timeout_sec));
-        if (parsed.policy.max_safe_retries !== undefined)
-          setMaxSafeRetries(String(parsed.policy.max_safe_retries));
-        if (parsed.policy.repeats !== undefined) setRepeats(String(parsed.policy.repeats));
-        setMaxRequests(
-          parsed.policy.max_requests != null ? String(parsed.policy.max_requests) : "",
+      const rawParsed = JSON.parse(advancedJsonText) as Record<string, unknown>;
+      if (!rawParsed || typeof rawParsed !== "object" || Array.isArray(rawParsed)) {
+        setAdvancedJsonError("Root JSON payload must be an object.");
+        return;
+      }
+      const knownTop = new Set([
+        "name",
+        "dataset_version_id",
+        "target_version_id",
+        "run_mode",
+        "suite_id",
+        "selected_case_ids",
+        "policy",
+      ]);
+      const extraTop: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(rawParsed)) {
+        if (!knownTop.has(k)) extraTop[k] = v;
+      }
+      preservedTopExtraRef.current = extraTop;
+
+      if (typeof rawParsed.name === "string") setRunName(rawParsed.name);
+      if (typeof rawParsed.dataset_version_id === "string")
+        setDatasetVersionId(rawParsed.dataset_version_id);
+      if (typeof rawParsed.target_version_id === "string")
+        setTargetVersionId(rawParsed.target_version_id);
+      if (rawParsed.suite_id !== undefined)
+        setSuiteId(rawParsed.suite_id ? String(rawParsed.suite_id) : "");
+      if (
+        rawParsed.run_mode === "mock" ||
+        rawParsed.run_mode === "offline" ||
+        rawParsed.run_mode === "live"
+      ) {
+        setRunMode(rawParsed.run_mode);
+      }
+      if (Array.isArray(rawParsed.selected_case_ids)) {
+        setSelectedCaseIdsText(rawParsed.selected_case_ids.map(String).join(", "));
+      } else if (rawParsed.selected_case_ids === null) {
+        setSelectedCaseIdsText("");
+      }
+
+      if (rawParsed.policy && typeof rawParsed.policy === "object" && !Array.isArray(rawParsed.policy)) {
+        const pol = rawParsed.policy as Record<string, unknown>;
+        const knownPol = new Set([
+          "concurrency_limit",
+          "request_timeout_sec",
+          "max_safe_retries",
+          "repeats",
+          "lease_duration_sec",
+          "lease_heartbeat_sec",
+          "execution_budget_cap_usd",
+          "evaluation_budget_cap_usd",
+          "total_budget_cap_usd",
+          "max_requests",
+          "manual_fixture_acknowledged",
+          "unknown_cost_opt_in",
+          "judge_enabled",
+          "evaluator_profile_refs",
+        ]);
+        const extraPol: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(pol)) {
+          if (!knownPol.has(k)) extraPol[k] = v;
+        }
+        preservedPolicyExtraRef.current = extraPol;
+
+        if (pol.concurrency_limit !== undefined) setConcurrencyLimit(String(pol.concurrency_limit));
+        if (pol.request_timeout_sec !== undefined)
+          setRequestTimeoutSec(String(pol.request_timeout_sec));
+        if (pol.max_safe_retries !== undefined) setMaxSafeRetries(String(pol.max_safe_retries));
+        if (pol.repeats !== undefined) setRepeats(String(pol.repeats));
+        setMaxRequests(pol.max_requests != null ? String(pol.max_requests) : "");
+        setExecutionBudgetCapUsd(
+          pol.execution_budget_cap_usd != null ? String(pol.execution_budget_cap_usd) : "",
         );
-        setManualFixtureAck(Boolean(parsed.policy.manual_fixture_acknowledged));
-        setUnknownCostOptIn(Boolean(parsed.policy.unknown_cost_opt_in));
+        setEvaluationBudgetCapUsd(
+          pol.evaluation_budget_cap_usd != null ? String(pol.evaluation_budget_cap_usd) : "",
+        );
+        setTotalBudgetCapUsd(
+          pol.total_budget_cap_usd != null ? String(pol.total_budget_cap_usd) : "",
+        );
+        setManualFixtureAck(Boolean(pol.manual_fixture_acknowledged));
+        setUnknownCostOptIn(Boolean(pol.unknown_cost_opt_in));
+        if (Array.isArray(pol.evaluator_profile_refs)) {
+          setEvaluatorProfileRefsText(pol.evaluator_profile_refs.map(String).join(", "));
+        }
       }
       setAdvancedJsonError(null);
       setCreateMode("nocode");
@@ -1251,6 +1367,38 @@ export function RunsView() {
                   placeholder="Auto"
                   value={maxRequests}
                   onChange={(e) => setMaxRequests(e.target.value)}
+                />
+              </FormField>
+              <FormField label="Execution Budget Cap USD (optional)">
+                <Input
+                  type="text"
+                  placeholder="e.g. 5.00"
+                  value={executionBudgetCapUsd}
+                  onChange={(e) => setExecutionBudgetCapUsd(e.target.value)}
+                />
+              </FormField>
+              <FormField label="Total Budget Cap USD (optional)">
+                <Input
+                  type="text"
+                  placeholder="e.g. 10.00"
+                  value={totalBudgetCapUsd}
+                  onChange={(e) => setTotalBudgetCapUsd(e.target.value)}
+                />
+              </FormField>
+              <FormField label="Selected Case IDs (optional, comma-separated)">
+                <Input
+                  type="text"
+                  placeholder="All eligible cases"
+                  value={selectedCaseIdsText}
+                  onChange={(e) => setSelectedCaseIdsText(e.target.value)}
+                />
+              </FormField>
+              <FormField label="Evaluator Profile Refs (optional, P5 refs only)">
+                <Input
+                  type="text"
+                  placeholder="e.g. det_v1"
+                  value={evaluatorProfileRefsText}
+                  onChange={(e) => setEvaluatorProfileRefsText(e.target.value)}
                 />
               </FormField>
               <div className="col-span-full flex flex-wrap gap-4 pt-1">

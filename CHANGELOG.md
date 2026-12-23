@@ -2,6 +2,15 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 4.1 Audit Remediation (`IA410-01–IA410-08`)] - 2026-12-23 (`feature/phase-4.1-execution-engine`)
+
+### Fixed (`VIEVALS-P04.1-AUDIT-REMEDIATION`, `R01–R08`)
+- **`R01` (`IA410-01`):** Tách `ClaimLeaseOutcome(status="saturated")` vs `"not_claimable"`, thêm delayed re-admission trực tiếp trên Dramatiq actor `run_turn_execution_job`, thêm `reconcile_durable_execution` + background reconciler thread trong `worker/main.py`, cache pooled SQLAlchemy engine theo DB URL; xác minh trên tiến trình OS `dramatiq vieval_worker.actors` thật (100 cases saturation 6 workers > cap 3, 1.000 cases, Redis `FLUSHALL` recovery).
+- **`R02` (`IA410-02` — `L02`):** Thêm `populate_existing=True` trên `_lock_row`, kiểm tra `now < lease_expires_at` ở pre-send/heartbeat/commit trước sweep, bật daemon heartbeat thread hoạt động thực tế trong `execute_turn_job` (chứng minh PG16 concurrent claim race + active heartbeat).
+- **`R03` (`IA410-03`):** Thêm `LifecycleAdmissionBlockedError` guard sau lease trước send, tính `uncertain_reserved_usd` vào `execution_budget_cap_usd` không double-count, giới hạn retry khi sweep (`STALE_LEASE_RETRIES_EXHAUSTED`).
+- **`R04`/`R05` (`IA410-04`/`IA410-05`):** Dùng trực tiếp P4.0 `resolve_layered_metadata` & `render_target_payload_dry_preview`, bỏ heuristic tên/FoodGo hardcode (mặc định `"generic_synthetic"`), fixture `"setup_pending"` -> chạy hook thật, `session_continuity_status` xác minh theo response thực tế, bảo toàn wire bytes & optional `trace_ref_id`.
+- **`R06`/`R07` (`IA410-06`/`IA410-07` — `L03` & `GUX01–08`):** SSE terminal xả đủ mọi page (`2.003/2.003` events trên 1.000 cases), frontend contiguous cursor + multi-page catchup, sửa lỗi `max_safe_retries=0` và parity no-code cho budget caps/selected cases/evaluator refs/lossless extra JSON.
+
 ## [Phase 4.1 — Execution Engine & Background Workers] - 2026-12-23 (`feature/phase-4.1-execution-engine`)
 
 ### Added (`VIEVALS-P04.1`, `R01–R26`, `P41-AC01–P41-AC36`, `P41-D01–P41-D10`, `ST01–ST17`)

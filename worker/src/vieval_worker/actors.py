@@ -199,6 +199,9 @@ def dispatch_outbox_to_dramatiq(queue_name: str, payload: dict[str, Any]) -> Non
 
 @dramatiq.actor(queue_name=EXECUTION_QUEUE, max_retries=0)
 def run_turn_execution_job(turn_execution_id: str) -> None:
-    """Phase 4.1 Dramatiq execution actor with app-owned retry & monotonic lease fencing."""
+    """Phase 4.1 Dramatiq actor with app-owned retry, fencing & saturation re-admission."""
     configure_structured_logging()
-    execute_turn_job(turn_execution_id, dispatch_fn=dispatch_outbox_to_dramatiq)
+    res = execute_turn_job(turn_execution_id, dispatch_fn=dispatch_outbox_to_dramatiq)
+    if res.get("status") == "saturated":
+        # Bounded jittered delayed re-admission directly on the Dramatiq actor (R01, IA410-01)
+        run_turn_execution_job.send_with_options(args=(turn_execution_id,), delay=150)

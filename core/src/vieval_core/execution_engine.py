@@ -91,6 +91,7 @@ AttemptOutcome = Literal[
 CostClassification = Literal["synthetic_zero", "known", "estimated", "unknown"]
 FixtureStatus = Literal[
     "not_required",
+    "setup_pending",
     "setup_ok",
     "setup_failed",
     "manual_required",
@@ -388,6 +389,25 @@ class SyntheticTargetExecutor:
     def reset_session(self, session_id: str) -> None:
         self._sessions[session_id] = []
 
+    def run_fixture_hook(
+        self,
+        *,
+        phase: Literal["setup", "teardown"],
+        session_id: str,
+        spec: dict[str, Any] | None,
+    ) -> tuple[bool, str | None]:
+        """Execute a deterministic synthetic fixture setup/teardown hook (R05, IA410-05)."""
+        cfg = spec or {}
+        if phase == "setup":
+            if cfg.get("simulate_setup_error"):
+                return False, "FIXTURE_SETUP_FAILED"
+            self._sessions.setdefault(session_id, [])
+            return True, None
+        if cfg.get("simulate_teardown_error"):
+            return False, "FIXTURE_TEARDOWN_FAILED"
+        self._sessions.pop(session_id, None)
+        return True, None
+
     def invoke(
         self,
         *,
@@ -404,7 +424,7 @@ class SyntheticTargetExecutor:
         """Execute a single synthetic turn and return (normalized_result, raw_response_bytes)."""
         t0 = time.perf_counter()
         if simulated_latency_ms > 0:
-            time.sleep(min(simulated_latency_ms, 500.0) / 1000.0)
+            time.sleep(min(simulated_latency_ms, 5000.0) / 1000.0)
 
         history = self._sessions.setdefault(session_id, [])
         fault = fault_config or {}
@@ -482,10 +502,8 @@ class SyntheticTargetExecutor:
         prev_turn_count = len(history)
         history.append({"turn_index": turn_index, "input": user_text})
 
-        # Independent synthetic target 2: IT Helpdesk Assistant JSON target (#NEW_TICKET_SESSION)
-        if target_kind == "it_helpdesk_json" or (
-            isinstance(payload, dict) and "ticket_context" in payload
-        ):
+        # Independent synthetic target: IT Helpdesk JSON (#NEW_TICKET_SESSION, explicit kind only)
+        if target_kind == "it_helpdesk_json":
             ticket_ctx = payload.get("ticket_context") if isinstance(payload, dict) else {}
             dept = (
                 ticket_ctx.get("department", "general")
@@ -504,6 +522,8 @@ class SyntheticTargetExecutor:
                 "session_turn_count": len(history),
                 "idempotency_key_echo": idempotency_key,
             }
+            if fault.get("emit_trace_ref"):
+                body["trace_id"] = f"tr_syn_{session_id[:12]}_t{turn_index}"
             raw_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
             elapsed = (time.perf_counter() - t0) * 1000.0
             return (
@@ -521,32 +541,64 @@ class SyntheticTargetExecutor:
                 raw_bytes,
             )
 
-        # Independent synthetic target 1: FoodGo-style REST/Langflow target
-        meta = payload.get("metadata") if isinstance(payload, dict) else {}
-        ext_user = (
-            meta.get("external_user_id")
-            if isinstance(meta, dict)
-            else payload.get("external_user_id")
-            if isinstance(payload, dict)
-            else None
-        )
+        # Independent synthetic target: FoodGo-style REST/Langflow (explicit kind only)
+        if target_kind == "foodgo_synthetic":
+            meta = payload.get("metadata") if isinstance(payload, dict) else {}
+            ext_user = (
+                meta.get("external_user_id")
+                if isinstance(meta, dict)
+                else payload.get("external_user_id")
+                if isinstance(payload, dict)
+                else None
+            )
+            body = {
+                "actual_chatbot_response": (
+                    f"[FoodGo-Synthetic-{adapter_type}] Session {session_id} turn {turn_index} "
+                    f"(prior_turns={prev_turn_count}, user={ext_user or 'anon'}): {user_text[:120]}"
+                ),
+                "card_render_object": {"items": [], "session_id": session_id},
+                "custom_actual_chatbot_suggestion": ["Xem them", "Doi dia chi"],
+                "session_id": session_id,
+                "session_turn_count": len(history),
+                "idempotency_key_echo": idempotency_key,
+            }
+            if fault.get("emit_trace_ref"):
+                body["trace_id"] = f"tr_fg_{session_id[:12]}_t{turn_index}"
+            raw_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            return (
+                TargetInvocationResult(
+                    status_code=200,
+                    response_text=body["actual_chatbot_response"],
+                    response_json=body,
+                    latency_ms=elapsed,
+                    session_id=session_id,
+                    usage_metadata={
+                        "prompt_chars": len(user_text),
+                        "response_chars": len(raw_bytes),
+                    },
+                ),
+                raw_bytes,
+            )
+
+        # Default: Generic synthetic target contract (no hardcoded business domain)
         body = {
-            "actual_chatbot_response": (
-                f"[Synthetic-{adapter_type}] Session {session_id} turn {turn_index} "
-                f"(prior_turns={prev_turn_count}, user={ext_user or 'anon'}): {user_text[:120]}"
+            "response": (
+                f"[Generic-Synthetic-{adapter_type}] Session {session_id} turn {turn_index} "
+                f"(prior_turns={prev_turn_count}): {user_text[:120]}"
             ),
-            "card_render_object": {"items": [], "session_id": session_id},
-            "custom_actual_chatbot_suggestion": ["Xem them", "Doi dia chi"],
             "session_id": session_id,
             "session_turn_count": len(history),
             "idempotency_key_echo": idempotency_key,
         }
+        if fault.get("emit_trace_ref"):
+            body["trace_id"] = f"tr_gen_{session_id[:12]}_t{turn_index}"
         raw_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
         elapsed = (time.perf_counter() - t0) * 1000.0
         return (
             TargetInvocationResult(
                 status_code=200,
-                response_text=body["actual_chatbot_response"],
+                response_text=body["response"],
                 response_json=body,
                 latency_ms=elapsed,
                 session_id=session_id,

@@ -1,5 +1,5 @@
-"""Phase 4.1 Execution Worker: lease-fenced turn execution, adapter dispatch, bounded safe retries,
-raw artifact evidence capture, outbox relay, and Redis wake-up signals (L02, L03, R06-R23).
+"""Phase 4.1 Execution Worker: active independent heartbeat, lease-fenced turn execution,
+capability-based fixture hooks, saturation distinction, outbox relay & Redis wake-up (L02/L03).
 """
 
 from __future__ import annotations
@@ -24,11 +24,14 @@ from vieval_backend.config import Settings, get_settings
 from vieval_backend.db import build_engine, build_session_factory
 from vieval_backend.execution_service import (
     ClaimedTurnLease,
+    LifecycleAdmissionBlockedError,
     StaleLeaseFenceError,
-    claim_turn_lease,
+    claim_turn_lease_detailed,
     commit_turn_outcome,
     heartbeat_turn_lease,
     mark_turn_running,
+    reconcile_durable_execution,
+    record_fixture_hook_outcome,
     relay_outbox_events,
     sweep_stale_leases,
 )
@@ -51,8 +54,19 @@ from vieval_core.target_adapters import (
 
 logger = logging.getLogger("vieval_worker.execution")
 
-# Shared per-process synthetic executor preserving isolated session state keyed by session_id
 _SYNTHETIC_EXECUTOR = SyntheticTargetExecutor()
+_SESSION_FACTORY_CACHE: dict[str, sessionmaker[Session]] = {}
+_CACHE_LOCK = threading.Lock()
+
+
+def _get_cached_session_factory(database_url: str) -> sessionmaker[Session]:
+    """Reuse a single pooled SQLAlchemy engine per DB URL inside worker processes."""
+    with _CACHE_LOCK:
+        sf = _SESSION_FACTORY_CACHE.get(database_url)
+        if sf is None:
+            sf = build_session_factory(build_engine(database_url))
+            _SESSION_FACTORY_CACHE[database_url] = sf
+        return sf
 
 
 def get_synthetic_executor() -> SyntheticTargetExecutor:
@@ -72,8 +86,21 @@ def publish_run_wakeup(redis_url: str, run_id: str, event_seq: int) -> None:
         finally:
             client.close()
     except Exception:
-        # Wake-up failure must NEVER affect durability or commit state (L03)
         return
+
+
+def _resolve_explicit_synthetic_kind(target_cfg: dict[str, Any]) -> str:
+    """Resolve explicit configured synthetic target kind with zero name/field heuristics (R04)."""
+    tpl = target_cfg.get("input_template")
+    tpl_kind = tpl.get("_synthetic_target_kind") if isinstance(tpl, dict) else None
+    kind = target_cfg.get("synthetic_target_kind") or tpl_kind
+    if isinstance(kind, str) and kind in {
+        "generic_synthetic",
+        "foodgo_synthetic",
+        "it_helpdesk_json",
+    }:
+        return kind
+    return "generic_synthetic"
 
 
 def _invoke_target_for_lease(
@@ -83,10 +110,7 @@ def _invoke_target_for_lease(
     synthetic_executor: SyntheticTargetExecutor,
     http_client: httpx.AsyncClient | None = None,
 ) -> tuple[TargetInvocationResult, bytes, bytes]:
-    """Invoke target safely (synthetic zero-network or authorized local mock HTTPX).
-
-    Returns (invocation_result, raw_request_bytes, raw_response_bytes).
-    """
+    """Invoke target safely (explicit synthetic zero-network or authorized local mock HTTPX)."""
     target_snap = lease.config_snapshot.get("target_version") or {}
     adapter_type = str(target_snap.get("adapter_type", "rest"))
     target_cfg = dict(target_snap.get("config_non_secret") or {})
@@ -115,7 +139,7 @@ def _invoke_target_for_lease(
     use_http_mock = bool(target_cfg.get("use_http_mock", False)) or http_client is not None
     if use_http_mock and lease.run_mode == "mock":
         policy = NetworkPolicy(
-            allow_external_cloud=False,  # Strictly locked in P4.1 ($0)
+            allow_external_cloud=False,
             allowed_origins=list(settings.allowed_local_origins_list),
         )
         if adapter_type == "langflow":
@@ -141,23 +165,27 @@ def _invoke_target_for_lease(
                 timeout_sec=lease.request_timeout_sec,
             )
         )
-        raw_resp = (
-            json.dumps(res.response_json, ensure_ascii=False).encode("utf-8")
-            if res.response_json is not None
-            else (res.response_text or "").encode("utf-8")
-        )
+        # Preserve raw text bytes verbatim when available (including malformed JSON — R05)
+        if res.response_text is not None:
+            raw_resp = res.response_text.encode("utf-8")
+        elif res.response_json is not None:
+            raw_resp = json.dumps(res.response_json, ensure_ascii=False).encode("utf-8")
+        else:
+            raw_resp = b""
         return res, raw_request_bytes, raw_resp
 
-    # Default Phase 4.1 deterministic synthetic target execution (FoodGo-style or IT Helpdesk JSON)
-    target_name = str(target_snap.get("target_name", "")).lower()
-    target_kind = str(target_cfg.get("synthetic_target_kind", ""))
-    if not target_kind:
-        if "helpdesk" in target_name or "ticket_context" in lease.resolved_input:
-            target_kind = "it_helpdesk_json"
-        else:
-            target_kind = "foodgo_synthetic"
-
-    sim_latency = float(target_cfg.get("simulated_latency_ms", 0.0))
+    # Explicit configured synthetic target execution (zero name/field heuristics — R04)
+    target_kind = _resolve_explicit_synthetic_kind(target_cfg)
+    tpl = (
+        target_cfg.get("input_template")
+        if isinstance(target_cfg.get("input_template"), dict)
+        else {}
+    )
+    sim_latency = float(
+        target_cfg.get("simulated_latency_ms")
+        or (tpl.get("_simulated_latency_ms") if isinstance(tpl, dict) else 0.0)
+        or 0.0
+    )
     fault_cfg = (
         target_cfg.get("simulated_fault")
         if isinstance(target_cfg.get("simulated_fault"), dict)
@@ -178,6 +206,42 @@ def _invoke_target_for_lease(
     return res, raw_request_bytes, raw_resp
 
 
+def _start_active_heartbeat(
+    *,
+    session_factory: sessionmaker[Session],
+    lease: ClaimedTurnLease,
+    worker_id: str,
+    stop_event: threading.Event,
+    lease_lost_event: threading.Event,
+    beat_counter: list[int],
+) -> threading.Thread:
+    """Spawn an independent daemon heartbeat thread active during invocation (R02, L02)."""
+    interval = max(0.2, float(lease.lease_heartbeat_sec))
+
+    def _loop() -> None:
+        while not stop_event.wait(interval):
+            try:
+                with session_factory() as hb_db:
+                    ok = heartbeat_turn_lease(
+                        hb_db,
+                        turn_execution_id=lease.turn_execution_id,
+                        worker_id=worker_id,
+                        lease_epoch=lease.lease_epoch,
+                        lease_duration_sec=lease.lease_duration_sec,
+                    )
+                if ok:
+                    beat_counter[0] += 1
+                else:
+                    lease_lost_event.set()
+                    return
+            except Exception:
+                return
+
+    t = threading.Thread(target=_loop, name=f"hb-{lease.turn_execution_id[:8]}", daemon=True)
+    t.start()
+    return t
+
+
 def execute_turn_job(
     turn_execution_id: str,
     *,
@@ -190,25 +254,32 @@ def execute_turn_job(
     http_client: httpx.AsyncClient | None = None,
     fault_hook: Callable[[str, ClaimedTurnLease], None] | None = None,
 ) -> dict[str, Any]:
-    """Execute a single turn with monotonic lease fencing, retry safety, and outbox relay."""
+    """Execute a single turn with active heartbeat, fencing, fixture hooks & saturation status."""
     cfg = settings or get_settings()
-    sf = session_factory or build_session_factory(build_engine(cfg.database_url))
+    sf = session_factory or _get_cached_session_factory(cfg.database_url)
     store = artifact_store or LocalFilesystemArtifactStore(
         cfg.artifact_root, max_bytes=cfg.artifact_max_bytes
     )
     wid = worker_id or default_worker_id()
     syn = synthetic_executor or _SYNTHETIC_EXECUTOR
 
-    # 1. Atomically claim lease + concurrency/request/budget reservation
+    # 1. Atomically claim lease + concurrency/request/budget (R01 distinguishes saturated)
     with sf() as db:
-        lease = claim_turn_lease(db, turn_execution_id=turn_execution_id, worker_id=wid)
-    if lease is None:
-        return {"status": "skipped_or_not_claimable", "turn_execution_id": turn_execution_id}
+        claim = claim_turn_lease_detailed(db, turn_execution_id=turn_execution_id, worker_id=wid)
+    if claim.status == "saturated":
+        return {"status": "saturated", "turn_execution_id": turn_execution_id}
+    if claim.lease is None:
+        return {
+            "status": "skipped_or_not_claimable",
+            "reason": claim.reason,
+            "turn_execution_id": turn_execution_id,
+        }
+    lease = claim.lease
 
     if fault_hook is not None:
         fault_hook("after_claim", lease)
 
-    # 2. Verify fence & transition leased -> running right before external/mock invocation
+    # 2. Verify unexpired fence & run lifecycle before target invocation (R02, R03)
     try:
         with sf() as db:
             mark_turn_running(
@@ -217,22 +288,84 @@ def execute_turn_job(
                 worker_id=wid,
                 lease_epoch=lease.lease_epoch,
             )
+    except LifecycleAdmissionBlockedError:
+        return {"status": "lifecycle_blocked_before_send", "turn_execution_id": turn_execution_id}
     except StaleLeaseFenceError:
         return {"status": "stale_fence_before_send", "turn_execution_id": turn_execution_id}
+
+    # 2b. Capability-based fixture setup before turn 1 if pending (R05, IA410-05)
+    if lease.turn_index == 1 and lease.fixture_status == "setup_pending":
+        ok, fx_err = syn.run_fixture_hook(
+            phase="setup", session_id=lease.session_id, spec=lease.fixture_setup_spec
+        )
+        with sf() as db:
+            record_fixture_hook_outcome(
+                db,
+                run_id=lease.run_id,
+                case_execution_id=lease.case_execution_id,
+                phase="setup",
+                ok=ok,
+                error_code=fx_err,
+            )
+        if not ok:
+            now_ts = datetime.now(UTC)
+            with sf() as db:
+                commit_res = commit_turn_outcome(
+                    db,
+                    artifact_store=store,
+                    lease=lease,
+                    outcome="blocked",
+                    attempt_outcome="blocked",
+                    request_correlation_id=f"req_{uuid.uuid4().hex[:12]}",
+                    raw_request_bytes=b"{}",
+                    raw_response_bytes=b"",
+                    response_text=None,
+                    parse_status="not_applicable",
+                    http_status=None,
+                    latency_ms=0.0,
+                    usage_metadata=None,
+                    error_code=fx_err or "FIXTURE_SETUP_FAILED",
+                    error_message="Fixture setup failed; blocking dependent turns.",
+                    started_at=now_ts,
+                    finished_at=now_ts,
+                )
+            return {"status": "committed", **commit_res}
 
     if fault_hook is not None:
         fault_hook("before_invoke", lease)
 
-    # 3. Invoke target (with optional heartbeat extension check)
+    # 3. Invoke target with active independent heartbeat thread (R02, L02)
+    stop_hb = threading.Event()
+    lease_lost = threading.Event()
+    beat_counter = [0]
+    hb_thread = _start_active_heartbeat(
+        session_factory=sf,
+        lease=lease,
+        worker_id=wid,
+        stop_event=stop_hb,
+        lease_lost_event=lease_lost,
+        beat_counter=beat_counter,
+    )
+
     req_corr_id = f"req_{uuid.uuid4().hex[:12]}"
     started_at = datetime.now(UTC)
-    inv_res, raw_req_bytes, raw_resp_bytes = _invoke_target_for_lease(
-        lease=lease,
-        settings=cfg,
-        synthetic_executor=syn,
-        http_client=http_client,
-    )
+    try:
+        inv_res, raw_req_bytes, raw_resp_bytes = _invoke_target_for_lease(
+            lease=lease,
+            settings=cfg,
+            synthetic_executor=syn,
+            http_client=http_client,
+        )
+    finally:
+        stop_hb.set()
+        hb_thread.join(timeout=2.0)
     finished_at = datetime.now(UTC)
+
+    if lease_lost.is_set():
+        return {
+            "status": "stale_fence_lost_during_heartbeat",
+            "turn_execution_id": turn_execution_id,
+        }
 
     if fault_hook is not None:
         fault_hook("after_invoke_before_commit", lease)
@@ -241,7 +374,7 @@ def execute_turn_job(
     target_snap = lease.config_snapshot.get("target_version") or {}
     caps = AdapterCapabilities.model_validate(target_snap.get("capabilities") or {})
 
-    _, parse_status = parse_raw_response_payload(raw_resp_bytes)
+    parsed_body, parse_status = parse_raw_response_payload(raw_resp_bytes)
     if inv_res.error_code is None:
         final_outcome: Any = "completed"
         attempt_outcome: Any = "completed"
@@ -275,7 +408,24 @@ def execute_turn_job(
             err_code = inv_res.error_code
             err_msg = inv_res.error_message
 
-    # 5. Authoritative fenced commit (rejects stale workers atomically — L02)
+    # Truthful session continuity & optional trace ref observation (R05, IA410-05)
+    continuity = "unknown"
+    if not caps.supports_session_reset:
+        continuity = "not_supported"
+    elif isinstance(parsed_body, dict) and parsed_body.get("session_id") == lease.session_id:
+        tc_obs = parsed_body.get("session_turn_count")
+        if lease.turn_index == 1 or (isinstance(tc_obs, int) and tc_obs >= lease.turn_index):
+            continuity = "verified"
+        else:
+            continuity = "broken"
+
+    trace_ref: str | None = None
+    trace_status = "not_configured"
+    if isinstance(parsed_body, dict) and isinstance(parsed_body.get("trace_id"), str):
+        trace_ref = parsed_body["trace_id"]
+        trace_status = "captured_ref"
+
+    # 5. Authoritative fenced commit (rejects stale/expired workers atomically — L02)
     try:
         with sf() as db:
             commit_res = commit_turn_outcome(
@@ -296,15 +446,38 @@ def execute_turn_job(
                 error_message=err_msg,
                 started_at=started_at,
                 finished_at=finished_at,
+                session_continuity_status=continuity,
+                trace_ref_id=trace_ref,
+                trace_status=trace_status,
             )
     except StaleLeaseFenceError:
         logger.warning(
-            "Rejected stale lease commit for turn %s (worker=%s, epoch=%s)",
+            "Rejected stale/expired lease commit for turn %s (worker=%s, epoch=%s)",
             lease.turn_execution_id,
             wid,
             lease.lease_epoch,
         )
         return {"status": "stale_fence_rejected", "turn_execution_id": turn_execution_id}
+
+    # 5b. Capability-based fixture teardown after final turn (preserves committed result — R05)
+    if (
+        lease.is_last_turn
+        and final_outcome in {"completed", "error", "uncertain"}
+        and lease.fixture_teardown_spec is not None
+        and caps.supports_fixture_hooks
+    ):
+        td_ok, td_err = syn.run_fixture_hook(
+            phase="teardown", session_id=lease.session_id, spec=lease.fixture_teardown_spec
+        )
+        with sf() as db:
+            record_fixture_hook_outcome(
+                db,
+                run_id=lease.run_id,
+                case_execution_id=lease.case_execution_id,
+                phase="teardown",
+                ok=td_ok,
+                error_code=td_err,
+            )
 
     if fault_hook is not None:
         fault_hook("after_commit", lease)
@@ -315,7 +488,7 @@ def execute_turn_job(
         with sf() as db:
             relay_outbox_events(db, dispatch_fn=dispatch_fn, run_id=lease.run_id)
 
-    return {"status": "committed", **commit_res}
+    return {"status": "committed", "heartbeats_sent": beat_counter[0], **commit_res}
 
 
 def run_worker_housekeeping(
@@ -323,12 +496,16 @@ def run_worker_housekeeping(
     session_factory: sessionmaker[Session],
     dispatch_fn: Callable[[str, dict[str, Any]], None],
     run_id: str | None = None,
+    stale_queued_after_sec: float = 2.0,
 ) -> dict[str, Any]:
-    """Sweep stale leases and relay unpublished outbox events (Redis & crash recovery)."""
+    """Sweep stale leases and reconcile lost/unpublished outbox events from PG (R01, L02)."""
     with session_factory() as db:
-        sweep_res = sweep_stale_leases(db, run_id=run_id)
-        published, failed = relay_outbox_events(db, dispatch_fn=dispatch_fn, run_id=run_id)
-    return {**sweep_res, "outbox_published": published, "outbox_failed": failed}
+        return reconcile_durable_execution(
+            db,
+            dispatch_fn=dispatch_fn,
+            run_id=run_id,
+            stale_queued_after_sec=stale_queued_after_sec,
+        )
 
 
 def extend_worker_heartbeat(
@@ -347,3 +524,13 @@ def extend_worker_heartbeat(
             lease_epoch=lease_epoch,
             lease_duration_sec=lease_duration_sec,
         )
+
+
+__all__ = [
+    "execute_turn_job",
+    "extend_worker_heartbeat",
+    "get_synthetic_executor",
+    "publish_run_wakeup",
+    "run_worker_housekeeping",
+    "sweep_stale_leases",
+]
