@@ -42,7 +42,50 @@ describe("IntegrationPrepPanel (Phase 4.0 No-code First UI)", () => {
                 schema_key: "foodgo_user_metadata_v1",
                 name: "FoodGo Metadata",
                 version_number: 1,
-                fields: [{ name: "external_user_id", field_type: "string", required: true }],
+                fields: [
+                  {
+                    name: "external_user_id",
+                    field_type: "string",
+                    required: true,
+                    nullable: false,
+                    has_default: false,
+                    description: "",
+                  },
+                  {
+                    name: "current_location",
+                    field_type: "object",
+                    required: true,
+                    nullable: false,
+                    has_default: false,
+                    description: "",
+                    properties: [
+                      {
+                        name: "lat",
+                        field_type: "number",
+                        required: true,
+                        nullable: false,
+                        has_default: false,
+                        description: "",
+                      },
+                    ],
+                  },
+                  {
+                    name: "dietary_tags",
+                    field_type: "array",
+                    required: false,
+                    nullable: false,
+                    has_default: false,
+                    description: "",
+                    items: {
+                      name: "tag",
+                      field_type: "string",
+                      required: false,
+                      nullable: false,
+                      has_default: false,
+                      description: "",
+                    },
+                  },
+                ],
               },
               payload_mapping: {
                 mapping_key: "foodgo_rest_payload_v1",
@@ -50,7 +93,17 @@ describe("IntegrationPrepPanel (Phase 4.0 No-code First UI)", () => {
                 version_number: 1,
                 adapter_type: "rest",
                 base_template: {},
-                field_mappings: [],
+                field_mappings: [
+                  {
+                    target_path: "metadata.external_user_id",
+                    source_kind: "metadata_path",
+                    source_path: "external_user_id",
+                    value_type: "string",
+                    required: true,
+                    nullable: false,
+                    has_default: false,
+                  },
+                ],
               },
             },
             it_helpdesk_synthetic_bundle: {},
@@ -103,7 +156,18 @@ describe("IntegrationPrepPanel (Phase 4.0 No-code First UI)", () => {
                 session_policy: "new_session",
                 source_row_numbers: [2, 3],
                 turns: [
-                  { turn_index: 1, source_row_number: 2, input_payload: { text: "Troi mua" } },
+                  {
+                    turn_index: 1,
+                    source_row_number: 2,
+                    input_payload: { text: "Troi mua" },
+                    traceability_links: [
+                      {
+                        rule_id: "RULE-O1",
+                        requirement_id: "REQ-WEATHER-01",
+                        source_version: "v1.0",
+                      },
+                    ],
+                  },
                 ],
                 resolved_metadata: { external_user_id: "syn_user_001" },
               },
@@ -182,6 +246,19 @@ describe("IntegrationPrepPanel (Phase 4.0 No-code First UI)", () => {
     await screen.findByTestId("p40-compilation-summary");
     expect(screen.getByText(/2 conversations/i)).toBeInTheDocument();
     expect(screen.getByText(/Unmapped preserved: extra_notes/i)).toBeInTheDocument();
+    expect(screen.getByTestId("p40-trace-links-test_data_conv_0001-1")).toHaveTextContent(
+      "RULE-O1 / REQ-WEATHER-01 (v1.0)",
+    );
+
+    // Verify No-code column mapper, nested metadata object property, and nested payload mapper
+    fireEvent.click(screen.getByTestId("p40-toggle-col-map"));
+    expect(screen.getByTestId("p40-column-mapper")).toBeInTheDocument();
+    expect(screen.getByTestId("p40-add-nested-prop-1")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("p40-add-nested-prop-1"));
+
+    fireEvent.click(screen.getByTestId("p40-toggle-payload-mapper"));
+    expect(screen.getByTestId("p40-payload-mapper")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("p40-add-payload-field"));
 
     fireEvent.click(screen.getByTestId("p40-dry-preview-btn"));
     const dryOut = await screen.findByTestId("p40-dry-preview-output");

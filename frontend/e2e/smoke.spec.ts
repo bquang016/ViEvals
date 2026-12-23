@@ -600,11 +600,29 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await page.getByTestId("submit-create-case").click();
   await expect(page.getByTestId("case-row-TC-JSON-PARITY")).toBeVisible();
 
-  // 8.5) Phase 4.0 No-code Workbook & Integration Prep (upload/load -> sheet -> compile -> dry preview -> draft -> publish)
+  // 8.5) Phase 4.0 No-code Workbook & Integration Prep (IA400-02 parity + IA400-03 multi-width layout checks)
   await page.getByTestId("dataset-tab-integration").click();
   await expect(page.getByTestId("integration-prep-panel")).toBeVisible();
+
+  // Demonstrate independent IT Helpdesk JSON target first (configurable #NEW_TICKET_SESSION, no FoodGo/Langfuse)
+  await page.getByTestId("load-synthetic-helpdesk").click();
+  await expect(page.getByTestId("p40-sheet-select")).toHaveValue("Helpdesk Cases");
+  await expect(page.getByTestId("p40-reset-markers")).toHaveValue("#NEW_TICKET_SESSION");
+  await page.getByTestId("p40-preview-compile").click();
+  await expect(page.getByTestId("p40-compilation-summary")).toContainText("1 conversations");
+  await expect(page.getByTestId("p40-compilation-summary")).toContainText("0 blocking issues");
+
+  // Switch to Synthetic FoodGo 6-field workbook and verify full No-code editors (column map, nested metadata, payload map, traceability)
   await page.getByTestId("load-synthetic-foodgo").click();
   await expect(page.getByTestId("p40-sheet-select")).toHaveValue("Test data");
+  await page.getByTestId("p40-toggle-col-map").click();
+  await expect(page.getByTestId("p40-column-mapper")).toBeVisible();
+  await page.getByTestId("p40-toggle-col-map").click();
+  await page.getByTestId("p40-toggle-payload-mapper").click();
+  await expect(page.getByTestId("p40-payload-mapper")).toBeVisible();
+  await page.getByTestId("p40-toggle-payload-mapper").click();
+
+  // Save profile, schema, payload map & verify toast sits at bottom-right (never overlaps central inputs)
   await page.getByTestId("p40-save-profile").click();
   await page.getByTestId("p40-save-schema").click();
   await page.getByTestId("p40-save-payload-map").click();
@@ -612,17 +630,46 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await expect(page.getByTestId("p40-compilation-summary")).toContainText("2 conversations");
   await expect(page.getByTestId("p40-compilation-summary")).toContainText("0 blocking issues");
   await expect(page.getByTestId("p40-compilation-summary")).toContainText("extra_notes");
+  await expect(page.getByTestId("p40-trace-links-test_data_conv_0001-1")).toContainText("RULE-O1");
   await page.getByTestId("p40-dry-preview-btn").click();
   await expect(page.getByTestId("p40-dry-preview-output")).toContainText("network_calls_made: 0");
   await page.getByTestId("p40-commit-draft").click();
   await expect(page.getByTestId("p40-publish-btn")).toBeEnabled();
 
-  if (process.env.E2E_SCREENSHOT_DIR) {
-    await page.screenshot({
-      path: `${process.env.E2E_SCREENSHOT_DIR}/p40_integration_prep.png`,
-      fullPage: true,
+  // IA400-03 Layout overflow & clipping assertions at 1280px, 1100px, and 1440px
+  const assertNoOverflow = async (width: number, height: number, shotName?: string) => {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(150);
+    const metrics = await page.evaluate(() => {
+      const panel = document.querySelector('[data-testid="integration-prep-panel"]');
+      const sel = document.querySelector('[data-testid="p40-saved-profile-select"]');
+      const card = sel?.closest("div.rounded-lg, section, div[class*='border']");
+      const pRect = panel?.getBoundingClientRect();
+      const sRect = sel?.getBoundingClientRect();
+      const cRect = card?.getBoundingClientRect();
+      return {
+        panelOverflow: panel ? panel.scrollWidth - panel.clientWidth : 0,
+        selectSpillRight: sRect && cRect ? Math.round(sRect.right - cRect.right) : 0,
+        panelWidth: pRect ? Math.round(pRect.width) : 0,
+      };
     });
-  }
+    expect(metrics.panelOverflow).toBeLessThanOrEqual(2);
+    expect(metrics.selectSpillRight).toBeLessThanOrEqual(2);
+    if (shotName && process.env.E2E_SCREENSHOT_DIR) {
+      await page.screenshot({
+        path: `${process.env.E2E_SCREENSHOT_DIR}/${shotName}`,
+        fullPage: true,
+      });
+    }
+  };
+
+  await assertNoOverflow(1280, 900, "p40_after_1280_toast.png");
+  // Wait for auto-dismissing success toasts (2.5s) to capture clean no-toast state
+  await page.waitForTimeout(2800);
+  await assertNoOverflow(1280, 900, "p40_after_1280_notoast.png");
+  await assertNoOverflow(1100, 860, "p40_after_1100.png");
+  await assertNoOverflow(1440, 960, "p40_after_1440.png");
+  await page.setViewportSize({ width: 1280, height: 720 });
 
   await page.getByTestId("p40-publish-btn").click();
   await page.getByTestId("confirm-publish-dataset").click();

@@ -4,10 +4,12 @@ import {
   Code2,
   FileSpreadsheet,
   Layers,
+  Link2,
   Lock,
   Play,
   Plus,
   ShieldAlert,
+  SlidersHorizontal,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -22,6 +24,7 @@ type ImportProfileConfig = components["schemas"]["ImportProfileConfig"];
 type MetadataSchemaConfig = components["schemas"]["MetadataSchemaConfig-Input"];
 type MetadataFieldSpec = components["schemas"]["MetadataFieldSpec-Input"];
 type TargetPayloadMappingConfig = components["schemas"]["TargetPayloadMappingConfig"];
+type PayloadFieldMapping = components["schemas"]["PayloadFieldMapping"];
 type WorkbookInspectionResult = components["schemas"]["WorkbookInspectionResult"];
 type WorkbookCompilationPreview = components["schemas"]["WorkbookCompilationPreview"];
 type PayloadDryPreviewResult = components["schemas"]["PayloadDryPreviewResult"];
@@ -57,10 +60,38 @@ const METADATA_FIELD_TYPES: Array<MetadataFieldSpec["field_type"]> = [
   "array",
 ];
 
+const PAYLOAD_SOURCE_KINDS: Array<PayloadFieldMapping["source_kind"]> = [
+  "input_text",
+  "input_json",
+  "session_id_placeholder",
+  "metadata_path",
+  "variable",
+  "static",
+];
+
+const CANONICAL_COLUMN_KEYS: ReadonlyArray<{ key: string; label: string }> = [
+  { key: "raw_row_key", label: "Row / Case Key" },
+  { key: "section_name", label: "Section / Title" },
+  { key: "preconditions_raw", label: "Preconditions" },
+  { key: "input_payload", label: "Input Sample" },
+  { key: "expected_behavior", label: "Expected Behavior" },
+  { key: "expected_flow", label: "Expected Flow" },
+];
+
+function emptyMetadataField(name: string): MetadataFieldSpec {
+  return {
+    name,
+    field_type: "string",
+    required: false,
+    nullable: false,
+    has_default: false,
+    description: "",
+  };
+}
+
 /**
  * Phase 4.0 No-code First QA/QC Workbook & Integration Preparation Workspace (CP01-CP10, GUX01-GUX08).
- * Supports full upload -> sheet select -> profile/metadata/payload config -> preview -> draft -> publish
- * without requiring JSON knowledge (Advanced JSON Schema sync remains optional).
+ * Remediated for IA400-02 (full No-code parity) and IA400-03 (zero overflow/clipping/overlap).
  */
 export function IntegrationPrepPanel({
   projectId,
@@ -80,7 +111,7 @@ export function IntegrationPrepPanel({
   const [selectedSheet, setSelectedSheet] = useState("");
   const [headerRow, setHeaderRow] = useState(1);
 
-  // Import Profile state
+  // Import Profile & Custom Column Mapping state
   const [selectedProfileId, setSelectedProfileId] = useState<string>("");
   const [profileKey, setProfileKey] = useState("company_qa_six_field_v1");
   const [profileName, setProfileName] = useState("QA/QC 6-Field Workbook Template");
@@ -89,39 +120,35 @@ export function IntegrationPrepPanel({
   const [missingBoundaryPolicy, setMissingBoundaryPolicy] = useState<
     "require_explicit_policy" | "start_new_conversation" | "error"
   >("require_explicit_policy");
+  const [columnMappings, setColumnMappings] = useState<Record<string, string[]>>({
+    raw_row_key: ["id"],
+    section_name: ["section_name"],
+    preconditions_raw: ["custom_preconds", "custom_precond"],
+    input_payload: ["custom_nlp_sample"],
+    expected_behavior: ["custom_nlp_expected_dialog"],
+    expected_flow: ["flow"],
+  });
+  const [showColumnMapper, setShowColumnMapper] = useState(false);
   const [workingProfileConfig, setWorkingProfileConfig] = useState<ImportProfileConfig | null>(
     null,
   );
 
-  // Metadata Schema state (No-code + optional JSON Schema toggle)
+  // Metadata Schema state (No-code with nested objects/arrays + optional JSON Schema toggle)
   const [selectedSchemaId, setSelectedSchemaId] = useState<string>("");
   const [schemaKey, setSchemaKey] = useState("foodgo_user_metadata_v1");
   const [schemaName, setSchemaName] = useState("User Metadata Schema");
   const [schemaFields, setSchemaFields] = useState<MetadataFieldSpec[]>([
-    {
-      name: "external_user_id",
-      field_type: "string",
-      required: true,
-      nullable: false,
-      has_default: false,
-      description: "",
-    },
-    {
-      name: "language",
-      field_type: "string",
-      required: false,
-      nullable: false,
-      has_default: false,
-      description: "",
-    },
+    { ...emptyMetadataField("external_user_id"), required: true },
+    emptyMetadataField("language"),
   ]);
   const [showJsonSchema, setShowJsonSchema] = useState(false);
   const [jsonSchemaText, setJsonSchemaText] = useState("");
 
-  // Payload Mapping state
+  // Payload Mapping state (No-code visual field mapper + zero-network dry preview)
   const [selectedPayloadId, setSelectedPayloadId] = useState<string>("");
   const [workingPayloadConfig, setWorkingPayloadConfig] =
     useState<TargetPayloadMappingConfig | null>(null);
+  const [showPayloadMapper, setShowPayloadMapper] = useState(false);
   const [dryPreview, setDryPreview] = useState<PayloadDryPreviewResult | null>(null);
 
   // Compilation Preview state
@@ -235,14 +262,7 @@ export function IntegrationPrepPanel({
       ],
       traceability_sheet_aliases: base?.traceability_sheet_aliases ?? ["Traceability"],
       header_row: headerRow,
-      column_mappings: base?.column_mappings ?? {
-        raw_row_key: ["id"],
-        section_name: ["section_name"],
-        preconditions_raw: ["custom_preconds", "custom_precond"],
-        input_payload: ["custom_nlp_sample"],
-        expected_behavior: ["custom_nlp_expected_dialog"],
-        expected_flow: ["flow"],
-      },
+      column_mappings: columnMappings,
       required_fields: base?.required_fields ?? ["input_payload"],
       unmapped_behavior: "preserve_raw",
       transforms: ["trim", "normalize_newlines"],
@@ -383,8 +403,8 @@ export function IntegrationPrepPanel({
         {
           params: { path: { project_id: projectId } },
           body: {
-            mapping_id: selectedPayloadId || undefined,
-            mapping_config: selectedPayloadId ? undefined : (workingPayloadConfig ?? undefined),
+            mapping_id: workingPayloadConfig ? undefined : selectedPayloadId || undefined,
+            mapping_config: workingPayloadConfig ?? undefined,
             turn_input: firstTurn?.input_payload ?? { text: "Synthetic dry preview prompt" },
             resolved_metadata: firstConv?.resolved_metadata ?? {},
             session_policy: firstConv?.session_policy ?? "new_session",
@@ -488,6 +508,7 @@ export function IntegrationPrepPanel({
     setWorkingProfileConfig(prof);
     setProfileKey(prof.profile_key);
     setProfileName(prof.name);
+    setColumnMappings(prof.column_mappings ?? {});
     setResetMarkersText((prof.session_boundary_policy?.reset_markers ?? []).join(", "));
     setMetadataPrefixText((prof.session_boundary_policy?.metadata_ref_prefixes ?? []).join(", "));
     setMissingBoundaryPolicy(
@@ -516,14 +537,21 @@ export function IntegrationPrepPanel({
   const effectiveBlockingCount =
     compilation?.blocking_issue_count ?? versionCfg?.blocking_issue_count ?? 0;
 
+  const updatePayloadField = (idx: number, patch: Partial<PayloadFieldMapping>) => {
+    if (!workingPayloadConfig) return;
+    const next = [...(workingPayloadConfig.field_mappings ?? [])];
+    next[idx] = { ...next[idx], ...patch };
+    setWorkingPayloadConfig({ ...workingPayloadConfig, field_mappings: next });
+  };
+
   return (
-    <div className="space-y-4 text-xs" data-testid="integration-prep-panel">
+    <div className="min-w-0 space-y-4 text-xs" data-testid="integration-prep-panel">
       {errorMsg && <ErrorBanner message={errorMsg} />}
 
       {/* Immutable snapshot status banner */}
       {versionCfg && (
-        <Card className="flex flex-wrap items-center justify-between gap-2 border-[var(--ve-border-default)] p-3">
-          <div className="flex flex-wrap items-center gap-2">
+        <Card className="flex flex-wrap items-center justify-between gap-2 overflow-hidden border-[var(--ve-border-default)] p-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             {isImmutable ? (
               <SemanticBadge tone="pass" variant="soft">
                 <Lock className="mr-1 inline h-3 w-3" />
@@ -540,7 +568,7 @@ export function IntegrationPrepPanel({
                     : `Publish Blocked (${versionCfg.blocking_issue_count} blocking issues)`}
               </SemanticBadge>
             )}
-            <span className="font-mono text-[11px] text-[var(--ve-text-muted)]">
+            <span className="truncate font-mono text-[11px] text-[var(--ve-text-muted)]">
               {versionCfg.source_filename} · sheet: {versionCfg.selected_sheet} · sha256:{" "}
               {versionCfg.source_checksum_sha256.slice(0, 12)}
             </span>
@@ -561,10 +589,10 @@ export function IntegrationPrepPanel({
       )}
 
       {/* Step 1: Multi-sheet Workbook Upload / Synthetic Loader */}
-      <Card className="space-y-3 p-4">
+      <Card className="min-w-0 space-y-3 overflow-hidden p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <FileSpreadsheet className="h-4 w-4 text-[var(--ve-text-muted)]" />
+          <div className="flex min-w-0 items-center gap-2">
+            <FileSpreadsheet className="h-4 w-4 shrink-0 text-[var(--ve-text-muted)]" />
             <h3 className="font-semibold text-[var(--ve-text-primary)]">
               {isVi
                 ? "1. Tải Workbook Excel nhiều sheet & Chọn Sheet"
@@ -595,9 +623,11 @@ export function IntegrationPrepPanel({
 
         <div className="flex flex-wrap items-end gap-3">
           <FormField label={isVi ? "Chọn file .xlsx" : "Upload .xlsx Workbook"}>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--ve-bg-subtle)]">
-              <Upload className="h-3.5 w-3.5" />
-              <span>{filename || (isVi ? "Chọn tệp .xlsx..." : "Choose .xlsx file...")}</span>
+            <label className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--ve-bg-subtle)]">
+              <Upload className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">
+                {filename || (isVi ? "Chọn tệp .xlsx..." : "Choose .xlsx file...")}
+              </span>
               <input
                 type="file"
                 accept=".xlsx"
@@ -622,6 +652,7 @@ export function IntegrationPrepPanel({
               <FormField label={isVi ? "Sheet đích" : "Target Sheet"}>
                 <Select
                   controlSize="sm"
+                  className="w-44 max-w-full"
                   data-testid="p40-sheet-select"
                   value={selectedSheet}
                   onChange={(e) => setSelectedSheet(e.target.value)}
@@ -639,6 +670,7 @@ export function IntegrationPrepPanel({
                   min={1}
                   max={50}
                   className="w-20"
+                  data-testid="p40-header-row"
                   value={headerRow}
                   onChange={(e) => setHeaderRow(Math.max(1, Number(e.target.value) || 1))}
                 />
@@ -652,112 +684,190 @@ export function IntegrationPrepPanel({
         </div>
       </Card>
 
-      {/* Step 2 & 3: Import Profile & No-code Metadata Schema */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Card className="space-y-3 p-4">
-          <div className="flex items-center justify-between">
-            <h3 className="font-semibold text-[var(--ve-text-primary)]">
+      {/* Step 2 & 3: Import Profile & No-code Metadata Schema (Responsive, zero overflow/clipping) */}
+      <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-2">
+        <Card className="min-w-0 space-y-3 overflow-hidden p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="min-w-0 font-semibold text-[var(--ve-text-primary)]">
               {isVi
                 ? "2. Import Profile & Chính sách Session Boundary"
-                : "2. Versioned Import Profile & Session Boundary Policy"}
+                : "2. Versioned Import Profile & Session Boundary"}
             </h3>
-            <Button
-              size="sm"
-              variant="secondary"
-              data-testid="p40-save-profile"
-              disabled={isImmutable || saveProfileMutation.isPending}
-              onClick={() => saveProfileMutation.mutate()}
-            >
-              {isVi ? "Lưu Profile (v+1)" : "Save Profile Version"}
-            </Button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="ghost"
+                data-testid="p40-toggle-col-map"
+                onClick={() => setShowColumnMapper((v) => !v)}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                {isVi ? "Map cột" : "Column Map"}
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                data-testid="p40-save-profile"
+                disabled={isImmutable || saveProfileMutation.isPending}
+                onClick={() => saveProfileMutation.mutate()}
+              >
+                {isVi ? "Lưu Profile (v+1)" : "Save Profile (v+1)"}
+              </Button>
+            </div>
           </div>
 
           {(profilesQuery.data?.length ?? 0) > 0 && (
-            <FormField label={isVi ? "Profile đã lưu" : "Saved Import Profiles"}>
-              <Select
-                controlSize="sm"
-                value={selectedProfileId}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  setSelectedProfileId(id);
-                  const found = profilesQuery.data?.find((p) => p.id === id);
-                  if (found) {
-                    setWorkingProfileConfig(found.config);
-                    setProfileKey(found.profile_key);
-                    setProfileName(found.name);
-                    setResetMarkersText(
-                      (found.config.session_boundary_policy?.reset_markers ?? []).join(", "),
-                    );
-                    setMetadataPrefixText(
-                      (found.config.session_boundary_policy?.metadata_ref_prefixes ?? []).join(
-                        ", ",
-                      ),
-                    );
-                  }
-                }}
-              >
-                <option value="">{isVi ? "-- Dùng cấu hình hiện tại --" : "-- Working config --"}</option>
-                {(profilesQuery.data ?? []).map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.profile_key} (v{p.version_number}) — {p.name}
+            <div className="min-w-0">
+              <FormField label={isVi ? "Profile đã lưu" : "Saved Import Profiles"}>
+                <Select
+                  controlSize="sm"
+                  className="w-full min-w-0 max-w-full"
+                  data-testid="p40-saved-profile-select"
+                  value={selectedProfileId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setSelectedProfileId(id);
+                    const found = profilesQuery.data?.find((p) => p.id === id);
+                    if (found) {
+                      setWorkingProfileConfig(found.config);
+                      setProfileKey(found.profile_key);
+                      setProfileName(found.name);
+                      setColumnMappings(found.config.column_mappings ?? {});
+                      setResetMarkersText(
+                        (found.config.session_boundary_policy?.reset_markers ?? []).join(", "),
+                      );
+                      setMetadataPrefixText(
+                        (found.config.session_boundary_policy?.metadata_ref_prefixes ?? []).join(
+                          ", ",
+                        ),
+                      );
+                    }
+                  }}
+                >
+                  <option value="">
+                    {isVi ? "-- Dùng cấu hình hiện tại --" : "-- Working config --"}
                   </option>
-                ))}
-              </Select>
-            </FormField>
+                  {(profilesQuery.data ?? []).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.profile_key} (v{p.version_number}) — {p.name}
+                    </option>
+                  ))}
+                </Select>
+              </FormField>
+            </div>
           )}
 
-          <div className="grid grid-cols-2 gap-2">
-            <FormField label="Profile Key">
-              <Input
-                value={profileKey}
-                onChange={(e) => setProfileKey(e.target.value)}
-              />
-            </FormField>
-            <FormField label={isVi ? "Reset Markers" : "Reset Markers"}>
-              <Input
-                data-testid="p40-reset-markers"
-                value={resetMarkersText}
-                onChange={(e) => setResetMarkersText(e.target.value)}
-                placeholder="$RESET"
-              />
-            </FormField>
-            <FormField label={isVi ? "Tiền tố Metadata Ref" : "Metadata Ref Prefixes"}>
-              <Input
-                value={metadataPrefixText}
-                onChange={(e) => setMetadataPrefixText(e.target.value)}
-                placeholder="_USER_METADATA_"
-              />
-            </FormField>
-            <FormField label={isVi ? "Thiếu Boundary dòng đầu" : "Missing Initial Boundary"}>
-              <Select
-                controlSize="sm"
-                value={missingBoundaryPolicy}
-                onChange={(e) =>
-                  setMissingBoundaryPolicy(
-                    e.target.value as
-                      | "require_explicit_policy"
-                      | "start_new_conversation"
-                      | "error",
-                  )
-                }
-              >
-                <option value="require_explicit_policy">
-                  {isVi ? "Chặn (Yêu cầu chính sách rõ)" : "Block (Require explicit policy)"}
-                </option>
-                <option value="start_new_conversation">
-                  {isVi ? "Mở hội thoại mới tường minh" : "Start new conversation explicitly"}
-                </option>
-              </Select>
-            </FormField>
+          <div className="grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="min-w-0">
+              <FormField label="Profile Key">
+                <Input
+                  className="w-full min-w-0"
+                  data-testid="p40-profile-key"
+                  value={profileKey}
+                  onChange={(e) => {
+                    setSelectedProfileId("");
+                    setProfileKey(e.target.value);
+                  }}
+                />
+              </FormField>
+            </div>
+            <div className="min-w-0">
+              <FormField label={isVi ? "Reset Markers" : "Reset Markers"}>
+                <Input
+                  className="w-full min-w-0"
+                  data-testid="p40-reset-markers"
+                  value={resetMarkersText}
+                  onChange={(e) => {
+                    setSelectedProfileId("");
+                    setResetMarkersText(e.target.value);
+                  }}
+                  placeholder="$RESET"
+                />
+              </FormField>
+            </div>
+            <div className="min-w-0">
+              <FormField label={isVi ? "Tiền tố Metadata Ref" : "Metadata Ref Prefixes"}>
+                <Input
+                  className="w-full min-w-0"
+                  data-testid="p40-metadata-prefixes"
+                  value={metadataPrefixText}
+                  onChange={(e) => {
+                    setSelectedProfileId("");
+                    setMetadataPrefixText(e.target.value);
+                  }}
+                  placeholder="_USER_METADATA_"
+                />
+              </FormField>
+            </div>
+            <div className="min-w-0">
+              <FormField label={isVi ? "Thiếu Boundary dòng đầu" : "Missing Initial Boundary"}>
+                <Select
+                  controlSize="sm"
+                  className="w-full min-w-0 max-w-full"
+                  data-testid="p40-missing-boundary-select"
+                  value={missingBoundaryPolicy}
+                  onChange={(e) => {
+                    setSelectedProfileId("");
+                    setMissingBoundaryPolicy(
+                      e.target.value as
+                        | "require_explicit_policy"
+                        | "start_new_conversation"
+                        | "error",
+                    );
+                  }}
+                >
+                  <option value="require_explicit_policy">
+                    {isVi ? "Chặn (Yêu cầu chính sách rõ)" : "Block (Require explicit policy)"}
+                  </option>
+                  <option value="start_new_conversation">
+                    {isVi ? "Mở hội thoại mới tường minh" : "Start new conversation explicitly"}
+                  </option>
+                </Select>
+              </FormField>
+            </div>
           </div>
+
+          {/* No-code Custom Column & Alias Mapping Editor (CP02/CP03/CP04) */}
+          {showColumnMapper && (
+            <div
+              className="space-y-2 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5"
+              data-testid="p40-column-mapper"
+            >
+              <p className="text-[11px] font-semibold text-[var(--ve-text-primary)]">
+                {isVi
+                  ? "Ánh xạ cột & aliases (phân tách bằng dấu phẩy)"
+                  : "Column & Alias Mapping (comma-separated aliases)"}
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {CANONICAL_COLUMN_KEYS.map(({ key, label }) => (
+                  <div key={key} className="min-w-0">
+                    <FormField label={label}>
+                      <Input
+                        className="w-full min-w-0 font-mono text-[11px]"
+                        data-testid={`p40-colmap-${key}`}
+                        value={(columnMappings[key] ?? []).join(", ")}
+                        onChange={(e) => {
+                          setSelectedProfileId("");
+                          const aliases = e.target.value
+                            .split(",")
+                            .map((s) => s.trim())
+                            .filter(Boolean);
+                          setColumnMappings((prev) => ({ ...prev, [key]: aliases }));
+                        }}
+                      />
+                    </FormField>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </Card>
 
-        <Card className="space-y-3 p-4">
+        <Card className="min-w-0 space-y-3 overflow-hidden p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-semibold text-[var(--ve-text-primary)]">
+            <h3 className="min-w-0 font-semibold text-[var(--ve-text-primary)]">
               {isVi ? "3. No-code Metadata Schema" : "3. No-code Metadata Schema"}
             </h3>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <Button
                 size="sm"
                 variant="ghost"
@@ -784,89 +894,221 @@ export function IntegrationPrepPanel({
           </div>
 
           {!showJsonSchema ? (
-            <div className="space-y-2">
-              <div className="grid grid-cols-2 gap-2">
+            <div className="min-w-0 space-y-2.5">
+              <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
                 <Input
+                  className="w-full min-w-0"
                   value={schemaKey}
-                  onChange={(e) => setSchemaKey(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedSchemaId("");
+                    setSchemaKey(e.target.value);
+                  }}
                   placeholder="schema_key"
                 />
                 <Input
+                  className="w-full min-w-0"
                   value={schemaName}
-                  onChange={(e) => setSchemaName(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedSchemaId("");
+                    setSchemaName(e.target.value);
+                  }}
                   placeholder="Schema name"
                 />
               </div>
-              <div className="max-h-36 space-y-1.5 overflow-y-auto">
+
+              {/* Unclipped metadata fields list with nested object properties & array item type */}
+              <div className="space-y-2" data-testid="p40-metadata-fields-list">
                 {schemaFields.map((fld, idx) => (
-                  <div key={`${fld.name}-${idx}`} className="flex items-center gap-1.5">
-                    <Input
-                      className="flex-1"
-                      value={fld.name}
-                      onChange={(e) => {
-                        const copy = [...schemaFields];
-                        copy[idx] = { ...fld, name: e.target.value };
-                        setSchemaFields(copy);
-                      }}
-                    />
-                    <Select
-                      controlSize="sm"
-                      className="w-28"
-                      value={fld.field_type}
-                      onChange={(e) => {
-                        const copy = [...schemaFields];
-                        copy[idx] = {
-                          ...fld,
-                          field_type: e.target.value as MetadataFieldSpec["field_type"],
-                        };
-                        setSchemaFields(copy);
-                      }}
-                    >
-                      {METADATA_FIELD_TYPES.map((ft) => (
-                        <option key={ft} value={ft}>
-                          {ft}
-                        </option>
-                      ))}
-                    </Select>
-                    <label className="flex items-center gap-1 text-[11px]">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(fld.required)}
+                  <div
+                    key={`${fld.name}-${idx}`}
+                    className="space-y-1.5 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)]/50 p-2"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5 sm:flex-nowrap">
+                      <Input
+                        className="min-w-0 flex-1"
+                        data-testid={`p40-meta-field-name-${idx}`}
+                        value={fld.name}
                         onChange={(e) => {
+                          setSelectedSchemaId("");
                           const copy = [...schemaFields];
-                          copy[idx] = { ...fld, required: e.target.checked };
+                          copy[idx] = { ...fld, name: e.target.value };
                           setSchemaFields(copy);
                         }}
                       />
-                      req
-                    </label>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      aria-label="Remove field"
-                      onClick={() => setSchemaFields(schemaFields.filter((_, i) => i !== idx))}
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </Button>
+                      <Select
+                        controlSize="sm"
+                        className="w-28 shrink-0"
+                        data-testid={`p40-meta-field-type-${idx}`}
+                        value={fld.field_type}
+                        onChange={(e) => {
+                          setSelectedSchemaId("");
+                          const nextType = e.target.value as MetadataFieldSpec["field_type"];
+                          const copy = [...schemaFields];
+                          copy[idx] = {
+                            ...fld,
+                            field_type: nextType,
+                            properties: nextType === "object" ? (fld.properties ?? []) : [],
+                            items:
+                              nextType === "array"
+                                ? (fld.items ?? emptyMetadataField(`${fld.name}_item`))
+                                : null,
+                          };
+                          setSchemaFields(copy);
+                        }}
+                      >
+                        {METADATA_FIELD_TYPES.map((ft) => (
+                          <option key={ft} value={ft}>
+                            {ft}
+                          </option>
+                        ))}
+                      </Select>
+                      <label className="flex shrink-0 items-center gap-1 text-[11px]">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(fld.required)}
+                          onChange={(e) => {
+                            setSelectedSchemaId("");
+                            const copy = [...schemaFields];
+                            copy[idx] = { ...fld, required: e.target.checked };
+                            setSchemaFields(copy);
+                          }}
+                        />
+                        req
+                      </label>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Remove field ${fld.name}`}
+                        onClick={() => {
+                          setSelectedSchemaId("");
+                          setSchemaFields(schemaFields.filter((_, i) => i !== idx));
+                        }}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </Button>
+                    </div>
+
+                    {/* Nested Object properties editor (P40-AC10 No-code parity) */}
+                    {fld.field_type === "object" && (
+                      <div className="ml-3 space-y-1.5 border-l-2 border-[var(--ve-border-default)] pl-2.5">
+                        {(fld.properties ?? []).map((child, cIdx) => (
+                          <div key={`${child.name}-${cIdx}`} className="flex items-center gap-1.5">
+                            <Input
+                              className="min-w-0 flex-1 text-[11px]"
+                              value={child.name}
+                              onChange={(e) => {
+                                setSelectedSchemaId("");
+                                const copy = [...schemaFields];
+                                const props = [...(fld.properties ?? [])];
+                                props[cIdx] = { ...child, name: e.target.value };
+                                copy[idx] = { ...fld, properties: props };
+                                setSchemaFields(copy);
+                              }}
+                            />
+                            <Select
+                              controlSize="sm"
+                              className="w-24 shrink-0"
+                              value={child.field_type}
+                              onChange={(e) => {
+                                setSelectedSchemaId("");
+                                const copy = [...schemaFields];
+                                const props = [...(fld.properties ?? [])];
+                                props[cIdx] = {
+                                  ...child,
+                                  field_type: e.target.value as MetadataFieldSpec["field_type"],
+                                };
+                                copy[idx] = { ...fld, properties: props };
+                                setSchemaFields(copy);
+                              }}
+                            >
+                              {METADATA_FIELD_TYPES.map((ft) => (
+                                <option key={ft} value={ft}>
+                                  {ft}
+                                </option>
+                              ))}
+                            </Select>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              aria-label={`Remove nested ${child.name}`}
+                              onClick={() => {
+                                setSelectedSchemaId("");
+                                const copy = [...schemaFields];
+                                copy[idx] = {
+                                  ...fld,
+                                  properties: (fld.properties ?? []).filter((_, i) => i !== cIdx),
+                                };
+                                setSchemaFields(copy);
+                              }}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </Button>
+                          </div>
+                        ))}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          data-testid={`p40-add-nested-prop-${idx}`}
+                          onClick={() => {
+                            setSelectedSchemaId("");
+                            const copy = [...schemaFields];
+                            const props = [...(fld.properties ?? [])];
+                            props.push(emptyMetadataField(`prop_${props.length + 1}`));
+                            copy[idx] = { ...fld, properties: props };
+                            setSchemaFields(copy);
+                          }}
+                        >
+                          <Plus className="h-3 w-3" />
+                          {isVi ? "Thêm thuộc tính con" : "Add nested property"}
+                        </Button>
+                      </div>
+                    )}
+
+                    {/* Array item type selector (P40-AC10 No-code parity) */}
+                    {fld.field_type === "array" && (
+                      <div className="ml-3 flex items-center gap-2 border-l-2 border-[var(--ve-border-default)] pl-2.5 text-[11px]">
+                        <span className="text-[var(--ve-text-muted)]">
+                          {isVi ? "Kiểu phần tử mảng:" : "Array item type:"}
+                        </span>
+                        <Select
+                          controlSize="sm"
+                          className="w-28"
+                          value={fld.items?.field_type ?? "string"}
+                          onChange={(e) => {
+                            setSelectedSchemaId("");
+                            const copy = [...schemaFields];
+                            copy[idx] = {
+                              ...fld,
+                              items: {
+                                ...(fld.items ?? emptyMetadataField(`${fld.name}_item`)),
+                                field_type: e.target.value as MetadataFieldSpec["field_type"],
+                              },
+                            };
+                            setSchemaFields(copy);
+                          }}
+                        >
+                          {METADATA_FIELD_TYPES.map((ft) => (
+                            <option key={ft} value={ft}>
+                              {ft}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() =>
+                data-testid="p40-add-metadata-field"
+                onClick={() => {
+                  setSelectedSchemaId("");
                   setSchemaFields([
                     ...schemaFields,
-                    {
-                      name: `field_${schemaFields.length + 1}`,
-                      field_type: "string",
-                      required: false,
-                      nullable: false,
-                      has_default: false,
-                      description: "",
-                    },
-                  ])
-                }
+                    emptyMetadataField(`field_${schemaFields.length + 1}`),
+                  ]);
+                }}
               >
                 <Plus className="h-3 w-3" />
                 {isVi ? "Thêm trường metadata" : "Add metadata field"}
@@ -875,13 +1117,15 @@ export function IntegrationPrepPanel({
           ) : (
             <div className="space-y-2">
               <textarea
-                className="h-36 w-full rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] p-2 font-mono text-[11px]"
+                data-testid="p40-json-schema-textarea"
+                className="h-44 w-full rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] p-2 font-mono text-[11px]"
                 value={jsonSchemaText}
                 onChange={(e) => setJsonSchemaText(e.target.value)}
               />
               <Button
                 size="sm"
                 variant="secondary"
+                data-testid="p40-sync-json-to-visual"
                 onClick={() => syncJsonSchemaMutation.mutate("from_json_schema")}
               >
                 {isVi ? "Đồng bộ JSON → Visual" : "Sync JSON → Visual"}
@@ -891,15 +1135,15 @@ export function IntegrationPrepPanel({
         </Card>
       </div>
 
-      {/* Step 4 & 5: Compilation Preview, Conversation Grouping & Zero-Network Dry Payload */}
-      <Card className="space-y-3 p-4">
+      {/* Step 4 & 5: Compilation Preview, Traceability, Payload Mapping & Zero-Network Dry Preview */}
+      <Card className="min-w-0 space-y-3 overflow-hidden p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Layers className="h-4 w-4 text-[var(--ve-text-muted)]" />
+          <div className="flex min-w-0 items-center gap-2">
+            <Layers className="h-4 w-4 shrink-0 text-[var(--ve-text-muted)]" />
             <h3 className="font-semibold text-[var(--ve-text-primary)]">
               {isVi
-                ? "4. Biên dịch Hội thoại, Validation & Dry Payload Preview (0 Network)"
-                : "4. Conversation Compilation, Validation & Zero-Network Dry Payload"}
+                ? "4. Biên dịch Hội thoại, Traceability & Dry Payload Preview (0 Network)"
+                : "4. Conversation Compilation, Traceability & Zero-Network Dry Payload"}
             </h3>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -915,6 +1159,15 @@ export function IntegrationPrepPanel({
             </Button>
             {workingPayloadConfig && (
               <>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  data-testid="p40-toggle-payload-mapper"
+                  onClick={() => setShowPayloadMapper((v) => !v)}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  {isVi ? "Sửa Payload Map" : "Edit Payload Map"}
+                </Button>
                 <Button
                   size="sm"
                   variant="ghost"
@@ -946,6 +1199,115 @@ export function IntegrationPrepPanel({
             </Button>
           </div>
         </div>
+
+        {/* Visual Nested Target Payload Mapping Builder (CP08 No-code parity) */}
+        {showPayloadMapper && workingPayloadConfig && (
+          <div
+            className="space-y-2 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-3"
+            data-testid="p40-payload-mapper"
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-[var(--ve-text-primary)]">
+                {workingPayloadConfig.name} ({workingPayloadConfig.adapter_type})
+              </span>
+              <Button
+                size="sm"
+                variant="ghost"
+                data-testid="p40-add-payload-field"
+                onClick={() =>
+                  setWorkingPayloadConfig({
+                    ...workingPayloadConfig,
+                    field_mappings: [
+                      ...(workingPayloadConfig.field_mappings ?? []),
+                      {
+                        target_path: "metadata.custom_field",
+                        source_kind: "metadata_path",
+                        source_path: "language",
+                        value_type: "string",
+                        required: false,
+                        nullable: false,
+                        has_default: false,
+                      },
+                    ],
+                  })
+                }
+              >
+                <Plus className="h-3 w-3" />
+                {isVi ? "Thêm trường payload" : "Add payload field"}
+              </Button>
+            </div>
+            <div className="space-y-1.5">
+              {(workingPayloadConfig.field_mappings ?? []).map((fm, idx) => (
+                <div
+                  key={`${fm.target_path}-${idx}`}
+                  className="grid grid-cols-1 gap-1.5 sm:grid-cols-12"
+                >
+                  <Input
+                    className="font-mono text-[11px] sm:col-span-4"
+                    value={fm.target_path}
+                    placeholder="metadata.field"
+                    onChange={(e) => updatePayloadField(idx, { target_path: e.target.value })}
+                  />
+                  <Select
+                    controlSize="sm"
+                    className="w-full sm:col-span-3"
+                    value={fm.source_kind}
+                    onChange={(e) =>
+                      updatePayloadField(idx, {
+                        source_kind: e.target.value as PayloadFieldMapping["source_kind"],
+                      })
+                    }
+                  >
+                    {PAYLOAD_SOURCE_KINDS.map((sk) => (
+                      <option key={sk} value={sk}>
+                        {sk}
+                      </option>
+                    ))}
+                  </Select>
+                  <Input
+                    className="font-mono text-[11px] sm:col-span-3"
+                    value={fm.source_path ?? ""}
+                    placeholder="source_path"
+                    onChange={(e) => updatePayloadField(idx, { source_path: e.target.value || null })}
+                  />
+                  <div className="flex items-center justify-end gap-1 sm:col-span-2">
+                    <Select
+                      controlSize="sm"
+                      className="w-full"
+                      value={fm.value_type}
+                      onChange={(e) =>
+                        updatePayloadField(idx, {
+                          value_type: e.target.value as PayloadFieldMapping["value_type"],
+                        })
+                      }
+                    >
+                      {METADATA_FIELD_TYPES.map((ft) => (
+                        <option key={ft} value={ft}>
+                          {ft}
+                        </option>
+                      ))}
+                    </Select>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Remove payload mapping ${fm.target_path}`}
+                      onClick={() =>
+                        setWorkingPayloadConfig({
+                          ...workingPayloadConfig,
+                          field_mappings: (workingPayloadConfig.field_mappings ?? []).filter(
+                            (_, i) => i !== idx,
+                          ),
+                        })
+                      }
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {compilation && (
           <div className="space-y-3" data-testid="p40-compilation-summary">
@@ -995,7 +1357,7 @@ export function IntegrationPrepPanel({
                     <span className="font-mono font-semibold text-[var(--ve-text-primary)]">
                       {conv.conversation_key} — {conv.title}
                     </span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <SemanticBadge tone="neutral" variant="outline">
                         {conv.session_policy}
                       </SemanticBadge>
@@ -1007,10 +1369,28 @@ export function IntegrationPrepPanel({
                   </div>
                   <div className="mt-1.5 space-y-1 pl-2 text-[11px] text-[var(--ve-text-secondary)]">
                     {(conv.turns ?? []).map((trn) => (
-                      <div key={trn.turn_index} className="truncate">
-                        <span className="font-mono font-semibold">T{trn.turn_index}</span> (row{" "}
-                        {trn.source_row_number}):{" "}
-                        {String((trn.input_payload as Record<string, unknown>)?.text ?? "")}
+                      <div key={trn.turn_index} className="space-y-0.5">
+                        <div className="truncate">
+                          <span className="font-mono font-semibold">T{trn.turn_index}</span> (row{" "}
+                          {trn.source_row_number}):{" "}
+                          {String((trn.input_payload as Record<string, unknown>)?.text ?? "")}
+                        </div>
+                        {(trn.traceability_links?.length ?? 0) > 0 && (
+                          <div
+                            className="flex flex-wrap items-center gap-1 pl-3 text-[10px] text-[var(--ve-text-muted)]"
+                            data-testid={`p40-trace-links-${conv.conversation_key}-${trn.turn_index}`}
+                          >
+                            <Link2 className="h-3 w-3 shrink-0" />
+                            {(trn.traceability_links ?? []).map((lnk, li) => (
+                              <span
+                                key={li}
+                                className="rounded bg-[var(--ve-bg-subtle)] px-1.5 py-0.5 font-mono"
+                              >
+                                {lnk.rule_id} / {lnk.requirement_id} ({lnk.source_version})
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -1025,7 +1405,7 @@ export function IntegrationPrepPanel({
             className="rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-3"
             data-testid="p40-dry-preview-output"
           >
-            <div className="mb-1.5 flex items-center justify-between">
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold">
                 Target Payload Dry Preview ({dryPreview.session_placeholder})
               </span>
@@ -1048,7 +1428,7 @@ export function IntegrationPrepPanel({
         )}
 
         {(payloadMappingsQuery.data?.length ?? 0) > 0 && (
-          <div className="text-[11px] text-[var(--ve-text-muted)]">
+          <div className="truncate text-[11px] text-[var(--ve-text-muted)]">
             Saved Payload Mappings:{" "}
             {(payloadMappingsQuery.data ?? [])
               .map((m) => `${m.mapping_key}@v${m.version_number}`)
