@@ -2,6 +2,14 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 4.0 / 4.0.1 Closeout & Integration into `dev`] - 2026-12-23 (`dev`)
+
+### Acceptance Closeout & Merge (`VIEVALS-P04.0-CLOSEOUT-INTEGRATION`, `CL01–CL07`)
+- **Quyết định nghiệm thu độc lập:** **Phase 4.0 / 4.0.1: Conditional GO (local-first synthetic MVP)** tại audited feature HEAD `e32cabb268c5f6124c3ed5ee29e7d5ef9bc152cd` (bao gồm `CP01–CP10`, `P40-AC01–P40-AC33`, `R01–R07` / `IA400-01..05`, `H01–H06` / `IA402-01..05`, `F01–F03` / `IA403-01..02`, và các commit UI/branding của người dùng `0d7c3d0`, `ec3da7f`, `54b0811`). **Chờ independent integration audit; chưa production-ready.**
+- **Xác minh thực tế PostgreSQL 16.16 trước merge (`CL02`):** Chạy trên PG16 cô lập cả **populated `0005 → 0006`** (`24/24` bảng cũ khớp 100% row counts & SHA-256 digests, 4 bảng mới + FK hợp lệ) và **fresh `0001 → 0006`** (`28` bảng public, `alembic_version=0006_phase40_integration_prep`).
+- **Tích hợp vào `dev` (`CL04`):** Merge thường (`--no-ff`, giữ nguyên lịch sử) `feature/phase-4.0-qa-integration-preparation` (`e32cabb`) vào `dev` (`4fb825977d973e76987c82d4e3b64ee3a5224c4c`), không squash/rebase, không merge `main` (`da94b6e` bất biến).
+- **Bảo toàn ràng buộc & giới hạn:** Giữ nguyên nghiệm thu P0–P3, Phase 2 Conditional Acceptance & provider OCC debt (`update_provider`/`rotate_provider_key_encryption`), 161 baseline decisions, `GUX01–GUX08` (No-code First), `L01–L05`/`DR-04`/`DR-06` Pending, `L06` Verified (subject to regression), judge mặc định tắt, `$0` / 0 live cloud calls; chưa triển khai P4.1/P4.2/P5–P7 runtime.
+
 ## [Phase 4.0 — QA/QC Format & Integration Preparation] - 2026-12-23 (`feature/phase-4.0-qa-integration-preparation`)
 
 ### Added (`VIEVALS-P04.0`, `CP01–CP10`, `P40-AC01–P40-AC33`)
