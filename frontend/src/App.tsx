@@ -21,7 +21,7 @@ import { ProjectsView } from "./components/ProjectsView";
 import { ProvidersView } from "./components/ProvidersView";
 import { sceneBrandWordmark } from "./components/SceneToggle";
 import { TargetsView } from "./components/TargetsView";
-import { DropdownMenu, Select, SelectMenu, Tooltip } from "./components/ui";
+import { DropdownMenu, SelectMenu, Tooltip } from "./components/ui";
 import { messages, type Locale } from "./i18n/messages";
 import { useAppStore, type ThemeMode, type WorkspaceTabKind } from "./store/useAppStore";
 
@@ -304,29 +304,33 @@ export function App() {
           </div>
 
           <div className="relative flex items-center gap-2 text-xs">
-            <Select
-              controlSize="sm"
-              aria-label={t.language}
+            <SelectMenu
+              size="sm"
+              align="right"
+              ariaLabel={t.language}
               value={locale}
-              onChange={(e) => setLocale(e.target.value as Locale)}
-            >
-              <option value="vi">VI</option>
-              <option value="en">EN</option>
-            </Select>
-            <Select
-              controlSize="sm"
-              aria-label={t.theme}
+              onChange={(val) => setLocale(val as Locale)}
+              options={[
+                { value: "vi", label: "VI" },
+                { value: "en", label: "EN" },
+              ]}
+            />
+            <SelectMenu
+              size="sm"
+              align="right"
+              ariaLabel={t.theme}
               value={theme}
-              onChange={(e) => setTheme(e.target.value as ThemeMode)}
-            >
-              <option value="system">{t.themeSystem}</option>
-              <option value="light">{t.themeLight}</option>
-            </Select>
+              onChange={(val) => setTheme(val as ThemeMode)}
+              options={[
+                { value: "system", label: t.themeSystem },
+                { value: "light", label: t.themeLight },
+              ]}
+            />
             <button
               type="button"
               aria-label={t.notifications}
               onClick={() => setNotifOpen((v) => !v)}
-              className="rounded-md border border-[var(--ve-border-default)] p-1.5 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-subtle)]"
+              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] text-[var(--ve-text-muted)] shadow-[var(--ve-shadow-xs)] transition-colors duration-150 hover:border-[var(--ve-border-strong)] hover:bg-[var(--ve-bg-subtle)] hover:text-[var(--ve-text-primary)] focus-visible:border-[var(--ve-focus-ring)] focus-visible:shadow-[0_0_0_3px_var(--ve-brand-ring)] focus-visible:outline-2 focus-visible:outline-transparent"
             >
               <Bell className="h-4 w-4" />
             </button>

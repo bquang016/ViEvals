@@ -52,7 +52,7 @@ import {
   FormField,
   Input,
   ModalDialog,
-  Select,
+  SelectMenu,
   SemanticBadge,
   useToast,
 } from "./ui";
@@ -822,26 +822,27 @@ export function DatasetsView() {
           }
           return (
             <div onClick={(e) => e.stopPropagation()}>
-              <Select
-                controlSize="sm"
-                aria-label={`Status for ${c.external_case_key}`}
+              <SelectMenu
+                size="sm"
+                ariaLabel={`Status for ${c.external_case_key}`}
                 value={c.lifecycle_status}
-                onChange={(e) =>
+                onChange={(val) =>
                   updateCaseMutation.mutate({
                     caseId: c.id,
                     body: {
-                      lifecycle_status: e.target.value as "draft" | "ready" | "archived",
+                      lifecycle_status: val as "draft" | "ready" | "archived",
                       clear_persona: false,
                       clear_fixture: false,
                       expected_draft_revision: activeVersion?.draft_revision,
                     },
                   })
                 }
-              >
-                <option value="draft">draft</option>
-                <option value="ready">ready</option>
-                <option value="archived">archived</option>
-              </Select>
+                options={[
+                  { value: "draft", label: "draft" },
+                  { value: "ready", label: "ready" },
+                  { value: "archived", label: "archived" },
+                ]}
+              />
             </div>
           );
         },
@@ -1130,35 +1131,37 @@ export function DatasetsView() {
                           }}
                         />
                       </div>
-                      <Select
-                        controlSize="sm"
-                        aria-label="Filter lifecycle status"
+                      <SelectMenu
+                        size="sm"
+                        ariaLabel="Filter lifecycle status"
                         value={lifecycleFilter}
-                        onChange={(e) => {
-                          setLifecycleFilter(e.target.value);
+                        onChange={(val) => {
+                          setLifecycleFilter(val);
                           setPage(1);
                         }}
-                      >
-                        <option value="all">All statuses</option>
-                        <option value="ready">ready</option>
-                        <option value="draft">draft</option>
-                        <option value="archived">archived</option>
-                      </Select>
-                      <Select
-                        controlSize="sm"
-                        aria-label="Sort by"
+                        options={[
+                          { value: "all", label: "All statuses" },
+                          { value: "ready", label: "ready" },
+                          { value: "draft", label: "draft" },
+                          { value: "archived", label: "archived" },
+                        ]}
+                      />
+                      <SelectMenu
+                        size="sm"
+                        ariaLabel="Sort by"
                         value={`${sortBy}:${sortDir}`}
-                        onChange={(e) => {
-                          const [sb, sd] = e.target.value.split(":");
+                        onChange={(val) => {
+                          const [sb, sd] = val.split(":");
                           setSortBy(sb);
                           setSortDir(sd as "asc" | "desc");
                         }}
-                      >
-                        <option value="external_case_key:asc">Key (A-Z)</option>
-                        <option value="external_case_key:desc">Key (Z-A)</option>
-                        <option value="title:asc">Title (A-Z)</option>
-                        <option value="updated_at:desc">Recently Updated</option>
-                      </Select>
+                        options={[
+                          { value: "external_case_key:asc", label: "Key (A-Z)" },
+                          { value: "external_case_key:desc", label: "Key (Z-A)" },
+                          { value: "title:asc", label: "Title (A-Z)" },
+                          { value: "updated_at:desc", label: "Recently Updated" },
+                        ]}
+                      />
                       <Checkbox
                         label="Duplicates only"
                         className="items-center"
@@ -1294,19 +1297,21 @@ export function DatasetsView() {
                       Total: {casesQuery.data?.total ?? 0} case(s) · Page {page}
                     </span>
                     <div className="flex items-center gap-2">
-                      <Select
-                        controlSize="sm"
-                        aria-label="Page size"
+                      <SelectMenu
+                        size="sm"
+                        align="right"
+                        ariaLabel="Page size"
                         value={String(pageSize)}
-                        onChange={(e) => {
-                          setPageSize(Number(e.target.value));
+                        onChange={(val) => {
+                          setPageSize(Number(val));
                           setPage(1);
                         }}
-                      >
-                        <option value="25">25 / page</option>
-                        <option value="50">50 / page</option>
-                        <option value="100">100 / page</option>
-                      </Select>
+                        options={[
+                          { value: "25", label: "25 / page" },
+                          { value: "50", label: "50 / page" },
+                          { value: "100", label: "100 / page" },
+                        ]}
+                      />
                       <Button
                         size="sm"
                         variant="secondary"
@@ -1406,21 +1411,22 @@ export function DatasetsView() {
                       </Button>
                     </div>
 
-                    <FormField label="Dataset Default Persona" htmlFor="draft-default-persona">
-                      <Select
-                        id="draft-default-persona"
-                        aria-label="Dataset Default Persona"
+                    <FormField label="Dataset Default Persona">
+                      <SelectMenu
+                        size="md"
+                        ariaLabel="Dataset Default Persona"
                         disabled={isImmutable}
                         value={draftDefaultPersonaId}
-                        onChange={(e) => setDraftDefaultPersonaId(e.target.value)}
-                      >
-                        <option value="">None</option>
-                        {personas.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {`${p.name} (${p.persona_key} · v${p.version_number} · ${p.status})`}
-                          </option>
-                        ))}
-                      </Select>
+                        onChange={setDraftDefaultPersonaId}
+                        className="w-full"
+                        options={[
+                          { value: "", label: "None" },
+                          ...personas.map((p) => ({
+                            value: p.id,
+                            label: `${p.name} (${p.persona_key} · v${p.version_number} · ${p.status})`,
+                          })),
+                        ]}
+                      />
                     </FormField>
 
                     <VariableBuilder
@@ -1577,18 +1583,19 @@ export function DatasetsView() {
                         value={ruleTitle}
                         onChange={(e) => setRuleTitle(e.target.value)}
                       />
-                      <Select
-                        controlSize="sm"
-                        aria-label="Rule severity"
+                      <SelectMenu
+                        size="sm"
+                        ariaLabel="Rule severity"
                         value={ruleSeverity}
-                        onChange={(e) =>
-                          setRuleSeverity(e.target.value as "critical" | "major" | "minor")
+                        onChange={(val) =>
+                          setRuleSeverity(val as "critical" | "major" | "minor")
                         }
-                      >
-                        <option value="critical">critical</option>
-                        <option value="major">major</option>
-                        <option value="minor">minor</option>
-                      </Select>
+                        options={[
+                          { value: "critical", label: "critical" },
+                          { value: "major", label: "major" },
+                          { value: "minor", label: "minor" },
+                        ]}
+                      />
                       <Button
                         size="sm"
                         variant="secondary"
@@ -1677,19 +1684,21 @@ export function DatasetsView() {
             />
           </FormField>
           {personas.length > 0 && (
-            <FormField label="Default Persona (Optional)" htmlFor="ds-default-persona">
-              <Select
-                id="ds-default-persona"
+            <FormField label="Default Persona (Optional)">
+              <SelectMenu
+                size="md"
+                ariaLabel="Default Persona (Optional)"
                 value={dsDefaultPersonaId}
-                onChange={(e) => setDsDefaultPersonaId(e.target.value)}
-              >
-                <option value="">None</option>
-                {personas.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {`${p.name} (${p.persona_key} · v${p.version_number})`}
-                  </option>
-                ))}
-              </Select>
+                onChange={setDsDefaultPersonaId}
+                className="w-full"
+                options={[
+                  { value: "", label: "None" },
+                  ...personas.map((p) => ({
+                    value: p.id,
+                    label: `${p.name} (${p.persona_key} · v${p.version_number})`,
+                  })),
+                ]}
+              />
             </FormField>
           )}
           <div className="flex justify-end gap-2 pt-2">

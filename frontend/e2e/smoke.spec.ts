@@ -384,7 +384,8 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await expect(page.getByText("R-P31 v1 (critical)")).toBeVisible();
 
   // Select Dataset Default Persona & add Dataset Variables visually (string + null + nested object)
-  await page.getByLabel("Dataset Default Persona").selectOption({ index: 1 });
+  await page.getByRole("combobox", { name: "Dataset Default Persona" }).click();
+  await page.getByRole("option").nth(1).click();
   await page.getByTestId("add-dataset-var-btn").click();
   await page.getByTestId("dataset-vars-row-0-key").fill("currency");
   await page.getByTestId("dataset-vars-row-0-value").fill("VND");
@@ -606,7 +607,7 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
 
   // Demonstrate independent IT Helpdesk JSON target first (configurable #NEW_TICKET_SESSION, no FoodGo/Langfuse)
   await page.getByTestId("load-synthetic-helpdesk").click();
-  await expect(page.getByTestId("p40-sheet-select")).toHaveValue("Helpdesk Cases");
+  await expect(page.getByTestId("p40-sheet-select")).toContainText("Helpdesk Cases");
   await expect(page.getByTestId("p40-reset-markers")).toHaveValue("#NEW_TICKET_SESSION");
   await page.getByTestId("p40-preview-compile").click();
   await expect(page.getByTestId("p40-compilation-summary")).toContainText("1 conversations");
@@ -614,7 +615,7 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
 
   // Switch to Synthetic FoodGo 6-field workbook and verify full No-code editors (column map, nested metadata, payload map, traceability)
   await page.getByTestId("load-synthetic-foodgo").click();
-  await expect(page.getByTestId("p40-sheet-select")).toHaveValue("Test data");
+  await expect(page.getByTestId("p40-sheet-select")).toContainText("Test data");
   await page.getByTestId("p40-toggle-col-map").click();
   await expect(page.getByTestId("p40-column-mapper")).toBeVisible();
   await page.getByTestId("p40-toggle-col-map").click();
@@ -645,7 +646,8 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await page.getByTestId("p40-toggle-trace-builder").click();
   await expect(page.getByTestId("p40-trace-builder")).toBeVisible();
   await page.getByTestId("p40-add-trace-rule").click();
-  await page.getByTestId("p40-trace-scope-0").selectOption("flow");
+  await page.getByTestId("p40-trace-scope-0").click();
+  await page.getByRole("option", { name: "flow" }).click();
   await page.getByTestId("p40-trace-target-0").fill("recommendation_weather_o1");
   await page.getByTestId("p40-trace-rule-0").fill("RULE-UI-FLOW-01");
   await expect(page.getByTestId("p40-profile-dirty-badge")).toBeVisible();

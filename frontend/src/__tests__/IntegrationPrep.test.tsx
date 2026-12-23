@@ -240,7 +240,7 @@ describe("IntegrationPrepPanel (Phase 4.0 No-code First UI)", () => {
     fireEvent.click(loadBtn);
 
     const sheetSelect = await screen.findByTestId("p40-sheet-select");
-    expect((sheetSelect as HTMLSelectElement).value).toBe("Test data");
+    expect(sheetSelect).toHaveTextContent("Test data");
 
     fireEvent.click(screen.getByTestId("p40-preview-compile"));
     await screen.findByTestId("p40-compilation-summary");
@@ -464,7 +464,8 @@ describe("IntegrationPrepPanel (Phase 4.0 No-code First UI)", () => {
 
     // Select saved profile then edit secondary sheet aliases, add named precondition & trace rule
     const savedSelect = await screen.findByTestId("p40-saved-profile-select");
-    fireEvent.change(savedSelect, { target: { value: "saved-prof-1" } });
+    fireEvent.click(savedSelect);
+    fireEvent.click(await screen.findByRole("button", { name: /it_helpdesk_assistant_v1/i }));
 
     fireEvent.change(screen.getByTestId("p40-precond-sheets"), {
       target: { value: "CONTEXT_PROFILES, CUSTOM_CTX" },
@@ -479,7 +480,8 @@ describe("IntegrationPrepPanel (Phase 4.0 No-code First UI)", () => {
 
     fireEvent.click(screen.getByTestId("p40-toggle-trace-builder"));
     fireEvent.click(screen.getByTestId("p40-add-trace-rule"));
-    fireEvent.change(screen.getByTestId("p40-trace-scope-0"), { target: { value: "flow" } });
+    fireEvent.click(screen.getByTestId("p40-trace-scope-0"));
+    fireEvent.click(screen.getByRole("button", { name: "flow" }));
     fireEvent.change(screen.getByTestId("p40-trace-target-0"), { target: { value: "network_l1" } });
     fireEvent.change(screen.getByTestId("p40-trace-rule-0"), { target: { value: "IT-NOCODE-01" } });
 

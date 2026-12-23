@@ -23,7 +23,7 @@ import {
   Checkbox,
   FormField,
   Input,
-  Select,
+  SelectMenu,
   SemanticBadge,
   Textarea,
   UiIcon,
@@ -667,7 +667,7 @@ export function IntegrationPrepPanel({
       )}
 
       {/* Step 1: Multi-sheet Workbook Upload / Synthetic Loader */}
-      <Card className="min-w-0 space-y-3 overflow-hidden p-4">
+      <Card className="min-w-0 space-y-3 overflow-visible p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <UiIcon icon={FileSpreadsheet} size="md" className="text-[var(--ve-text-muted)]" />
@@ -728,19 +728,15 @@ export function IntegrationPrepPanel({
           {inspection && (
             <>
               <FormField label={isVi ? "Sheet đích" : "Target Sheet"}>
-                <Select
-                  controlSize="sm"
+                <SelectMenu
+                  size="sm"
                   className="w-44 max-w-full"
-                  data-testid="p40-sheet-select"
+                  ariaLabel={isVi ? "Sheet đích" : "Target Sheet"}
+                  testId="p40-sheet-select"
                   value={selectedSheet}
-                  onChange={(e) => setSelectedSheet(e.target.value)}
-                >
-                  {inspection.sheet_names.map((sn) => (
-                    <option key={sn} value={sn}>
-                      {sn}
-                    </option>
-                  ))}
-                </Select>
+                  onChange={setSelectedSheet}
+                  options={inspection.sheet_names.map((sn) => ({ value: sn, label: sn }))}
+                />
               </FormField>
               <FormField label={isVi ? "Dòng Header" : "Header Row"}>
                 <Input
@@ -764,7 +760,7 @@ export function IntegrationPrepPanel({
 
       {/* Step 2 & 3: Import Profile & No-code Metadata Schema (Responsive, zero overflow/clipping) */}
       <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-2">
-        <Card className="min-w-0 space-y-3 overflow-hidden p-4">
+        <Card className="min-w-0 space-y-3 overflow-visible p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               <h3 className="min-w-0 font-semibold text-[var(--ve-text-primary)]">
@@ -823,13 +819,13 @@ export function IntegrationPrepPanel({
           {(profilesQuery.data?.length ?? 0) > 0 && (
             <div className="min-w-0">
               <FormField label={isVi ? "Profile đã lưu" : "Saved Import Profiles"}>
-                <Select
-                  controlSize="sm"
+                <SelectMenu
+                  size="sm"
                   className="w-full min-w-0 max-w-full"
-                  data-testid="p40-saved-profile-select"
+                  ariaLabel={isVi ? "Profile đã lưu" : "Saved Import Profiles"}
+                  testId="p40-saved-profile-select"
                   value={selectedProfileId}
-                  onChange={(e) => {
-                    const id = e.target.value;
+                  onChange={(id) => {
                     setSelectedProfileId(id);
                     setProfileDirty(false);
                     const found = profilesQuery.data?.find((p) => p.id === id);
@@ -860,16 +856,17 @@ export function IntegrationPrepPanel({
                       );
                     }
                   }}
-                >
-                  <option value="">
-                    {isVi ? "-- Dùng cấu hình hiện tại --" : "-- Working config --"}
-                  </option>
-                  {(profilesQuery.data ?? []).map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.profile_key} (v{p.version_number}) — {p.name}
-                    </option>
-                  ))}
-                </Select>
+                  options={[
+                    {
+                      value: "",
+                      label: isVi ? "-- Dùng cấu hình hiện tại --" : "-- Working config --",
+                    },
+                    ...(profilesQuery.data ?? []).map((p) => ({
+                      value: p.id,
+                      label: `${p.profile_key} (v${p.version_number}) — ${p.name}`,
+                    })),
+                  ]}
+                />
               </FormField>
             </div>
           )}
@@ -918,28 +915,33 @@ export function IntegrationPrepPanel({
             </div>
             <div className="min-w-0">
               <FormField label={isVi ? "Thiếu Boundary dòng đầu" : "Missing Initial Boundary"}>
-                <Select
-                  controlSize="sm"
+                <SelectMenu
+                  size="sm"
                   className="w-full min-w-0 max-w-full"
-                  data-testid="p40-missing-boundary-select"
+                  ariaLabel={isVi ? "Thiếu Boundary dòng đầu" : "Missing Initial Boundary"}
+                  testId="p40-missing-boundary-select"
                   value={missingBoundaryPolicy}
-                  onChange={(e) => {
+                  onChange={(val) => {
                     markProfileEdited();
                     setMissingBoundaryPolicy(
-                      e.target.value as
-                        | "require_explicit_policy"
-                        | "start_new_conversation"
-                        | "error",
+                      val as "require_explicit_policy" | "start_new_conversation" | "error",
                     );
                   }}
-                >
-                  <option value="require_explicit_policy">
-                    {isVi ? "Chặn (Yêu cầu chính sách rõ)" : "Block (Require explicit policy)"}
-                  </option>
-                  <option value="start_new_conversation">
-                    {isVi ? "Mở hội thoại mới tường minh" : "Start new conversation explicitly"}
-                  </option>
-                </Select>
+                  options={[
+                    {
+                      value: "require_explicit_policy",
+                      label: isVi
+                        ? "Chặn (Yêu cầu chính sách rõ)"
+                        : "Block (Require explicit policy)",
+                    },
+                    {
+                      value: "start_new_conversation",
+                      label: isVi
+                        ? "Mở hội thoại mới tường minh"
+                        : "Start new conversation explicitly",
+                    },
+                  ]}
+                />
               </FormField>
             </div>
             <div className="min-w-0">
@@ -1125,26 +1127,28 @@ export function IntegrationPrepPanel({
               </div>
               {inlineTraceLinks.map((lnk, idx) => (
                 <div key={idx} className="grid grid-cols-1 gap-1.5 sm:grid-cols-12">
-                  <Select
-                    controlSize="sm"
+                  <SelectMenu
+                    size="sm"
                     className="w-full sm:col-span-2"
-                    data-testid={`p40-trace-scope-${idx}`}
+                    ariaLabel={`Traceability scope ${idx + 1}`}
+                    testId={`p40-trace-scope-${idx}`}
                     value={lnk.scope ?? "row"}
-                    onChange={(e) => {
+                    onChange={(val) => {
                       markProfileEdited();
                       const next = [...inlineTraceLinks];
                       next[idx] = {
                         ...lnk,
-                        scope: e.target.value as TraceabilityLinkSpec["scope"],
+                        scope: val as TraceabilityLinkSpec["scope"],
                       };
                       setInlineTraceLinks(next);
                     }}
-                  >
-                    <option value="row">row</option>
-                    <option value="conversation">conversation</option>
-                    <option value="flow">flow</option>
-                    <option value="global">global</option>
-                  </Select>
+                    options={[
+                      { value: "row", label: "row" },
+                      { value: "conversation", label: "conversation" },
+                      { value: "flow", label: "flow" },
+                      { value: "global", label: "global" },
+                    ]}
+                  />
                   <Input
                     className="font-mono text-[11px] sm:col-span-3"
                     data-testid={`p40-trace-target-${idx}`}
@@ -1200,7 +1204,7 @@ export function IntegrationPrepPanel({
           )}
         </Card>
 
-        <Card className="min-w-0 space-y-3 overflow-hidden p-4">
+        <Card className="min-w-0 space-y-3 overflow-visible p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               <h3 className="min-w-0 font-semibold text-[var(--ve-text-primary)]">
@@ -1282,14 +1286,15 @@ export function IntegrationPrepPanel({
                           setSchemaFields(copy);
                         }}
                       />
-                      <Select
-                        controlSize="sm"
+                      <SelectMenu
+                        size="sm"
                         className="w-28 shrink-0"
-                        data-testid={`p40-meta-field-type-${idx}`}
-                        value={fld.field_type}
-                        onChange={(e) => {
+                        ariaLabel={`Field type for ${fld.name}`}
+                        testId={`p40-meta-field-type-${idx}`}
+                        value={fld.field_type ?? "string"}
+                        onChange={(val) => {
                           setSelectedSchemaId("");
-                          const nextType = e.target.value as MetadataFieldSpec["field_type"];
+                          const nextType = val as MetadataFieldSpec["field_type"];
                           const copy = [...schemaFields];
                           copy[idx] = {
                             ...fld,
@@ -1302,13 +1307,11 @@ export function IntegrationPrepPanel({
                           };
                           setSchemaFields(copy);
                         }}
-                      >
-                        {METADATA_FIELD_TYPES.map((ft) => (
-                          <option key={ft} value={ft}>
-                            {ft}
-                          </option>
-                        ))}
-                      </Select>
+                        options={METADATA_FIELD_TYPES.map((ft) => ({
+                          value: ft ?? "string",
+                          label: ft ?? "string",
+                        }))}
+                      />
                       <Checkbox
                         label="req"
                         className="shrink-0 items-center"
@@ -1350,28 +1353,27 @@ export function IntegrationPrepPanel({
                                 setSchemaFields(copy);
                               }}
                             />
-                            <Select
-                              controlSize="sm"
+                            <SelectMenu
+                              size="sm"
                               className="w-24 shrink-0"
-                              value={child.field_type}
-                              onChange={(e) => {
+                              ariaLabel={`Nested type for ${child.name}`}
+                              value={child.field_type ?? "string"}
+                              onChange={(val) => {
                                 setSelectedSchemaId("");
                                 const copy = [...schemaFields];
                                 const props = [...(fld.properties ?? [])];
                                 props[cIdx] = {
                                   ...child,
-                                  field_type: e.target.value as MetadataFieldSpec["field_type"],
+                                  field_type: val as MetadataFieldSpec["field_type"],
                                 };
                                 copy[idx] = { ...fld, properties: props };
                                 setSchemaFields(copy);
                               }}
-                            >
-                              {METADATA_FIELD_TYPES.map((ft) => (
-                                <option key={ft} value={ft}>
-                                  {ft}
-                                </option>
-                              ))}
-                            </Select>
+                              options={METADATA_FIELD_TYPES.map((ft) => ({
+                                value: ft ?? "string",
+                                label: ft ?? "string",
+                              }))}
+                            />
                             <Button
                               size="sm"
                               variant="ghost"
@@ -1415,29 +1417,28 @@ export function IntegrationPrepPanel({
                         <span className="text-[var(--ve-text-muted)]">
                           {isVi ? "Kiểu phần tử mảng:" : "Array item type:"}
                         </span>
-                        <Select
-                          controlSize="sm"
+                        <SelectMenu
+                          size="sm"
                           className="w-28"
+                          ariaLabel={`Array item type for ${fld.name}`}
                           value={fld.items?.field_type ?? "string"}
-                          onChange={(e) => {
+                          onChange={(val) => {
                             setSelectedSchemaId("");
                             const copy = [...schemaFields];
                             copy[idx] = {
                               ...fld,
                               items: {
                                 ...(fld.items ?? emptyMetadataField(`${fld.name}_item`)),
-                                field_type: e.target.value as MetadataFieldSpec["field_type"],
+                                field_type: val as MetadataFieldSpec["field_type"],
                               },
                             };
                             setSchemaFields(copy);
                           }}
-                        >
-                          {METADATA_FIELD_TYPES.map((ft) => (
-                            <option key={ft} value={ft}>
-                              {ft}
-                            </option>
-                          ))}
-                        </Select>
+                          options={METADATA_FIELD_TYPES.map((ft) => ({
+                            value: ft ?? "string",
+                            label: ft ?? "string",
+                          }))}
+                        />
                       </div>
                     )}
                   </div>
@@ -1482,7 +1483,7 @@ export function IntegrationPrepPanel({
       </div>
 
       {/* Step 4 & 5: Compilation Preview, Traceability, Payload Mapping & Zero-Network Dry Preview */}
-      <Card className="min-w-0 space-y-3 overflow-hidden p-4">
+      <Card className="min-w-0 space-y-3 overflow-visible p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <UiIcon icon={Layers} size="md" className="text-[var(--ve-text-muted)]" />
@@ -1594,22 +1595,18 @@ export function IntegrationPrepPanel({
                     placeholder="metadata.field"
                     onChange={(e) => updatePayloadField(idx, { target_path: e.target.value })}
                   />
-                  <Select
-                    controlSize="sm"
+                  <SelectMenu
+                    size="sm"
                     className="w-full sm:col-span-3"
+                    ariaLabel={`Payload source kind ${idx + 1}`}
                     value={fm.source_kind}
-                    onChange={(e) =>
+                    onChange={(val) =>
                       updatePayloadField(idx, {
-                        source_kind: e.target.value as PayloadFieldMapping["source_kind"],
+                        source_kind: val as PayloadFieldMapping["source_kind"],
                       })
                     }
-                  >
-                    {PAYLOAD_SOURCE_KINDS.map((sk) => (
-                      <option key={sk} value={sk}>
-                        {sk}
-                      </option>
-                    ))}
-                  </Select>
+                    options={PAYLOAD_SOURCE_KINDS.map((sk) => ({ value: sk, label: sk }))}
+                  />
                   <Input
                     className="font-mono text-[11px] sm:col-span-3"
                     value={fm.source_path ?? ""}
@@ -1623,22 +1620,22 @@ export function IntegrationPrepPanel({
                       checked={Boolean(fm.required)}
                       onChange={(e) => updatePayloadField(idx, { required: e.target.checked })}
                     />
-                    <Select
-                      controlSize="sm"
+                    <SelectMenu
+                      size="sm"
+                      align="right"
                       className="w-full"
-                      value={fm.value_type}
-                      onChange={(e) =>
+                      ariaLabel={`Payload value type ${idx + 1}`}
+                      value={fm.value_type ?? "string"}
+                      onChange={(val) =>
                         updatePayloadField(idx, {
-                          value_type: e.target.value as PayloadFieldMapping["value_type"],
+                          value_type: val as PayloadFieldMapping["value_type"],
                         })
                       }
-                    >
-                      {METADATA_FIELD_TYPES.map((ft) => (
-                        <option key={ft} value={ft}>
-                          {ft}
-                        </option>
-                      ))}
-                    </Select>
+                      options={METADATA_FIELD_TYPES.map((ft) => ({
+                        value: ft ?? "string",
+                        label: ft ?? "string",
+                      }))}
+                    />
                     <Button
                       size="sm"
                       variant="ghost"

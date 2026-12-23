@@ -150,7 +150,7 @@ export function DropdownMenu({
         aria-controls={open ? menuId : undefined}
         onClick={() => setOpen((v) => !v)}
         onKeyDown={handleTriggerKeyDown}
-        className="inline-flex cursor-pointer items-center justify-center rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--ve-text-primary)] shadow-[var(--ve-shadow-xs)] transition-colors duration-150 hover:border-[var(--ve-border-strong)] hover:bg-[var(--ve-bg-subtle)]"
+        className="inline-flex h-8 cursor-pointer items-center justify-center rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] px-2.5 text-xs font-medium text-[var(--ve-text-primary)] shadow-[var(--ve-shadow-xs)] transition-colors duration-150 hover:border-[var(--ve-border-strong)] hover:bg-[var(--ve-bg-subtle)] focus-visible:border-[var(--ve-focus-ring)] focus-visible:shadow-[0_0_0_3px_var(--ve-brand-ring)] focus-visible:outline-2 focus-visible:outline-transparent"
       >
         {trigger}
       </button>
@@ -183,7 +183,7 @@ export function DropdownMenu({
               className={cn(
                 "flex w-full cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition-colors duration-100 focus-visible:bg-[var(--ve-bg-muted)] focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50",
                 item.danger
-                  ? "text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                  ? "text-[var(--ve-danger-text)] hover:bg-[var(--ve-danger-bg)]"
                   : "text-[var(--ve-text-primary)] hover:bg-[var(--ve-bg-muted)]",
               )}
             >
