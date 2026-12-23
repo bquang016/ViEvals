@@ -2,6 +2,14 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 3 Closeout & Integration into `dev`] - 2026-12-23 (`dev`)
+
+### Acceptance Closeout & Merge (`VIEVALS-P03-CLOSEOUT-INTEGRATION`, `C01–C05`, `CL-AC01–CL-AC06`)
+- **Quyết định nghiệm thu độc lập:** **Phase 3: GO (local-first MVP)** tại audited feature HEAD `5384355ca721bcd032856ab2f391d8d0c4362fe8` (`H01–H03 PASS`, `IA321-01` & `IA321-02` resolved). **Chưa production-ready.**
+- **Tích hợp vào `dev`:** Merge thường (`--no-ff`, không squash/rewrite lịch sử) `feature/phase-3-dataset-management` (`5384355`) vào `dev` (`e0d5a8ccd4238fdd184b7b74f5a16f2663f8b177`), bảo toàn nguyên vẹn mọi thay đổi độc lập trên `dev` (bao gồm single-screen login redesign, nordic christmas scene & brand assets tại `8ed8b2e`).
+- **Bảo toàn ràng buộc & giới hạn:** Giữ nguyên `P3-AC01–P3-AC19`, original `P31-AC01–P31-AC20`, `GUX01–GUX08` (No-code First, Code Optional), **Phase 2 Conditional Acceptance** (single-user local MVP) cùng technical debt OCC bắt buộc xử lý trước multi-user/live cloud (`update_provider`/`rotate_provider_key_encryption`), `L01–L05`/`DR-04`/`DR-06` Pending, `L06` Verified (subject to regression), `$0` / 0 live cloud calls.
+- **Xác minh sau tích hợp:** Chạy lại toàn bộ quality gates trên candidate `dev` trước khi push (`scripts/verify_phase1.ps1`, PG16 migration `0001→0005`, benchmark 100/1000, Playwright Dev & Prod Preview E2E, docs/secret/dist scans), đóng gói audit ZIP sanitized ngoài repo có `MANIFEST_SHA256.json`; chờ independent verification bởi ChatGPT trước khi lập kế hoạch Phase 4.
+
 ## [Phase 3.2.1 Hotfix — Type-Aware Metadata Equality & JSONL Conflict Guard] - 2026-12-23 (`feature/phase-3-dataset-management`)
 
 ### Targeted Hotfix (`VIEVALS-P03.2.1-HOTFIX`, `IA321-01–IA321-02`, `H01–H03`)

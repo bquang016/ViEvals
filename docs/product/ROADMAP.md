@@ -1,7 +1,13 @@
 # ViEvals — Product & Delivery Roadmap (Phase 0–9)
 
-> **Phiên bản:** 1.0 (Phase 0 Baseline)  
-> **Tham chiếu quyết định:** `P12`, `P15`, `FIN09–FIN25`, `RES01–RES10`.  
+> **Phiên bản:** 1.1 (Cập nhật trạng thái thực thi sau Phase 3 Closeout — giữ nguyên baseline Phase 0)  
+> **Tham chiếu quyết định:** `P12`, `P15`, `FIN09–FIN25`, `RES01–RES10`, `GUX01–GUX08`.  
+> **Trạng thái tiến độ trên `dev` (2026-12-23):**
+> - **P0 / P0.1:** Accepted.
+> - **P1 / P1 Remediation:** Accepted & tích hợp trên `dev` (`L06` Verified subject to regression).
+> - **P2 & P2.1 UI Kit:** **P2 Conditionally Accepted** (single-user local MVP, chưa production-ready; technical debt OCC bắt buộc xử lý trước multi-user/live cloud tại `update_provider`/`rotate_provider_key_encryption`) & **P2.1 Accepted**, tích hợp trên `dev` (`2ddefac` → `8ed8b2e`).
+> - **P3 (3.0 / 3.1 / 3.2 / 3.2.1 / 3.2.1-HOTFIX):** **Independent Audit GO (local-first MVP)** tại audited feature HEAD `5384355` (`H01–H03 PASS`, `IA321-01/02 resolved`; giữ `P31-AC01–P31-AC20`, `GUX01–GUX08`), đã tích hợp vào `dev` (`e0d5a8c`, chờ independent verification bởi ChatGPT; **chưa production-ready**; `$0` / 0 live cloud calls; `L01–L05`/`DR-04`/`DR-06` giữ Pending).
+> - **P4 (Execution Engine & Workers):** Bước tiếp theo (chỉ bắt đầu lập kế hoạch sau khi ChatGPT hoàn tất independent verification gói tích hợp Phase 3).
 > **Lưu ý:** Lộ trình dưới đây định nghĩa thứ tự phụ thuộc kỹ thuật và mốc nghiệm thu; khung thời gian cụ thể tuân theo lịch trình OJT/mentor thực tế và không tự động chuyển phase khi chưa có phê duyệt của người dùng (`FIN22`).
 
 ---
