@@ -20,7 +20,7 @@ from typing import Any, Literal
 import openpyxl
 from pydantic import BaseModel, ConfigDict, Field
 
-from vieval_core.dataset_variables import compute_case_input_fingerprint
+from vieval_core.dataset_variables import compute_case_input_fingerprint, json_semantic_equal
 
 ImportFormat = Literal["xlsx", "csv", "json", "jsonl"]
 
@@ -284,7 +284,11 @@ def _extract_tabular_csv(raw_bytes: bytes) -> tuple[list[str], list[tuple[int, d
 def _extract_json_or_jsonl(
     raw_bytes: bytes, fmt: Literal["json", "jsonl"]
 ) -> tuple[
-    list[str], list[tuple[int, dict[str, Any]]], str | None, dict[str, Any] | None, str | None
+    list[str],
+    list[tuple[int, dict[str, Any]]],
+    str | None,
+    dict[str, Any] | None,
+    list[ImportRowError],
 ]:
     try:
         text = raw_bytes.decode("utf-8-sig")
@@ -299,7 +303,7 @@ def _extract_json_or_jsonl(
     seen_cols: set[str] = set()
     default_persona_ref: str | None = None
     dataset_variables: dict[str, Any] | None = None
-    dataset_vars_err: str | None = None
+    meta_errors: list[ImportRowError] = []
 
     if fmt == "json":
         try:
@@ -319,7 +323,14 @@ def _extract_json_or_jsonl(
                 if isinstance(raw_dv, dict):
                     dataset_variables = dict(raw_dv)
                 else:
-                    dataset_vars_err = "Field 'dataset_variables' must be a JSON object."
+                    meta_errors.append(
+                        ImportRowError(
+                            row_number=1,
+                            field="dataset_variables",
+                            code="INVALID_JSON_FIELD",
+                            message="Field 'dataset_variables' must be a JSON object.",
+                        )
+                    )
         elif isinstance(parsed, list):
             items = parsed
         else:
@@ -341,7 +352,7 @@ def _extract_json_or_jsonl(
                     seen_cols.add(k)
                     detected_cols.append(k)
             records.append((idx, item))
-        return detected_cols, records, default_persona_ref, dataset_variables, dataset_vars_err
+        return detected_cols, records, default_persona_ref, dataset_variables, meta_errors
 
     for line_no, raw_line in enumerate(text.splitlines(), start=1):
         line = raw_line.strip()
@@ -363,20 +374,58 @@ def _extract_json_or_jsonl(
         if item.get("__dataset_meta__") is True:
             raw_dp = item.get("default_persona_ref") or item.get("dataset_default_persona_ref")
             if isinstance(raw_dp, str) and raw_dp.strip():
-                default_persona_ref = raw_dp.strip()
+                cand_dp = raw_dp.strip()
+                if default_persona_ref is None:
+                    default_persona_ref = cand_dp
+                elif default_persona_ref != cand_dp:
+                    meta_errors.append(
+                        ImportRowError(
+                            row_number=line_no,
+                            field="dataset_default_persona_ref",
+                            code="CONFLICTING_DEFAULT_PERSONA_REF",
+                            message=(
+                                f"Conflicting default_persona_ref '{cand_dp}' in "
+                                f"__dataset_meta__ (previously '{default_persona_ref}')."
+                            ),
+                        )
+                    )
             if "dataset_variables" in item:
                 raw_dv = item.get("dataset_variables")
-                if isinstance(raw_dv, dict):
-                    dataset_variables = dict(raw_dv)
+                if not isinstance(raw_dv, dict):
+                    meta_errors.append(
+                        ImportRowError(
+                            row_number=line_no,
+                            field="dataset_variables",
+                            code="INVALID_JSON_FIELD",
+                            message=(
+                                "Field 'dataset_variables' in __dataset_meta__ "
+                                "must be a JSON object."
+                            ),
+                        )
+                    )
                 else:
-                    dataset_vars_err = "Field 'dataset_variables' must be a JSON object."
+                    cand_dv = dict(raw_dv)
+                    if dataset_variables is None:
+                        dataset_variables = cand_dv
+                    elif not json_semantic_equal(dataset_variables, cand_dv):
+                        meta_errors.append(
+                            ImportRowError(
+                                row_number=line_no,
+                                field="dataset_variables",
+                                code="CONFLICTING_DATASET_VARIABLES",
+                                message=(
+                                    "Conflicting 'dataset_variables' metadata across "
+                                    "__dataset_meta__ records in JSONL."
+                                ),
+                            )
+                        )
             continue
         for k in item:
             if k not in seen_cols:
                 seen_cols.add(k)
                 detected_cols.append(k)
         records.append((line_no, item))
-    return detected_cols, records, default_persona_ref, dataset_variables, dataset_vars_err
+    return detected_cols, records, default_persona_ref, dataset_variables, meta_errors
 
 
 def _parse_json_field(
@@ -510,7 +559,7 @@ def parse_and_validate_import(
     payload_sha256 = hashlib.sha256(raw_bytes).hexdigest()
     default_persona_ref: str | None = None
     dataset_variables: dict[str, Any] | None = None
-    top_ds_vars_err: str | None = None
+    meta_errors: list[ImportRowError] = []
 
     if fmt == "xlsx":
         detected_cols, raw_records = _extract_tabular_xlsx(raw_bytes)
@@ -522,22 +571,15 @@ def parse_and_validate_import(
             raw_records,
             default_persona_ref,
             dataset_variables,
-            top_ds_vars_err,
+            meta_errors,
         ) = _extract_json_or_jsonl(raw_bytes, fmt)
 
     applied_mapping, warnings = _resolve_column_mapping(detected_cols, column_mapping)
     row_errors: list[ImportRowError] = []
     invalid_row_numbers: set[int] = set()
-    if top_ds_vars_err:
-        invalid_row_numbers.add(1)
-        row_errors.append(
-            ImportRowError(
-                row_number=1,
-                field="dataset_variables",
-                code="INVALID_JSON_FIELD",
-                message=top_ds_vars_err,
-            )
-        )
+    for merr in meta_errors:
+        invalid_row_numbers.add(merr.row_number)
+        row_errors.append(merr)
 
     grouped_cases: dict[str, dict[str, Any]] = {}
     ordered_keys: list[str] = []
@@ -635,7 +677,7 @@ def parse_and_validate_import(
                 continue
             if dataset_variables is None:
                 dataset_variables = parsed_ds_vars
-            elif dataset_variables != parsed_ds_vars:
+            elif not json_semantic_equal(dataset_variables, parsed_ds_vars):
                 invalid_row_numbers.add(row_no)
                 row_errors.append(
                     ImportRowError(

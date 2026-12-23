@@ -18,6 +18,30 @@ _EXACT_PLACEHOLDER_PATTERN = re.compile(r"^\{\{\s*([a-zA-Z_][a-zA-Z0-9_.-]*)\s*\
 _MAX_RESOLUTION_DEPTH = 8
 
 
+def json_semantic_equal(left: Any, right: Any) -> bool:
+    """Type-aware JSON semantic equality (distinguishes bool vs int/float recursively).
+
+    Ignores object key ordering while preventing Python's `True == 1` / `False == 0` coercion.
+    """
+    if left is None or right is None:
+        return left is right
+    if isinstance(left, bool) or isinstance(right, bool):
+        return type(left) is type(right) and left is right
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        return left == right
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        if len(left) != len(right) or left.keys() != right.keys():
+            return False
+        return all(json_semantic_equal(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        if len(left) != len(right):
+            return False
+        return all(json_semantic_equal(a, b) for a, b in zip(left, right, strict=True))
+    return bool(left == right)
+
+
 class VariableResolutionResult(BaseModel):
     """Result of deterministic placeholder resolution preview for text/JSON inputs."""
 

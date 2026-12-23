@@ -2,6 +2,12 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 3.2.1 Hotfix — Type-Aware Metadata Equality & JSONL Conflict Guard] - 2026-12-23 (`feature/phase-3-dataset-management`)
+
+### Targeted Hotfix (`VIEVALS-P03.2.1-HOTFIX`, `IA321-01–IA321-02`, `H01–H03`)
+- **`H01` (`IA321-01` — Type-Aware JSON Semantic Equality):** Bổ sung `json_semantic_equal` dùng chung trong `vieval_core.dataset_variables` phân biệt đệ quy `bool` vs `int`/`float` (`true` ≠ `1`, `false` ≠ `0`, kể cả nested objects/arrays, độc lập thứ tự key), áp dụng đồng bộ cho Core conflict detection, API preview diff (`changed` keys) và commit conflict (`409 DATASET_VARIABLES_CONFLICT`).
+- **`H02` (`IA321-02` — Repeated JSONL `__dataset_meta__` Conflict Detection):** Chặn silent last-wins khi JSONL chứa nhiều record `__dataset_meta__` mâu thuẫn (`dataset_variables` hoặc `default_persona_ref`), báo lỗi rõ `row_number`/`code` và chặn cấp `preview_token`, trong khi vẫn hỗ trợ metadata trùng khớp hoàn toàn và file legacy.
+
 ## [Phase 3.2.1 — Final Data Integrity Patch] - 2026-12-23 (`feature/phase-3-dataset-management`)
 
 ### Targeted Data Integrity Remediation (`VIEVALS-P03.2.1`, `IA32-01–IA32-03`, `T01–T05`)

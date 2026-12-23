@@ -18,6 +18,7 @@ from vieval_core.dataset_variables import (
     SuiteFilterQuery,
     compute_case_input_fingerprint,
     evaluate_suite_filter,
+    json_semantic_equal,
     resolve_placeholders,
 )
 
@@ -301,6 +302,70 @@ def test_p321_t01_ia32_01_dataset_variables_roundtrip_all_formats_empty_vs_absen
     raw_absent, _, _ = export_dataset_cases(cases, fmt=fmt, dataset_variables=None)
     parsed_absent = parse_and_validate_import(raw_bytes=raw_absent, fmt=fmt)
     assert parsed_absent.dataset_variables is None
+
+
+def test_p321_hotfix_h01_h02_type_aware_equality_and_jsonl_meta_conflicts() -> None:
+    """H01 (IA321-01) & H02 (IA321-02): bool vs int conflict & repeated JSONL __dataset_meta__."""
+    # Direct helper checks
+    assert json_semantic_equal({"enabled": True}, {"enabled": 1}) is False
+    assert json_semantic_equal({"enabled": False}, {"enabled": 0}) is False
+    assert json_semantic_equal({"nested": [True, {"k": False}]}, {"nested": [1, {"k": 0}]}) is False
+    assert json_semantic_equal({"a": 1, "b": True}, {"b": True, "a": 1}) is True
+    assert json_semantic_equal({"n": 1}, {"n": 1.0}) is True
+
+    # H01 CSV repro: enabled=true vs enabled=1 MUST trigger CONFLICTING_DATASET_VARIABLES
+    csv_bool_int = (
+        b"external_case_key,title,dataset_variables,turn_index,input_type,input_payload\n"
+        b'C1,Bool row,"{""enabled"": true}",1,text,hi\n'
+        b'C2,Int row,"{""enabled"": 1}",1,text,hello\n'
+    )
+    parsed_csv = parse_and_validate_import(raw_bytes=csv_bool_int, fmt="csv")
+    assert any(e.code == "CONFLICTING_DATASET_VARIABLES" for e in parsed_csv.row_errors)
+
+    # Benign identical metadata with different key order succeeds with 0 errors
+    csv_benign = (
+        b"external_case_key,title,dataset_variables,turn_index,input_type,input_payload\n"
+        b'C1,Row1,"{""a"": 1, ""enabled"": true}",1,text,hi\n'
+        b'C2,Row2,"{""enabled"": true, ""a"": 1}",1,text,hello\n'
+    )
+    parsed_benign = parse_and_validate_import(raw_bytes=csv_benign, fmt="csv")
+    assert parsed_benign.invalid_row_count == 0
+    assert parsed_benign.valid_case_count == 2
+
+    # H02 JSONL repro: two conflicting __dataset_meta__ lines MUST NOT silently last-wins
+    case_line = (
+        '{"external_case_key": "J1", "title": "T1", '
+        '"turns": [{"turn_index": 1, "input_type": "text", "input_payload": {"text": "hi"}}]}'
+    )
+    jsonl_conflict = "\n".join(
+        [
+            '{"__dataset_meta__": true, "dataset_variables": {"currency": "VND"}, '
+            '"default_persona_ref": "buyer@v1"}',
+            '{"__dataset_meta__": true, "dataset_variables": {"currency": "USD"}, '
+            '"default_persona_ref": "seller@v1"}',
+            case_line,
+        ]
+    ).encode("utf-8")
+    parsed_jsonl = parse_and_validate_import(raw_bytes=jsonl_conflict, fmt="jsonl")
+    codes = {(e.row_number, e.code) for e in parsed_jsonl.row_errors}
+    assert (2, "CONFLICTING_DATASET_VARIABLES") in codes
+    assert (2, "CONFLICTING_DEFAULT_PERSONA_REF") in codes
+
+    # H02 benign identical repeated __dataset_meta__ lines succeed cleanly
+    jsonl_identical = "\n".join(
+        [
+            '{"__dataset_meta__": true, "dataset_variables": {"currency": "VND", "flag": false}, '
+            '"default_persona_ref": "buyer@v1"}',
+            '{"__dataset_meta__": true, "dataset_variables": {"flag": false, "currency": "VND"}, '
+            '"default_persona_ref": "buyer@v1"}',
+            case_line.replace("J1", "J2"),
+        ]
+    ).encode("utf-8")
+    parsed_ident = parse_and_validate_import(raw_bytes=jsonl_identical, fmt="jsonl")
+    assert parsed_ident.invalid_row_count == 0
+    assert parsed_ident.valid_case_count == 1
+    assert parsed_ident.dataset_variables == {"currency": "VND", "flag": False}
+    assert parsed_ident.default_persona_ref == "buyer@v1"
 
 
 @pytest.mark.parametrize("fmt", ["xlsx", "csv", "json", "jsonl"])

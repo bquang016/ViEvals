@@ -71,6 +71,7 @@ from vieval_core.dataset_import import (
 from vieval_core.dataset_variables import (
     compute_case_input_fingerprint,
     compute_dataset_content_hash,
+    json_semantic_equal,
     resolve_placeholders,
 )
 
@@ -2079,14 +2080,15 @@ def preview_dataset_import(
             "explicit confirmation (overwrite_default or keep_existing) is required before commit."
         )
 
-    # Dataset-level variables metadata diff & conflict detection (T01 / T02 / IA32-01)
+    # Dataset-level variables metadata diff & conflict detection (T01 / T02 / H01 / H02)
     current_ds_vars = _json_loads_dict(dv.variables_json)
     imported_ds_vars = preview.dataset_variables
+    dp_metadata_invalid = any(e.field == "dataset_default_persona_ref" for e in preview.row_errors)
     ds_vars_metadata_invalid = any(e.field == "dataset_variables" for e in preview.row_errors)
     dataset_variables_conflict = bool(
         imported_ds_vars is not None
         and bool(current_ds_vars)
-        and imported_ds_vars != current_ds_vars
+        and not json_semantic_equal(imported_ds_vars, current_ds_vars)
     )
     ds_vars_diff: dict[str, list[str]] = {}
     if imported_ds_vars is not None:
@@ -2096,7 +2098,9 @@ def preview_dataset_import(
             "added": sorted(imp_keys - cur_keys),
             "removed": sorted(cur_keys - imp_keys),
             "changed": sorted(
-                k for k in (imp_keys & cur_keys) if imported_ds_vars[k] != current_ds_vars[k]
+                k
+                for k in (imp_keys & cur_keys)
+                if not json_semantic_equal(imported_ds_vars[k], current_ds_vars[k])
             ),
         }
     if dataset_variables_conflict:
@@ -2109,7 +2113,12 @@ def preview_dataset_import(
     total_invalid_rows = preview.invalid_row_count + len(extra_invalid_rows)
     preview_token: str | None = None
     expires_at: datetime | None = None
-    if resolved_valid_payloads and not dp_unresolved and not ds_vars_metadata_invalid:
+    if (
+        resolved_valid_payloads
+        and not dp_unresolved
+        and not dp_metadata_invalid
+        and not ds_vars_metadata_invalid
+    ):
         raw_token = f"imp_{secrets.token_urlsafe(32)}"
         token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
         mapping_hash = hashlib.sha256(
@@ -2265,7 +2274,7 @@ def commit_dataset_import(
                 rule_version_ids=[],
             )
 
-    # Validate dataset_variables policy BEFORE consuming token (T01 / T02 / IA32-01)
+    # Validate dataset_variables policy BEFORE consuming token (T01 / T02 / H01)
     has_imported_ds_vars = bool(summary_meta.get("has_imported_dataset_variables"))
     imported_ds_vars = summary_meta.get("imported_dataset_variables")
     current_ds_vars = _json_loads_dict(dv.variables_json)
@@ -2273,7 +2282,7 @@ def commit_dataset_import(
         has_imported_ds_vars
         and isinstance(imported_ds_vars, dict)
         and bool(current_ds_vars)
-        and imported_ds_vars != current_ds_vars
+        and not json_semantic_equal(imported_ds_vars, current_ds_vars)
         and payload.dataset_variables_policy == "apply_if_unset"
     ):
         raise AppError(

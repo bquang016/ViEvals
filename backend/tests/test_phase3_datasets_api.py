@@ -1218,3 +1218,80 @@ def test_p321_t01_t02_t04_dataset_variables_4format_roundtrip_conflict_and_seman
     assert com_leg.status_code == 200
     assert com_leg.json()["dataset_variables"]["currency"] == "VND"
     assert com_leg.json()["dataset_variables"]["existing_only"] == 1
+
+
+def test_p321_hotfix_h01_h02_api_bool_vs_int_conflict_and_jsonl_meta_block(
+    client: TestClient,
+) -> None:
+    """H01/H02 API regression: bool vs int triggers preview diff + 409 commit conflict;
+    conflicting repeated JSONL __dataset_meta__ blocks preview_token issuance."""
+    seed_user(client, username="h01user", email="h01@example.com", password="H01Pass!123")
+    csrf = login_client(client, username="h01user", password="H01Pass!123")
+    proj = client.post(
+        "/api/v1/projects",
+        json={"name": "Hotfix Proj", "slug": "hotfix-proj"},
+        headers=_headers(csrf),
+    ).json()
+
+    # Target dataset has enabled=True and nested flag=False
+    ds = client.post(
+        f"/api/v1/projects/{proj['id']}/datasets",
+        json={
+            "name": "Typed Conflict DS",
+            "variables": {"enabled": True, "nested": {"flag": False}},
+        },
+        headers=_headers(csrf),
+    ).json()
+
+    # Import JSON with enabled=1 and nested.flag=0 -> MUST flag conflict & both changed keys!
+    imp_json = (
+        b'{"dataset_variables": {"enabled": 1, "nested": {"flag": 0}}, '
+        b'"cases": [{"external_case_key": "H01-C1", "title": "T1", '
+        b'"turns": [{"turn_index": 1, "input_type": "text", "input_payload": {"text": "hi"}}]}]}'
+    )
+    prev = client.post(
+        f"/api/v1/datasets/{ds['id']}/import/preview",
+        json={"format": "json", "content_base64": base64.b64encode(imp_json).decode("ascii")},
+        headers=_headers(csrf),
+    ).json()
+    assert prev["dataset_variables_conflict"] is True
+    assert prev["dataset_variables_action_required"] is True
+    assert prev["dataset_variables_diff"]["changed"] == ["enabled", "nested"]
+
+    # Default policy MUST reject with 409 DATASET_VARIABLES_CONFLICT without burning token
+    rej = client.post(
+        f"/api/v1/datasets/{ds['id']}/import/commit",
+        json={"preview_token": prev["preview_token"], "confirm_valid_rows_only": True},
+        headers=_headers(csrf),
+    )
+    assert rej.status_code == 409
+    assert rej.json()["error"]["code"] == "DATASET_VARIABLES_CONFLICT"
+
+    # Explicit overwrite_variables succeeds with same token and persists exact int types
+    ok = client.post(
+        f"/api/v1/datasets/{ds['id']}/import/commit",
+        json={
+            "preview_token": prev["preview_token"],
+            "confirm_valid_rows_only": True,
+            "dataset_variables_policy": "overwrite_variables",
+        },
+        headers=_headers(csrf),
+    )
+    assert ok.status_code == 200
+    assert ok.json()["dataset_variables"]["enabled"] == 1
+    assert type(ok.json()["dataset_variables"]["enabled"]) is int
+
+    # H02: Conflicting repeated JSONL __dataset_meta__ MUST NOT issue a preview_token
+    bad_jsonl = (
+        b'{"__dataset_meta__": true, "dataset_variables": {"currency": "VND"}}\n'
+        b'{"__dataset_meta__": true, "dataset_variables": {"currency": "USD"}}\n'
+        b'{"external_case_key": "H02-C1", "title": "T", '
+        b'"turns": [{"turn_index": 1, "input_type": "text", "input_payload": {"text": "hi"}}]}\n'
+    )
+    prev_bad = client.post(
+        f"/api/v1/datasets/{ds['id']}/import/preview",
+        json={"format": "jsonl", "content_base64": base64.b64encode(bad_jsonl).decode("ascii")},
+        headers=_headers(csrf),
+    ).json()
+    assert prev_bad["preview_token"] is None
+    assert any(e["code"] == "CONFLICTING_DATASET_VARIABLES" for e in prev_bad["row_errors"])
