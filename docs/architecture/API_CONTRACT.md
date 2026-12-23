@@ -76,17 +76,17 @@
 | `GET / POST` | `/api/v1/projects/{project_id}/datasets` | Liệt kê (`?include_archived=false`) / tạo dataset (tự khởi tạo Draft v1, `draft_revision=1`). |
 | `GET / PATCH / DELETE` | `/api/v1/datasets/{dataset_id}` | Xem chi tiết / cập nhật metadata / soft-archive dataset. |
 | `GET` | `/api/v1/datasets/{dataset_id}/versions` | Liệt kê lịch sử các `DatasetVersion` (Draft & Published kèm `content_hash`). |
-| `PATCH` | `/api/v1/datasets/{dataset_id}/draft/variables` | Cập nhật dataset variables trên Draft bằng atomic OCC (`expected_draft_revision`). |
-| `POST` | `/api/v1/datasets/{dataset_id}/publish` | Đóng băng Draft thành `DatasetVersion` bất biến (`is_immutable=true`, `frozen_refs_json`, canonical SHA-256 `content_hash` — `DT06`). |
-| `POST` | `/api/v1/datasets/{dataset_id}/drafts` | Tạo Draft mới bằng copy-on-write từ phiên bản đã publish (`409 DRAFT_ALREADY_EXISTS` nếu đã có Draft). |
+| `PATCH` | `/api/v1/datasets/{dataset_id}/draft/variables` | Cập nhật dataset variables và/hoặc `default_persona_id` trên Draft bằng atomic OCC (`expected_draft_revision`). |
+| `POST` | `/api/v1/datasets/{dataset_id}/publish` | Đóng băng Draft thành `DatasetVersion` bất biến (`is_immutable=true`, `frozen_refs_json` gồm `default_persona_id`/personas/fixtures/rules, canonical SHA-256 `content_hash` — `DT06`). |
+| `POST` | `/api/v1/datasets/{dataset_id}/drafts` | Tạo Draft mới bằng copy-on-write từ phiên bản đã publish, bảo toàn `default_persona_id`, cases, turns & refs (`409 DRAFT_ALREADY_EXISTS` nếu đã có Draft). |
 | `GET / POST` | `/api/v1/datasets/{dataset_id}/cases` | Liệt kê có filter (`version_id`, `lifecycle_status`, `business_domain`, `search`, `duplicates_only`, `sort_by`, `sort_dir`, `page`, `page_size`) / tạo `TestCase` kèm 1..n ordered turns trong Draft. |
 | `GET / PATCH / DELETE` | `/api/v1/datasets/{dataset_id}/cases/{case_id}` | Xem / sửa inline (OCC trên Draft, `409 DATASET_VERSION_IMMUTABLE` trên Published) / soft-archive (`archived`). |
 | `GET / POST / PATCH / DELETE` | `/api/v1/cases/{case_id}/turns` & `/{turn_id}` | CRUD từng `TestTurn` (`turn_index` duy nhất, `text`/`json`, expected/assertions/rule_refs) trên Draft (`409` trên Published). |
 | `GET` | `/api/v1/dataset-versions/{ver_id}/duplicates` | Nhóm các exact duplicate theo canonical normalized turns SHA-256 (`DT14`, không dùng AI near-duplicate). |
-| `GET` | `/api/v1/datasets/import/template?format=xlsx\|csv\|json\|jsonl` | Tải template chuẩn cả 4 định dạng (đa lượt + JSON turn, header tải an toàn). |
-| `POST` | `/api/v1/datasets/{dataset_id}/import/preview` | Upload `.xlsx`/`.csv`/`.json`/`.jsonl` (base64, bounded size/zip, chặn formula) + optional `column_mapping` → parse & validate **toàn bộ dòng** không ghi DB, cấp expiring scoped `preview_token` (TTL 15 phút). |
-| `POST` | `/api/v1/datasets/{dataset_id}/import/commit` | Commit atomic các dòng hợp lệ (`preview_token` + `confirm_valid_rows_only: true`, tùy chọn `skip_duplicates`); chặn token stale/foreign/replayed/expired/tampered. |
-| `GET` | `/api/v1/dataset-versions/{ver_id}/export?format=xlsx\|csv\|json\|jsonl` | Xuất đúng snapshot phiên bản (round-trip 4 định dạng, trung hòa formula spreadsheet). |
+| `GET` | `/api/v1/datasets/import/template?format=xlsx\|csv\|json\|jsonl` | Tải template chuẩn cả 4 định dạng với cột `case_rule_refs`, `turn_rule_refs`, `persona_ref`, `fixture_ref` tách biệt. |
+| `POST` | `/api/v1/datasets/{dataset_id}/import/preview` | Upload `.xlsx`/`.csv`/`.json`/`.jsonl` (base64, bounded size/zip, chặn raw formula nhưng lossless với escaped literal `'=`) + `column_mapping` + `ref_resolutions` → parse & validate **toàn bộ dòng** không ghi DB, kiểm tra chặt exact `RuleVersion`/`DocumentVersion`/`Persona`/`Fixture` (báo rõ `unresolved_refs`, không silent remap/drop), cấp expiring scoped `preview_token` (TTL 15 phút). |
+| `POST` | `/api/v1/datasets/{dataset_id}/import/commit` | Commit atomic các dòng hợp lệ với exact resolved IDs (`preview_token` + `confirm_valid_rows_only: true`, tùy chọn `skip_duplicates`); chặn token stale/foreign/replayed/expired/tampered. |
+| `GET` | `/api/v1/dataset-versions/{ver_id}/export?format=xlsx\|csv\|json\|jsonl` | Xuất đúng snapshot phiên bản (round-trip 4 định dạng lossless, tách `case_rule_refs` vs `turn_rule_refs`, exact `CODE@vN#doc:<doc_ver_id>`, trung hòa formula spreadsheet đảo ngược được). |
 | `POST` | `/api/v1/dataset-versions/{ver_id}/preview-variables` | Preview deterministic placeholder resolution (không `eval`), precedence rõ ràng, kiểm tra missing/type/cycle và cờ `fixture_manual_required`. |
 | `CRUD` | `/api/v1/projects/{project_id}/{documents,rules,personas,fixtures,suites}` + `/suites/{suite_id}/resolve` | Quản lý Document/DocumentVersion (artifact authz + checksum + revoke), RuleVersion, Persona (versioned), Fixture (versioned, không chạy hook ở P3), Suite (safe typed filter DSL + explicit membership). |
 

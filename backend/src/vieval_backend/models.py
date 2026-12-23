@@ -533,6 +533,9 @@ class DatasetVersion(Base):
     status: Mapped[str] = mapped_column(String(32), default="draft", nullable=False, index=True)
     is_immutable: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     draft_revision: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    default_persona_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("personas.id", ondelete="SET NULL"), nullable=True
+    )
     variables_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     frozen_refs_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)

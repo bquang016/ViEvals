@@ -6,6 +6,7 @@ import base64
 import binascii
 import hashlib
 import json
+import re
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
@@ -22,6 +23,7 @@ from vieval_backend.models import (
     Dataset,
     DatasetImportPreview,
     DatasetVersion,
+    DocumentVersion,
     Fixture,
     Persona,
     RuleVersion,
@@ -383,6 +385,7 @@ def _version_to_response(db: Session, dv: DatasetVersion) -> DatasetVersionRespo
         status=st,  # type: ignore[arg-type]
         is_immutable=dv.is_immutable,
         draft_revision=dv.draft_revision,
+        default_persona_id=dv.default_persona_id,
         variables=_json_loads_dict(dv.variables_json),
         frozen_refs=_json_loads_dict(dv.frozen_refs_json) if dv.frozen_refs_json else None,
         content_hash=dv.content_hash,
@@ -445,6 +448,14 @@ def create_dataset(
 ) -> DatasetResponse:
     user, _ = auth
     get_owned_project(project_id, db, user)
+    if payload.default_persona_id is not None:
+        _validate_case_references(
+            db,
+            project_id=project_id,
+            persona_id=payload.default_persona_id,
+            fixture_id=None,
+            rule_version_ids=[],
+        )
     ds = Dataset(
         project_id=project_id,
         name=payload.name.strip(),
@@ -460,6 +471,7 @@ def create_dataset(
         status="draft",
         is_immutable=False,
         draft_revision=1,
+        default_persona_id=payload.default_persona_id,
         variables_json=json.dumps(payload.variables, sort_keys=True, ensure_ascii=False),
         created_by=user.id,
     )
@@ -582,8 +594,21 @@ def update_draft_variables(
         )
     dv = db.get(DatasetVersion, ds.current_draft_version_id)
     assert dv is not None
+    if payload.default_persona_id is not None and not payload.clear_default_persona:
+        _validate_case_references(
+            db,
+            project_id=ds.project_id,
+            persona_id=payload.default_persona_id,
+            fixture_id=None,
+            rule_version_ids=[],
+        )
     _bump_draft_revision_occ(db, dv, expected_revision=payload.expected_draft_revision)
-    dv.variables_json = json.dumps(payload.variables, sort_keys=True, ensure_ascii=False)
+    if payload.variables is not None:
+        dv.variables_json = json.dumps(payload.variables, sort_keys=True, ensure_ascii=False)
+    if payload.clear_default_persona:
+        dv.default_persona_id = None
+    elif payload.default_persona_id is not None:
+        dv.default_persona_id = payload.default_persona_id
     record_audit_event(
         db,
         actor_user_id=user.id,
@@ -591,7 +616,11 @@ def update_draft_variables(
         entity_type="dataset_version",
         entity_id=dv.id,
         action="update_variables",
-        summary={"draft_revision": dv.draft_revision, "var_count": len(payload.variables)},
+        summary={
+            "draft_revision": dv.draft_revision,
+            "var_count": len(_json_loads_dict(dv.variables_json)),
+            "default_persona_id": dv.default_persona_id,
+        },
     )
     db.commit()
     db.refresh(dv)
@@ -644,8 +673,10 @@ def publish_dataset_draft(
 
     case_responses = _cases_to_responses(db, list(cases))
 
-    # Freeze all referenced personas, fixtures, and rule_versions into immutable snapshot
+    # Freeze all referenced personas (including dataset default_persona_id), fixtures, and rules
     persona_ids = {c.persona_id for c in cases if c.persona_id}
+    if dv.default_persona_id:
+        persona_ids.add(dv.default_persona_id)
     fixture_ids = {c.fixture_id for c in cases if c.fixture_id}
     rule_ids: set[str] = set()
     for cr in case_responses:
@@ -731,6 +762,7 @@ def publish_dataset_draft(
         cases_canonical,
         dataset_variables=ds_vars,
         frozen_refs=frozen_refs,
+        default_persona_id=dv.default_persona_id,
     )
 
     now = _utcnow()
@@ -823,6 +855,7 @@ def create_new_draft_copy_on_write(
         status="draft",
         is_immutable=False,
         draft_revision=1,
+        default_persona_id=source_ver.default_persona_id if source_ver else None,
         variables_json=source_ver.variables_json if source_ver else "{}",
         parent_version_id=source_ver.id if source_ver else None,
         created_by=user.id,
@@ -1529,6 +1562,253 @@ def download_import_template(
     )
 
 
+_VERSIONED_REF_RE = re.compile(r"^(.+?)@v(\d+)(?:#doc:([^\s]+))?$")
+
+
+def _resolve_rule_ref_strict(
+    db: Session,
+    *,
+    project_id: str,
+    raw_ref: str,
+    resolutions: dict[str, str],
+) -> tuple[str | None, str | None, str | None]:
+    """Resolve an exact rule reference to (rule_version_id, error_code, error_message).
+
+    Never silently remaps to latest active version or drops unknown/revoked/cross-project refs.
+    """
+    ref = resolutions.get(raw_ref, raw_ref).strip()
+    if not ref:
+        return None, None, None
+
+    rv: RuleVersion | None = None
+    if ref.startswith("id:"):
+        target_id = ref[3:].strip()
+        rv = db.get(RuleVersion, target_id)
+        if rv is None:
+            return None, "UNKNOWN_RULE_REF", f"Rule reference '{raw_ref}' was not found."
+        if rv.project_id != project_id:
+            return (
+                None,
+                "CROSS_PROJECT_REF",
+                f"Rule reference '{raw_ref}' belongs to another project.",
+            )
+    else:
+        m = _VERSIONED_REF_RE.match(ref)
+        if m:
+            code, ver_str, doc_ver_id = m.group(1).strip(), m.group(2), m.group(3)
+            ver_num = int(ver_str)
+            stmt = select(RuleVersion).where(
+                RuleVersion.project_id == project_id,
+                RuleVersion.rule_code == code,
+                RuleVersion.version_number == ver_num,
+            )
+            if doc_ver_id:
+                stmt = stmt.where(RuleVersion.document_version_id == doc_ver_id)
+            rv = db.execute(stmt).scalars().first()
+            if rv is None:
+                # Check if rule_code@vN exists in another project
+                other = (
+                    db.execute(
+                        select(RuleVersion).where(
+                            RuleVersion.rule_code == code,
+                            RuleVersion.version_number == ver_num,
+                        )
+                    )
+                    .scalars()
+                    .first()
+                )
+                if other is not None and other.project_id != project_id:
+                    return (
+                        None,
+                        "CROSS_PROJECT_REF",
+                        f"Rule reference '{raw_ref}' belongs to another project.",
+                    )
+                return None, "UNKNOWN_RULE_REF", f"Rule reference '{raw_ref}' was not found."
+        else:
+            # Check raw UUID first
+            by_id = db.get(RuleVersion, ref)
+            if by_id is not None:
+                if by_id.project_id != project_id:
+                    return (
+                        None,
+                        "CROSS_PROJECT_REF",
+                        f"Rule reference '{raw_ref}' belongs to another project.",
+                    )
+                rv = by_id
+            else:
+                matches = (
+                    db.execute(
+                        select(RuleVersion).where(
+                            RuleVersion.project_id == project_id,
+                            RuleVersion.rule_code == ref,
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                if not matches:
+                    return None, "UNKNOWN_RULE_REF", f"Rule reference '{raw_ref}' was not found."
+                active_matches = [r for r in matches if r.is_active]
+                if len(active_matches) > 1:
+                    return (
+                        None,
+                        "AMBIGUOUS_RULE_VERSION",
+                        f"Rule '{raw_ref}' has {len(active_matches)} active versions; "
+                        "specify exact version (e.g. CODE@v1).",
+                    )
+                rv = active_matches[0] if len(active_matches) == 1 else matches[0]
+
+    assert rv is not None
+    if not rv.is_active:
+        return (
+            None,
+            "INACTIVE_RULE_REF",
+            f"Rule '{rv.rule_code}@v{rv.version_number}' is inactive.",
+        )
+    doc_ver = db.get(DocumentVersion, rv.document_version_id)
+    if doc_ver is None or doc_ver.status != "active":
+        return (
+            None,
+            "REVOKED_RULE_REF",
+            f"DocumentVersion for rule '{rv.rule_code}@v{rv.version_number}' is revoked.",
+        )
+    return rv.id, None, None
+
+
+def _resolve_persona_ref_strict(
+    db: Session,
+    *,
+    project_id: str,
+    raw_ref: str | None,
+    resolutions: dict[str, str],
+) -> tuple[str | None, str | None, str | None]:
+    if not raw_ref:
+        return None, None, None
+    ref = resolutions.get(raw_ref, raw_ref).strip()
+    if not ref:
+        return None, None, None
+
+    p: Persona | None = None
+    if ref.startswith("id:"):
+        p = db.get(Persona, ref[3:].strip())
+    else:
+        m = _VERSIONED_REF_RE.match(ref)
+        if m:
+            p = (
+                db.execute(
+                    select(Persona).where(
+                        Persona.project_id == project_id,
+                        Persona.persona_key == m.group(1).strip(),
+                        Persona.version_number == int(m.group(2)),
+                    )
+                )
+                .scalars()
+                .first()
+            )
+        else:
+            by_id = db.get(Persona, ref)
+            if by_id is not None:
+                p = by_id
+            else:
+                matches = (
+                    db.execute(
+                        select(Persona).where(
+                            Persona.project_id == project_id,
+                            Persona.persona_key == ref,
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                active_m = [x for x in matches if x.status == "active"]
+                if len(active_m) > 1:
+                    return (
+                        None,
+                        "AMBIGUOUS_PERSONA_VERSION",
+                        f"Persona '{raw_ref}' has multiple active versions; specify key@vN.",
+                    )
+                p = active_m[0] if active_m else (matches[0] if matches else None)
+
+    if p is None:
+        return None, "UNKNOWN_PERSONA_REF", f"Persona reference '{raw_ref}' was not found."
+    if p.project_id != project_id:
+        return None, "CROSS_PROJECT_REF", f"Persona '{raw_ref}' belongs to another project."
+    if p.status != "active":
+        return (
+            None,
+            "ARCHIVED_PERSONA_REF",
+            f"Persona '{p.persona_key}@v{p.version_number}' is archived.",
+        )
+    return p.id, None, None
+
+
+def _resolve_fixture_ref_strict(
+    db: Session,
+    *,
+    project_id: str,
+    raw_ref: str | None,
+    resolutions: dict[str, str],
+) -> tuple[str | None, str | None, str | None]:
+    if not raw_ref:
+        return None, None, None
+    ref = resolutions.get(raw_ref, raw_ref).strip()
+    if not ref:
+        return None, None, None
+
+    f: Fixture | None = None
+    if ref.startswith("id:"):
+        f = db.get(Fixture, ref[3:].strip())
+    else:
+        m = _VERSIONED_REF_RE.match(ref)
+        if m:
+            f = (
+                db.execute(
+                    select(Fixture).where(
+                        Fixture.project_id == project_id,
+                        Fixture.fixture_key == m.group(1).strip(),
+                        Fixture.version_number == int(m.group(2)),
+                    )
+                )
+                .scalars()
+                .first()
+            )
+        else:
+            by_id = db.get(Fixture, ref)
+            if by_id is not None:
+                f = by_id
+            else:
+                matches = (
+                    db.execute(
+                        select(Fixture).where(
+                            Fixture.project_id == project_id,
+                            Fixture.fixture_key == ref,
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                active_m = [x for x in matches if x.status == "active"]
+                if len(active_m) > 1:
+                    return (
+                        None,
+                        "AMBIGUOUS_FIXTURE_VERSION",
+                        f"Fixture '{raw_ref}' has multiple active versions; specify key@vN.",
+                    )
+                f = active_m[0] if active_m else (matches[0] if matches else None)
+
+    if f is None:
+        return None, "UNKNOWN_FIXTURE_REF", f"Fixture reference '{raw_ref}' was not found."
+    if f.project_id != project_id:
+        return None, "CROSS_PROJECT_REF", f"Fixture '{raw_ref}' belongs to another project."
+    if f.status != "active":
+        return (
+            None,
+            "ARCHIVED_FIXTURE_REF",
+            f"Fixture '{f.fixture_key}@v{f.version_number}' is archived.",
+        )
+    return f.id, None, None
+
+
 @router.post("/datasets/{dataset_id}/import/preview", response_model=ImportPreviewResponse)
 def preview_dataset_import(
     dataset_id: str,
@@ -1578,13 +1858,135 @@ def preview_dataset_import(
     except DatasetImportError as exc:
         raise AppError(status_code=400, code=exc.code, message=exc.message) from exc
 
+    # Strict resolution of RuleVersion, Persona, and Fixture references (R02, R04, P31-AC04/05)
+    resolutions = payload.ref_resolutions or {}
+    unresolved_refs: list[ImportRowErrorResponse] = []
+    combined_errors: list[ImportRowErrorResponse] = [
+        ImportRowErrorResponse(
+            row_number=e.row_number,
+            case_key=e.case_key,
+            field=e.field,
+            code=e.code,
+            message=e.message,
+        )
+        for e in preview.row_errors
+    ]
+    resolved_valid_payloads: list[dict[str, Any]] = []
+    resolved_valid_summaries: list[ImportPreviewCaseSummary] = []
+    extra_invalid_rows: set[int] = set()
+
+    for c in preview.valid_cases:
+        case_row_no = c.row_numbers[0] if c.row_numbers else 1
+        case_ref_failed = False
+
+        persona_id, p_err_code, p_err_msg = _resolve_persona_ref_strict(
+            db, project_id=ds.project_id, raw_ref=c.persona_ref, resolutions=resolutions
+        )
+        if p_err_code and p_err_msg:
+            case_ref_failed = True
+            err_item = ImportRowErrorResponse(
+                row_number=case_row_no,
+                case_key=c.external_case_key,
+                field="persona_ref",
+                code=p_err_code,
+                message=p_err_msg,
+            )
+            unresolved_refs.append(err_item)
+            combined_errors.append(err_item)
+
+        fixture_id, f_err_code, f_err_msg = _resolve_fixture_ref_strict(
+            db, project_id=ds.project_id, raw_ref=c.fixture_ref, resolutions=resolutions
+        )
+        if f_err_code and f_err_msg:
+            case_ref_failed = True
+            err_item = ImportRowErrorResponse(
+                row_number=case_row_no,
+                case_key=c.external_case_key,
+                field="fixture_ref",
+                code=f_err_code,
+                message=f_err_msg,
+            )
+            unresolved_refs.append(err_item)
+            combined_errors.append(err_item)
+
+        resolved_case_rids: list[str] = []
+        for rref in c.case_rule_refs:
+            rid, r_err_code, r_err_msg = _resolve_rule_ref_strict(
+                db, project_id=ds.project_id, raw_ref=rref, resolutions=resolutions
+            )
+            if r_err_code and r_err_msg:
+                case_ref_failed = True
+                err_item = ImportRowErrorResponse(
+                    row_number=case_row_no,
+                    case_key=c.external_case_key,
+                    field="case_rule_refs",
+                    code=r_err_code,
+                    message=r_err_msg,
+                )
+                unresolved_refs.append(err_item)
+                combined_errors.append(err_item)
+            elif rid:
+                resolved_case_rids.append(rid)
+
+        resolved_turns_payload: list[dict[str, Any]] = []
+        for idx_t, t in enumerate(c.turns):
+            turn_row_no = c.row_numbers[idx_t] if idx_t < len(c.row_numbers) else case_row_no
+            resolved_turn_rids: list[str] = []
+            for tref in t.turn_rule_refs:
+                rid, r_err_code, r_err_msg = _resolve_rule_ref_strict(
+                    db, project_id=ds.project_id, raw_ref=tref, resolutions=resolutions
+                )
+                if r_err_code and r_err_msg:
+                    case_ref_failed = True
+                    err_item = ImportRowErrorResponse(
+                        row_number=turn_row_no,
+                        case_key=c.external_case_key,
+                        field="turn_rule_refs",
+                        code=r_err_code,
+                        message=r_err_msg,
+                    )
+                    unresolved_refs.append(err_item)
+                    combined_errors.append(err_item)
+                elif rid:
+                    resolved_turn_rids.append(rid)
+            t_dict = t.model_dump()
+            t_dict["resolved_turn_rule_ids"] = list(dict.fromkeys(resolved_turn_rids))
+            resolved_turns_payload.append(t_dict)
+
+        if case_ref_failed:
+            extra_invalid_rows.update(c.row_numbers or [case_row_no])
+            continue
+
+        c_dict = c.model_dump()
+        c_dict["resolved_persona_id"] = persona_id
+        c_dict["resolved_fixture_id"] = fixture_id
+        c_dict["resolved_case_rule_ids"] = list(dict.fromkeys(resolved_case_rids))
+        c_dict["turns"] = resolved_turns_payload
+        resolved_valid_payloads.append(c_dict)
+        resolved_valid_summaries.append(
+            ImportPreviewCaseSummary(
+                external_case_key=c.external_case_key,
+                title=c.title,
+                lifecycle_status=c.lifecycle_status,
+                business_domain=c.business_domain,
+                turn_count=len(c.turns),
+                input_fingerprint=c.input_fingerprint,
+                is_duplicate_in_file=c.is_duplicate_in_file,
+                is_duplicate_in_dataset=c.is_duplicate_in_dataset,
+            )
+        )
+
+    total_invalid_rows = preview.invalid_row_count + len(extra_invalid_rows)
     preview_token: str | None = None
     expires_at: datetime | None = None
-    if preview.valid_cases:
+    if resolved_valid_payloads:
         raw_token = f"imp_{secrets.token_urlsafe(32)}"
         token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
         mapping_hash = hashlib.sha256(
-            json.dumps(preview.applied_mapping, sort_keys=True).encode("utf-8")
+            json.dumps(
+                {"mapping": preview.applied_mapping, "resolutions": resolutions},
+                sort_keys=True,
+            ).encode("utf-8")
         ).hexdigest()
         expires_at = _utcnow() + timedelta(minutes=_PREVIEW_TOKEN_TTL_MINUTES)
 
@@ -1598,14 +2000,12 @@ def preview_dataset_import(
             format=payload.format,
             mapping_hash=mapping_hash,
             payload_sha256=preview.payload_sha256,
-            valid_cases_json=json.dumps(
-                [c.model_dump() for c in preview.valid_cases], ensure_ascii=False
-            ),
+            valid_cases_json=json.dumps(resolved_valid_payloads, ensure_ascii=False),
             summary_json=json.dumps(
                 {
                     "total_rows": preview.total_rows,
-                    "valid_case_count": preview.valid_case_count,
-                    "invalid_row_count": preview.invalid_row_count,
+                    "valid_case_count": len(resolved_valid_payloads),
+                    "invalid_row_count": total_invalid_rows,
                     "duplicate_count": preview.duplicate_count,
                 }
             ),
@@ -1623,34 +2023,15 @@ def preview_dataset_import(
         format=preview.format,
         payload_sha256=preview.payload_sha256,
         total_rows=preview.total_rows,
-        valid_case_count=preview.valid_case_count,
-        invalid_row_count=preview.invalid_row_count,
+        valid_case_count=len(resolved_valid_payloads),
+        invalid_row_count=total_invalid_rows,
         duplicate_count=preview.duplicate_count,
         detected_columns=preview.detected_columns,
         applied_mapping=preview.applied_mapping,
-        valid_cases=[
-            ImportPreviewCaseSummary(
-                external_case_key=c.external_case_key,
-                title=c.title,
-                lifecycle_status=c.lifecycle_status,
-                business_domain=c.business_domain,
-                turn_count=len(c.turns),
-                input_fingerprint=c.input_fingerprint,
-                is_duplicate_in_file=c.is_duplicate_in_file,
-                is_duplicate_in_dataset=c.is_duplicate_in_dataset,
-            )
-            for c in preview.valid_cases
-        ],
-        row_errors=[
-            ImportRowErrorResponse(
-                row_number=e.row_number,
-                case_key=e.case_key,
-                field=e.field,
-                code=e.code,
-                message=e.message,
-            )
-            for e in preview.row_errors
-        ],
+        warnings=preview.warnings,
+        valid_cases=resolved_valid_summaries,
+        row_errors=combined_errors,
+        unresolved_refs=unresolved_refs,
     )
 
 
@@ -1735,20 +2116,6 @@ def commit_dataset_import(
         db, dv, expected_revision=preview_row.expected_draft_revision
     )
 
-    # Map active rule_codes in project to latest active RuleVersion ID
-    active_rules = (
-        db.execute(
-            select(RuleVersion)
-            .where(RuleVersion.project_id == ds.project_id, RuleVersion.is_active.is_(True))
-            .order_by(RuleVersion.version_number.desc())
-        )
-        .scalars()
-        .all()
-    )
-    rule_code_to_id: dict[str, str] = {}
-    for rv in active_rules:
-        rule_code_to_id.setdefault(rv.rule_code, rv.id)
-
     existing_keys = {
         str(r[0])
         for r in db.execute(
@@ -1768,7 +2135,6 @@ def commit_dataset_import(
                 continue
             ext_key = str(item["external_case_key"]).strip()
             if ext_key in existing_keys:
-                # Ensure unique key within version without overwriting silently
                 suffix = 1
                 while f"{ext_key}__{suffix}" in existing_keys:
                     suffix += 1
@@ -1781,6 +2147,8 @@ def commit_dataset_import(
                 title=str(item["title"]).strip(),
                 lifecycle_status=str(item.get("lifecycle_status", "draft")),
                 business_domain=str(item.get("business_domain", "")),
+                persona_id=item.get("resolved_persona_id"),
+                fixture_id=item.get("resolved_fixture_id"),
                 variables_json=json.dumps(
                     item.get("variables") or {}, sort_keys=True, ensure_ascii=False
                 ),
@@ -1793,20 +2161,12 @@ def commit_dataset_import(
             db.flush()
             imported_ids.append(case.id)
 
-            case_rule_ids = [
-                rule_code_to_id[rc]
-                for rc in (item.get("rule_codes") or [])
-                if rc in rule_code_to_id
-            ]
+            case_rule_ids = [str(rid) for rid in (item.get("resolved_case_rule_ids") or []) if rid]
             for rid in dict.fromkeys(case_rule_ids):
                 db.add(TestCaseRuleLink(test_case_id=case.id, rule_version_id=rid))
 
             for t in item.get("turns") or []:
-                turn_rule_ids = [
-                    rule_code_to_id[rc]
-                    for rc in (t.get("rule_codes") or [])
-                    if rc in rule_code_to_id
-                ]
+                turn_rule_ids = [str(rid) for rid in (t.get("resolved_turn_rule_ids") or []) if rid]
                 db.add(
                     TestTurn(
                         test_case_id=case.id,
@@ -1887,24 +2247,60 @@ def export_dataset_version(
     )
     case_responses = _cases_to_responses(db, list(cases))
 
-    # Resolve rule_codes for portable export round-trip
+    # Resolve exact versioned rule, persona, and fixture refs for lossless round-trip (R01-R04)
     all_rids: set[str] = set()
+    all_pids: set[str] = set()
+    all_fids: set[str] = set()
+    if dv.default_persona_id:
+        all_pids.add(dv.default_persona_id)
     for cr in case_responses:
         all_rids.update(cr.rule_version_ids)
+        if cr.persona_id:
+            all_pids.add(cr.persona_id)
+        if cr.fixture_id:
+            all_fids.add(cr.fixture_id)
         for tr in cr.turns:
             all_rids.update(tr.rule_version_ids)
-    rid_to_code: dict[str, str] = {}
-    if all_rids:
-        if dv.is_immutable and dv.frozen_refs_json:
-            frozen = _json_loads_dict(dv.frozen_refs_json)
-            for rid, rinfo in (frozen.get("rules") or {}).items():
-                if isinstance(rinfo, dict) and rinfo.get("rule_code"):
-                    rid_to_code[str(rid)] = str(rinfo["rule_code"])
-        else:
+
+    rid_to_ref: dict[str, str] = {}
+    pid_to_ref: dict[str, str] = {}
+    fid_to_ref: dict[str, str] = {}
+
+    if dv.is_immutable and dv.frozen_refs_json:
+        frozen = _json_loads_dict(dv.frozen_refs_json)
+        for rid, rinfo in (frozen.get("rules") or {}).items():
+            if isinstance(rinfo, dict) and rinfo.get("rule_code"):
+                vnum = int(rinfo.get("version_number", 1))
+                dvid = rinfo.get("document_version_id")
+                rid_to_ref[str(rid)] = (
+                    f"{rinfo['rule_code']}@v{vnum}#doc:{dvid}"
+                    if dvid
+                    else f"{rinfo['rule_code']}@v{vnum}"
+                )
+        for pid, pinfo in (frozen.get("personas") or {}).items():
+            if isinstance(pinfo, dict) and pinfo.get("persona_key"):
+                pid_to_ref[str(pid)] = (
+                    f"{pinfo['persona_key']}@v{int(pinfo.get('version_number', 1))}"
+                )
+        for fid, finfo in (frozen.get("fixtures") or {}).items():
+            if isinstance(finfo, dict) and finfo.get("fixture_key"):
+                fid_to_ref[str(fid)] = (
+                    f"{finfo['fixture_key']}@v{int(finfo.get('version_number', 1))}"
+                )
+    else:
+        if all_rids:
             for rv in (
                 db.execute(select(RuleVersion).where(RuleVersion.id.in_(all_rids))).scalars().all()
             ):
-                rid_to_code[rv.id] = rv.rule_code
+                rid_to_ref[rv.id] = (
+                    f"{rv.rule_code}@v{rv.version_number}#doc:{rv.document_version_id}"
+                )
+        if all_pids:
+            for p in db.execute(select(Persona).where(Persona.id.in_(all_pids))).scalars().all():
+                pid_to_ref[p.id] = f"{p.persona_key}@v{p.version_number}"
+        if all_fids:
+            for f in db.execute(select(Fixture).where(Fixture.id.in_(all_fids))).scalars().all():
+                fid_to_ref[f.id] = f"{f.fixture_key}@v{f.version_number}"
 
     export_payload = [
         {
@@ -1912,9 +2308,11 @@ def export_dataset_version(
             "title": cr.title,
             "lifecycle_status": cr.lifecycle_status,
             "business_domain": cr.business_domain,
+            "persona_ref": pid_to_ref.get(cr.persona_id) if cr.persona_id else None,
+            "fixture_ref": fid_to_ref.get(cr.fixture_id) if cr.fixture_id else None,
             "variables": cr.variables,
             "case_expected": cr.case_expected,
-            "rule_codes": [rid_to_code[r] for r in cr.rule_version_ids if r in rid_to_code],
+            "case_rule_refs": [rid_to_ref[r] for r in cr.rule_version_ids if r in rid_to_ref],
             "turns": [
                 {
                     "turn_index": tr.turn_index,
@@ -1924,7 +2322,9 @@ def export_dataset_version(
                     "expected_output": tr.expected_output,
                     "structured_assertions": tr.structured_assertions,
                     "preconditions": tr.preconditions,
-                    "rule_codes": [rid_to_code[r] for r in tr.rule_version_ids if r in rid_to_code],
+                    "turn_rule_refs": [
+                        rid_to_ref[r] for r in tr.rule_version_ids if r in rid_to_ref
+                    ],
                 }
                 for tr in cr.turns
             ],
@@ -1933,8 +2333,12 @@ def export_dataset_version(
     ]
 
     safe_prefix = f"dataset_v{dv.version_number}_{ds.id[:8]}"
+    default_persona_ref = pid_to_ref.get(dv.default_persona_id) if dv.default_persona_id else None
     raw_bytes, content_type, filename = export_dataset_cases(
-        export_payload, fmt=format, filename_prefix=safe_prefix
+        export_payload,
+        fmt=format,
+        filename_prefix=safe_prefix,
+        default_persona_ref=default_persona_ref,
     )
     return Response(
         content=raw_bytes,
@@ -1984,6 +2388,8 @@ def preview_dataset_variables(
     live_fixtures: dict[str, Fixture] = {}
     if not dv.is_immutable:
         pids = {c.persona_id for c in cases if c.persona_id}
+        if dv.default_persona_id:
+            pids.add(dv.default_persona_id)
         fids = {c.fixture_id for c in cases if c.fixture_id}
         if pids:
             live_personas = {
@@ -2005,11 +2411,14 @@ def preview_dataset_variables(
         fixture_caps: dict[str, Any] | None = None
         fixture_manual_req = False
 
-        if cr.persona_id:
-            if dv.is_immutable and cr.persona_id in frozen_personas:
-                persona_attrs = dict(frozen_personas[cr.persona_id].get("attributes") or {})
-            elif cr.persona_id in live_personas:
-                persona_attrs = _json_loads_dict(live_personas[cr.persona_id].attributes_json)
+        effective_persona_id = cr.persona_id or dv.default_persona_id
+        if effective_persona_id:
+            if dv.is_immutable and effective_persona_id in frozen_personas:
+                persona_attrs = dict(frozen_personas[effective_persona_id].get("attributes") or {})
+            elif effective_persona_id in live_personas:
+                persona_attrs = _json_loads_dict(
+                    live_personas[effective_persona_id].attributes_json
+                )
 
         if cr.fixture_id:
             if dv.is_immutable and cr.fixture_id in frozen_fixtures:

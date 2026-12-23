@@ -2,6 +2,24 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 3.1 — Dataset Integrity, No-code First UX & Acceptance Hardening] - 2026-12-23 (`feature/phase-3-dataset-management`)
+
+### Integrity & Data Safety Remediation (`VIEVALS-P03.1`, `IA01–IA04`, `R01–R04`)
+- **`R01` (`IA01` — Separate Case vs Turn Rule Refs & Lossless 4-Format Round-Trip):** Tách biệt hoàn toàn `case_rule_refs` và `turn_rule_refs` trên cả 4 định dạng `.csv`/`.xlsx`/`.json`/`.jsonl` (giữ fallback đọc cột cũ `rule_codes` kèm cảnh báo tương thích); bảo toàn lossless turns, inputs, expected, assertions, variables, persona/fixture/rule refs.
+- **`R02` (`IA02` — Exact RuleVersion & DocumentVersion Preservation):** Export và import dùng định danh phiên bản chính xác (`CODE@vN#doc:<doc_ver_id>`), tuyệt đối không tự ý remap sang phiên bản mới nhất hoặc âm thầm bỏ qua tham chiếu không tồn tại/inactive/revoked/cross-project; báo cáo minh bạch trong `unresolved_refs` và hỗ trợ `ref_resolutions` tường minh khi commit.
+- **`R03` (`IA03` — Lossless Spreadsheet Formula Defense):** Giữ nguyên chặn raw unescaped formula (`=`/`+`/`@` -> `FORMULA_NOT_ALLOWED`) trong khi khôi phục lossless các ô literal được ViEvals trung hòa (`'=...` -> `=...`) không sinh thêm dấu `'` thừa; kiểm chứng tiếng Việt, Unicode, multiline, nested JSON trên cả 4 định dạng.
+- **`R04` (`IA04` — Dataset-Level Default Persona & Forward Migration `0005`):** Bổ sung forward-only migration `0005_phase31_dataset_persona` (`dataset_versions.default_persona_id`), không sửa `0001–0004`; hỗ trợ gán Persona mặc định cấp Dataset + override cấp Case, khóa bất biến khi publish, sao chép khi COW Draft, và giữ cờ `manual_required` cho Fixture hooks (hoãn sang Phase 4).
+
+### No-code First UX & Modular Frontend (`IA05`, `R05–R06`, `GUX01–GUX08`)
+- **`R05`/`R06` (`IA05` & `GUX01–GUX08`):** Refactor `DatasetsView.tsx` thành các module độc lập (`components/datasets/types.ts`, `VariableBuilder.tsx`, `CaseBuilderModal.tsx`, `ImportWizardModal.tsx`, `SuitesPanel.tsx`) với trải nghiệm **No-code First**: multi-turn visual builder (>=10 turns, add/edit/delete/duplicate/reorder, Text + structured JSON), visual assertion builder, typed key-value variable builder (`String`/`Number`/`Boolean`/`Object`/`Array`), 3-step visual Import Wizard với dropdown mapping cột & resolver cho `unresolved_refs`, visual Suite condition builder, đồng bộ 2 chiều Form ↔ Advanced JSON bảo toàn `extra_fields` và không ghi đè JSON đang lỗi cú pháp.
+- **Toast Overlay Polish:** Nâng cấp `ToastProvider` (`pointer-events-none` container, vị trí `top-14 right-4`, tự đóng non-error toast sau 3s) để không che nút thao tác phía dưới.
+- **Docs & Global UX Principles:** Bổ sung `GUX01–GUX08` vào `DECISION_REGISTER.md`, `UI_KIT.md`, `PRD.md`, `SRS.md`, đồng bộ `DATA_MODEL.md`, `API_CONTRACT.md`, `ACCEPTANCE_CRITERIA.md` (`P31-AC01–P31-AC20`), và `README.md`.
+
+## [Phase 3 — Dataset, Test Case & Rules Management] - 2026-12-23 (`feature/phase-3-dataset-management`)
+
+### Added (`VIEVALS-P03`, `P3-AC01–P3-AC19`)
+- Triển khai đầy đủ quản lý Datasets, immutable DatasetVersions, Copy-on-Write Draft, multi-turn TestCases/TestTurns, Document/Rule versioning, Personas, Fixtures, Suites, 4-format Import/Export preview-commit, exact duplicate detection, deterministic variable preview, migration `0004_phase3_datasets`, benchmark 100/1,000 cases, và Datasets Workspace trên UI Kit.
+
 ## [Phase 2 & 2.1 Acceptance Closeout] - 2026-12-22 (`dev`)
 
 ### Acceptance & Merge (`VIEVALS-P02-ACCEPTANCE-MERGE`, `CM01–CM06`)

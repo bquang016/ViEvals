@@ -340,9 +340,10 @@ def compute_dataset_content_hash(
     *,
     dataset_variables: Mapping[str, Any] | None = None,
     frozen_refs: Mapping[str, Any] | None = None,
+    default_persona_id: str | None = None,
 ) -> str:
-    """Compute canonical SHA-256 hash for an immutable DatasetVersion snapshot (DT06)."""
-    canonical = {
+    """Compute canonical SHA-256 hash for an immutable DatasetVersion snapshot (DT06, R04)."""
+    canonical: dict[str, Any] = {
         "dataset_variables": dict(dataset_variables or {}),
         "frozen_refs": dict(frozen_refs or {}),
         "cases": sorted(
@@ -350,6 +351,8 @@ def compute_dataset_content_hash(
             key=lambda c: (str(c.get("external_case_key", "")), str(c.get("id", ""))),
         ),
     }
+    if default_persona_id is not None:
+        canonical["default_persona_id"] = default_persona_id
     serialized = json.dumps(
         canonical,
         sort_keys=True,

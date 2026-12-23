@@ -4170,6 +4170,17 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Variables"
+          },
+          "default_persona_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Persona Id"
           }
         },
         "additionalProperties": false,
@@ -4182,9 +4193,32 @@
       "DatasetDraftVariablesUpdateRequest": {
         "properties": {
           "variables": {
-            "additionalProperties": true,
-            "type": "object",
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Variables"
+          },
+          "default_persona_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Persona Id"
+          },
+          "clear_default_persona": {
+            "type": "boolean",
+            "title": "Clear Default Persona",
+            "default": false
           },
           "expected_draft_revision": {
             "type": "integer",
@@ -4373,6 +4407,17 @@
           "draft_revision": {
             "type": "integer",
             "title": "Draft Revision"
+          },
+          "default_persona_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Persona Id"
           },
           "variables": {
             "additionalProperties": true,
@@ -5050,6 +5095,20 @@
               }
             ],
             "title": "Column Mapping"
+          },
+          "ref_resolutions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref Resolutions"
           }
         },
         "additionalProperties": false,
@@ -5137,6 +5196,13 @@
             "type": "object",
             "title": "Applied Mapping"
           },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
           "valid_cases": {
             "items": {
               "$ref": "#/components/schemas/ImportPreviewCaseSummary"
@@ -5150,6 +5216,13 @@
             },
             "type": "array",
             "title": "Row Errors"
+          },
+          "unresolved_refs": {
+            "items": {
+              "$ref": "#/components/schemas/ImportRowErrorResponse"
+            },
+            "type": "array",
+            "title": "Unresolved Refs"
           }
         },
         "type": "object",

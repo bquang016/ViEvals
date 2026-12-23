@@ -12,7 +12,6 @@ import {
   Download,
   FileSpreadsheet,
   GitBranch,
-  Layers,
   Lock,
   Plus,
   Search,
@@ -23,6 +22,20 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import { apiClient, normalizeApiError } from "../api/client";
 import type { components } from "../api/schema";
 import { useAppStore } from "../store/useAppStore";
+import { CaseBuilderModal } from "./datasets/CaseBuilderModal";
+import { ImportWizardModal } from "./datasets/ImportWizardModal";
+import { SuitesPanel } from "./datasets/SuitesPanel";
+import {
+  recordToTypedVars,
+  typedVarsToRecord,
+  type DatasetResponse,
+  type DatasetVersionResponse,
+  type ImportPreviewResponse,
+  type TestCaseResponse,
+  type TypedVarRow,
+  type VariablePreviewResponse,
+} from "./datasets/types";
+import { VariableBuilder } from "./datasets/VariableBuilder";
 import { EmptyState, ErrorBanner, PageHeader } from "./shared";
 import {
   Button,
@@ -33,33 +46,12 @@ import {
   ModalDialog,
   Select,
   SemanticBadge,
-  Textarea,
   useToast,
 } from "./ui";
 
-type DatasetResponse = components["schemas"]["DatasetResponse"];
-type DatasetVersionResponse = components["schemas"]["DatasetVersionResponse"];
-type TestCaseResponse = components["schemas"]["TestCaseResponse"];
-type ImportPreviewResponse = components["schemas"]["ImportPreviewResponse"];
-type VariablePreviewResponse = components["schemas"]["VariablePreviewResponse"];
-
 type SubTab = "cases" | "versions" | "variables" | "suites";
-type ImportFmt = "xlsx" | "csv" | "json" | "jsonl";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8100";
-
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result || "");
-      const idx = result.indexOf(",");
-      resolve(idx >= 0 ? result.slice(idx + 1) : result);
-    };
-    reader.onerror = () => reject(new Error("Failed to read file"));
-    reader.readAsDataURL(file);
-  });
-}
 
 function lifecycleTone(status: string): "pass" | "uncertain" | "neutral" {
   if (status === "ready") return "pass";
@@ -67,6 +59,9 @@ function lifecycleTone(status: string): "pass" | "uncertain" | "neutral" {
   return "neutral";
 }
 
+/**
+ * Modular No-code First Datasets, Test Cases & Rules Workspace (P3.12, P3.1 R04-R06).
+ */
 export function DatasetsView() {
   const queryClient = useQueryClient();
   const { activeProjectId, locale } = useAppStore();
@@ -94,65 +89,28 @@ export function DatasetsView() {
   const [createDsOpen, setCreateDsOpen] = useState(false);
   const [dsName, setDsName] = useState("");
   const [dsDesc, setDsDesc] = useState("");
+  const [dsDefaultPersonaId, setDsDefaultPersonaId] = useState<string>("");
 
   const [createCaseOpen, setCreateCaseOpen] = useState(false);
-  const [caseMode, setCaseMode] = useState<"nocode" | "json">("nocode");
-  const [newCaseKey, setNewCaseKey] = useState("TC-001");
-  const [newCaseTitle, setNewCaseTitle] = useState("");
-  const [newCaseDomain, setNewCaseDomain] = useState("general");
-  const [newCaseStatus, setNewCaseStatus] = useState<"draft" | "ready">("ready");
-  const [newTurn1Text, setNewTurn1Text] = useState("");
-  const [newTurn2Text, setNewTurn2Text] = useState("");
-  const [newExpectedBehavior, setNewExpectedBehavior] = useState("");
-  const [newCaseJson, setNewCaseJson] = useState(
-    JSON.stringify(
-      {
-        external_case_key: "TC-JSON-01",
-        title: "Synthetic JSON Case",
-        lifecycle_status: "ready",
-        business_domain: "api_json",
-        variables: { currency: "VND" },
-        turns: [
-          {
-            turn_index: 1,
-            input_type: "json",
-            input_payload: { action: "quote", currency: "{{currency}}" },
-            expected_behavior: "Return valid quote",
-          },
-        ],
-      },
-      null,
-      2,
-    ),
-  );
-
   const [publishConfirmOpen, setPublishConfirmOpen] = useState(false);
-
-  // Import modal state
   const [importOpen, setImportOpen] = useState(false);
-  const [importFmt, setImportFmt] = useState<ImportFmt>("csv");
-  const [importB64, setImportB64] = useState("");
-  const [importMappingJson, setImportMappingJson] = useState("{}");
   const [importPreview, setImportPreview] = useState<ImportPreviewResponse | null>(null);
-  const [skipDuplicates, setSkipDuplicates] = useState(false);
 
-  // Variable preview & resources state
-  const [draftVarsText, setDraftVarsText] = useState("{}");
+  // No-code Dataset Variables & Resources state
+  const [draftVarRows, setDraftVarRows] = useState<TypedVarRow[]>([]);
+  const [draftDefaultPersonaId, setDraftDefaultPersonaId] = useState<string>("");
   const [varPreviewResult, setVarPreviewResult] = useState<VariablePreviewResponse | null>(null);
+
   const [personaKey, setPersonaKey] = useState("");
   const [personaName, setPersonaName] = useState("");
-  const [personaAttrs, setPersonaAttrs] = useState('{"tier":"gold"}');
+  const [personaAttrRows, setPersonaAttrRows] = useState<TypedVarRow[]>([]);
   const [fixtureKey, setFixtureKey] = useState("");
   const [fixtureName, setFixtureName] = useState("");
   const [fixtureManual, setFixtureManual] = useState("");
   const [docTitle, setDocTitle] = useState("");
   const [ruleCode, setRuleCode] = useState("");
   const [ruleTitle, setRuleTitle] = useState("");
-  const [suiteName, setSuiteName] = useState("");
-  const [suiteType, setSuiteType] = useState<
-    "business" | "smoke" | "regression" | "guardrail" | "custom"
-  >("smoke");
-  const [suiteStatusRule, setSuiteStatusRule] = useState("ready");
+  const [ruleSeverity, setRuleSeverity] = useState<"critical" | "major" | "minor">("critical");
   const [suiteResolveResult, setSuiteResolveResult] = useState<{
     suiteId: string;
     count: number;
@@ -214,7 +172,8 @@ export function DatasetsView() {
 
   useEffect(() => {
     if (activeVersion) {
-      setDraftVarsText(JSON.stringify(activeVersion.variables ?? {}, null, 2));
+      setDraftVarRows(recordToTypedVars(activeVersion.variables));
+      setDraftDefaultPersonaId(activeVersion.default_persona_id ?? "");
     }
   }, [activeVersion]);
 
@@ -319,7 +278,11 @@ export function DatasetsView() {
       setErrorMsg(null);
       const { data, error } = await apiClient.POST("/api/v1/projects/{project_id}/datasets", {
         params: { path: { project_id: activeProjectId! } },
-        body: { name: dsName.trim(), description: dsDesc.trim() },
+        body: {
+          name: dsName.trim(),
+          description: dsDesc.trim(),
+          default_persona_id: dsDefaultPersonaId || null,
+        },
       });
       if (error || !data) throw normalizeApiError(error);
       return data;
@@ -328,6 +291,7 @@ export function DatasetsView() {
       setCreateDsOpen(false);
       setDsName("");
       setDsDesc("");
+      setDsDefaultPersonaId("");
       setSelectedDatasetId(created.id);
       setSelectedVersionId(created.current_draft_version_id ?? null);
       void queryClient.invalidateQueries({ queryKey: ["datasets", activeProjectId] });
@@ -337,36 +301,8 @@ export function DatasetsView() {
   });
 
   const createCaseMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (body: components["schemas"]["TestCaseCreateRequest"]) => {
       setErrorMsg(null);
-      let body: components["schemas"]["TestCaseCreateRequest"];
-      if (caseMode === "json") {
-        body = JSON.parse(newCaseJson) as components["schemas"]["TestCaseCreateRequest"];
-      } else {
-        const turns: components["schemas"]["TestTurnInput"][] = [
-          {
-            turn_index: 1,
-            input_type: "text",
-            input_payload: { text: newTurn1Text.trim() },
-            expected_behavior: newExpectedBehavior.trim(),
-          },
-        ];
-        if (newTurn2Text.trim()) {
-          turns.push({
-            turn_index: 2,
-            input_type: "text",
-            input_payload: { text: newTurn2Text.trim() },
-            expected_behavior: "",
-          });
-        }
-        body = {
-          external_case_key: newCaseKey.trim(),
-          title: newCaseTitle.trim() || newCaseKey.trim(),
-          lifecycle_status: newCaseStatus,
-          business_domain: newCaseDomain.trim(),
-          turns,
-        };
-      }
       const { data, error } = await apiClient.POST("/api/v1/datasets/{dataset_id}/cases", {
         params: { path: { dataset_id: selectedDatasetId! } },
         body,
@@ -376,11 +312,6 @@ export function DatasetsView() {
     },
     onSuccess: (created) => {
       setCreateCaseOpen(false);
-      setNewCaseKey(`TC-${String(Math.floor(Math.random() * 900) + 100)}`);
-      setNewCaseTitle("");
-      setNewTurn1Text("");
-      setNewTurn2Text("");
-      setNewExpectedBehavior("");
       void queryClient.invalidateQueries({ queryKey: ["dataset-cases", selectedDatasetId] });
       void queryClient.invalidateQueries({ queryKey: ["dataset-versions", selectedDatasetId] });
       pushToast({ tone: "success", title: "Test case added", description: created.external_case_key });
@@ -470,15 +401,22 @@ export function DatasetsView() {
   });
 
   const importPreviewMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (args: {
+      format: "xlsx" | "csv" | "json" | "jsonl";
+      contentBase64: string;
+      columnMapping: Record<string, string>;
+      refResolutions: Record<string, string>;
+    }) => {
       setErrorMsg(null);
-      const mapping = JSON.parse(importMappingJson || "{}") as Record<string, string>;
       const { data, error } = await apiClient.POST("/api/v1/datasets/{dataset_id}/import/preview", {
         params: { path: { dataset_id: selectedDatasetId! } },
         body: {
-          format: importFmt,
-          content_base64: importB64,
-          column_mapping: Object.keys(mapping).length > 0 ? mapping : undefined,
+          format: args.format,
+          content_base64: args.contentBase64,
+          column_mapping:
+            Object.keys(args.columnMapping).length > 0 ? args.columnMapping : undefined,
+          ref_resolutions:
+            Object.keys(args.refResolutions).length > 0 ? args.refResolutions : undefined,
         },
       });
       if (error || !data) throw normalizeApiError(error);
@@ -489,14 +427,13 @@ export function DatasetsView() {
   });
 
   const importCommitMutation = useMutation({
-    mutationFn: async () => {
-      if (!importPreview?.preview_token) throw new Error("Missing preview token");
+    mutationFn: async (args: { previewToken: string; skipDuplicates: boolean }) => {
       const { data, error } = await apiClient.POST("/api/v1/datasets/{dataset_id}/import/commit", {
         params: { path: { dataset_id: selectedDatasetId! } },
         body: {
-          preview_token: importPreview.preview_token,
+          preview_token: args.previewToken,
           confirm_valid_rows_only: true,
-          skip_duplicates: skipDuplicates,
+          skip_duplicates: args.skipDuplicates,
         },
       });
       if (error || !data) throw normalizeApiError(error);
@@ -505,7 +442,6 @@ export function DatasetsView() {
     onSuccess: (res) => {
       setImportOpen(false);
       setImportPreview(null);
-      setImportB64("");
       void queryClient.invalidateQueries({ queryKey: ["dataset-cases", selectedDatasetId] });
       void queryClient.invalidateQueries({ queryKey: ["dataset-versions", selectedDatasetId] });
       pushToast({
@@ -517,16 +453,19 @@ export function DatasetsView() {
     onError: (err) => setErrorMsg(`${normalizeApiError(err).code}: ${normalizeApiError(err).message}`),
   });
 
-  const saveVarsMutation = useMutation({
+  const saveDraftSettingsMutation = useMutation({
     mutationFn: async () => {
       if (!activeVersion) return;
-      const parsed = JSON.parse(draftVarsText || "{}") as Record<string, unknown>;
+      const { record, error: varErr } = typedVarsToRecord(draftVarRows);
+      if (varErr) throw new Error(varErr);
       const { data, error } = await apiClient.PATCH(
         "/api/v1/datasets/{dataset_id}/draft/variables",
         {
           params: { path: { dataset_id: selectedDatasetId! } },
           body: {
-            variables: parsed,
+            variables: record,
+            default_persona_id: draftDefaultPersonaId || null,
+            clear_default_persona: !draftDefaultPersonaId,
             expected_draft_revision: activeVersion.draft_revision,
           },
         },
@@ -536,9 +475,12 @@ export function DatasetsView() {
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["dataset-versions", selectedDatasetId] });
-      pushToast({ tone: "success", title: "Dataset variables saved" });
+      pushToast({ tone: "success", title: "Dataset variables & default persona saved" });
     },
-    onError: (err) => setErrorMsg(`${normalizeApiError(err).code}: ${normalizeApiError(err).message}`),
+    onError: (err) =>
+      setErrorMsg(
+        err instanceof Error ? err.message : `${normalizeApiError(err).code}: ${normalizeApiError(err).message}`,
+      ),
   });
 
   const previewVariablesMutation = useMutation({
@@ -560,10 +502,11 @@ export function DatasetsView() {
 
   const createPersonaMutation = useMutation({
     mutationFn: async () => {
-      const attrs = JSON.parse(personaAttrs || "{}") as Record<string, unknown>;
+      const { record, error: attrErr } = typedVarsToRecord(personaAttrRows);
+      if (attrErr) throw new Error(attrErr);
       const { data, error } = await apiClient.POST("/api/v1/projects/{project_id}/personas", {
         params: { path: { project_id: activeProjectId! } },
-        body: { persona_key: personaKey.trim(), name: personaName.trim(), attributes: attrs },
+        body: { persona_key: personaKey.trim(), name: personaName.trim(), attributes: record },
       });
       if (error || !data) throw normalizeApiError(error);
       return data;
@@ -571,10 +514,14 @@ export function DatasetsView() {
     onSuccess: () => {
       setPersonaKey("");
       setPersonaName("");
+      setPersonaAttrRows([]);
       void queryClient.invalidateQueries({ queryKey: ["personas", activeProjectId] });
       pushToast({ tone: "success", title: "Persona version created" });
     },
-    onError: (err) => setErrorMsg(`${normalizeApiError(err).code}: ${normalizeApiError(err).message}`),
+    onError: (err) =>
+      setErrorMsg(
+        err instanceof Error ? err.message : `${normalizeApiError(err).code}: ${normalizeApiError(err).message}`,
+      ),
   });
 
   const createFixtureMutation = useMutation({
@@ -622,7 +569,7 @@ export function DatasetsView() {
           rule_code: ruleCode.trim(),
           title: ruleTitle.trim(),
           description: "",
-          severity: "critical",
+          severity: ruleSeverity,
         },
       });
       if (ruleRes.error || !ruleRes.data) throw normalizeApiError(ruleRes.error);
@@ -640,16 +587,32 @@ export function DatasetsView() {
   });
 
   const createSuiteMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (payload: {
+      name: string;
+      suite_type: "business" | "smoke" | "regression" | "guardrail" | "custom";
+      match_mode: "all" | "any";
+      rules: Array<{
+        field:
+          | "lifecycle_status"
+          | "business_domain"
+          | "title"
+          | "external_case_key"
+          | "turn_count"
+          | "has_multi_turn"
+          | "rule_version_id";
+        op: "eq" | "neq" | "contains" | "gte" | "lte";
+        value: unknown;
+      }>;
+    }) => {
       const { data, error } = await apiClient.POST("/api/v1/projects/{project_id}/suites", {
         params: { path: { project_id: activeProjectId! } },
         body: {
-          name: suiteName.trim(),
+          name: payload.name,
           description: "",
-          suite_type: suiteType,
+          suite_type: payload.suite_type,
           filter_query: {
-            match_mode: "all",
-            rules: [{ field: "lifecycle_status", op: "eq", value: suiteStatusRule }],
+            match_mode: payload.match_mode,
+            rules: payload.rules,
           },
         },
       });
@@ -657,7 +620,6 @@ export function DatasetsView() {
       return data;
     },
     onSuccess: () => {
-      setSuiteName("");
       void queryClient.invalidateQueries({ queryKey: ["suites", activeProjectId] });
       pushToast({ tone: "success", title: "Suite created" });
     },
@@ -684,9 +646,22 @@ export function DatasetsView() {
     onError: (err) => setErrorMsg(`${normalizeApiError(err).code}: ${normalizeApiError(err).message}`),
   });
 
-  // TanStack Table v8 columns for Cases Grid
   const isImmutable = Boolean(activeVersion?.is_immutable);
   const casesData = casesQuery.data?.items ?? [];
+  const personas = personasQuery.data ?? [];
+  const fixtures = fixturesQuery.data ?? [];
+  const rules = rulesQuery.data ?? [];
+
+  const placeholderHints = useMemo(() => {
+    const hints = draftVarRows.map((r) => r.key.trim()).filter(Boolean);
+    const activeDefaultP = personas.find((p) => p.id === activeVersion?.default_persona_id);
+    if (activeDefaultP?.attributes) {
+      for (const k of Object.keys(activeDefaultP.attributes)) {
+        hints.push(`persona.${k}`);
+      }
+    }
+    return hints;
+  }, [draftVarRows, personas, activeVersion?.default_persona_id]);
 
   const columns = useMemo<ColumnDef<TestCaseResponse>[]>(
     () => [
@@ -720,7 +695,9 @@ export function DatasetsView() {
               {row.original.external_case_key}
             </span>
             {row.original.is_exact_duplicate && (
-              <SemanticBadge variant="soft" tone="uncertain">DUP</SemanticBadge>
+              <SemanticBadge variant="soft" tone="uncertain">
+                DUP
+              </SemanticBadge>
             )}
           </div>
         ),
@@ -859,7 +836,15 @@ export function DatasetsView() {
         ),
       },
     ],
-    [expandedIds, editingCaseId, inlineTitle, isImmutable, activeVersion?.draft_revision, locale, updateCaseMutation],
+    [
+      expandedIds,
+      editingCaseId,
+      inlineTitle,
+      isImmutable,
+      activeVersion?.draft_revision,
+      locale,
+      updateCaseMutation,
+    ],
   );
 
   const table = useReactTable({
@@ -872,7 +857,11 @@ export function DatasetsView() {
   if (!activeProjectId) {
     return (
       <EmptyState
-        title={locale === "vi" ? "Chọn dự án để quản lý Datasets" : "Select a project to manage Datasets"}
+        title={
+          locale === "vi"
+            ? "Chọn dự án để quản lý Datasets"
+            : "Select a project to manage Datasets"
+        }
         description="Choose an active project from the left sidebar."
       />
     );
@@ -884,28 +873,26 @@ export function DatasetsView() {
         title={locale === "vi" ? "Datasets, Test Cases & Rules" : "Datasets, Test Cases & Rules"}
         subtitle={
           locale === "vi"
-            ? "Quản lý bộ dữ liệu kiểm thử đa lượt, nhập/xuất 4 định dạng, biến/persona/fixture và phiên bản bất biến."
-            : "Manage multi-turn test datasets, 4-format import/export, variable previews, and immutable snapshots."
+            ? "No-code First: xây dựng test case đa lượt, nhập/xuất 4 định dạng, biến/persona/fixture và phiên bản bất biến."
+            : "No-code First: visual multi-turn builder, 4-format lossless import/export, variable previews, and immutable snapshots."
         }
         actions={
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant="primary"
-              data-testid="open-create-dataset"
-              onClick={() => setCreateDsOpen(true)}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {locale === "vi" ? "Tạo Dataset" : "New Dataset"}
-            </Button>
-          </div>
+          <Button
+            size="sm"
+            variant="primary"
+            data-testid="open-create-dataset"
+            onClick={() => setCreateDsOpen(true)}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {locale === "vi" ? "Tạo Dataset" : "New Dataset"}
+          </Button>
         }
       />
 
       <ErrorBanner message={errorMsg} />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* Left Dataset Rail (Neon / Basedash pattern) */}
+        {/* Left Dataset Rail */}
         <Card className="p-3 lg:col-span-3">
           <div className="mb-2 flex items-center justify-between">
             <span className="text-[11px] font-semibold tracking-wider text-[var(--ve-text-muted)] uppercase">
@@ -957,7 +944,6 @@ export function DatasetsView() {
             />
           ) : (
             <>
-              {/* Version & Action Header */}
               <Card className="flex flex-wrap items-center justify-between gap-3 p-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-semibold text-[var(--ve-text-primary)]">
@@ -1012,19 +998,19 @@ export function DatasetsView() {
                   )}
                   {activeVersion && (
                     <a
-                      href={`${API_BASE}/api/v1/dataset-versions/${activeVersion.id}/export?format=json`}
+                      href={`${API_BASE}/api/v1/dataset-versions/${activeVersion.id}/export?format=xlsx`}
                       target="_blank"
                       rel="noreferrer"
                       className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] px-2.5 text-xs font-medium text-[var(--ve-text-primary)] hover:bg-[var(--ve-bg-subtle)]"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      Export JSON
+                      Export XLSX
                     </a>
                   )}
                 </div>
               </Card>
 
-              {/* Horizontal Section Tabs (ElevenLabs pattern) */}
+              {/* Horizontal Section Tabs */}
               <div
                 role="tablist"
                 aria-label="Dataset sections"
@@ -1127,7 +1113,7 @@ export function DatasetsView() {
                           }}
                         >
                           <Upload className="h-3.5 w-3.5" />
-                          Import
+                          Import Wizard
                         </Button>
                         <Button
                           size="sm"
@@ -1142,7 +1128,6 @@ export function DatasetsView() {
                     )}
                   </div>
 
-                  {/* Flat TanStack Table v8 with expandable multi-turn rows */}
                   <div className="overflow-x-auto rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)]">
                     <table className="w-full border-collapse text-left text-[13px]">
                       <thead className="border-b border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] text-xs font-medium text-[var(--ve-text-muted)]">
@@ -1161,13 +1146,19 @@ export function DatasetsView() {
                       <tbody className="divide-y divide-[var(--ve-border-subtle)]">
                         {casesQuery.isLoading ? (
                           <tr>
-                            <td colSpan={columns.length} className="px-3 py-6 text-center text-xs text-[var(--ve-text-muted)]">
+                            <td
+                              colSpan={columns.length}
+                              className="px-3 py-6 text-center text-xs text-[var(--ve-text-muted)]"
+                            >
                               Loading test cases...
                             </td>
                           </tr>
                         ) : table.getRowModel().rows.length === 0 ? (
                           <tr>
-                            <td colSpan={columns.length} className="px-3 py-8 text-center text-xs text-[var(--ve-text-muted)]">
+                            <td
+                              colSpan={columns.length}
+                              className="px-3 py-8 text-center text-xs text-[var(--ve-text-muted)]"
+                            >
                               No test cases match the current filter.
                             </td>
                           </tr>
@@ -1225,7 +1216,6 @@ export function DatasetsView() {
                     </table>
                   </div>
 
-                  {/* Pagination Footer */}
                   <div className="flex items-center justify-between text-xs text-[var(--ve-text-muted)]">
                     <span className="font-mono tabular-nums">
                       Total: {casesQuery.data?.total ?? 0} case(s) · Page {page}
@@ -1306,57 +1296,85 @@ export function DatasetsView() {
                         >
                           {activeVersion?.id === v.id ? "Viewing" : "Inspect"}
                         </Button>
-                        <a
-                          href={`${API_BASE}/api/v1/dataset-versions/${v.id}/export?format=xlsx`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex h-7 items-center gap-1 rounded border border-[var(--ve-border-default)] px-2 text-[11px] hover:bg-[var(--ve-bg-subtle)]"
-                        >
-                          <FileSpreadsheet className="h-3 w-3" />
-                          XLSX
-                        </a>
+                        {(["xlsx", "csv", "json", "jsonl"] as const).map((fmt) => (
+                          <a
+                            key={fmt}
+                            href={`${API_BASE}/api/v1/dataset-versions/${v.id}/export?format=${fmt}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex h-7 items-center gap-1 rounded border border-[var(--ve-border-default)] px-2 text-[11px] uppercase hover:bg-[var(--ve-bg-subtle)]"
+                          >
+                            <FileSpreadsheet className="h-3 w-3" />
+                            {fmt}
+                          </a>
+                        ))}
                       </div>
                     </div>
                   ))}
                 </Card>
               )}
 
-              {/* TAB 3: VARIABLES, PERSONAS, FIXTURES, DOCUMENTS/RULES */}
+              {/* TAB 3: VARIABLES, DEFAULT PERSONA, PERSONAS, FIXTURES, DOCUMENTS/RULES */}
               {subTab === "variables" && (
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                   <Card className="space-y-3 p-4">
                     <div className="flex items-center justify-between">
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ve-text-muted)]">
-                        Dataset Variables (JSON)
+                        Dataset Defaults & Variables
                       </h3>
                       <Button
                         size="sm"
                         variant="secondary"
+                        data-testid="run-var-preview-btn"
                         onClick={() => previewVariablesMutation.mutate(undefined)}
                       >
                         <Sparkles className="h-3.5 w-3.5" />
                         Preview Resolution
                       </Button>
                     </div>
-                    <Textarea
-                      rows={5}
-                      className="font-mono text-xs"
+
+                    <FormField label="Dataset Default Persona" htmlFor="draft-default-persona">
+                      <Select
+                        id="draft-default-persona"
+                        aria-label="Dataset Default Persona"
+                        disabled={isImmutable}
+                        value={draftDefaultPersonaId}
+                        onChange={(e) => setDraftDefaultPersonaId(e.target.value)}
+                      >
+                        <option value="">None</option>
+                        {personas.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {`${p.name} (${p.persona_key} · v${p.version_number} · ${p.status})`}
+                          </option>
+                        ))}
+                      </Select>
+                    </FormField>
+
+                    <VariableBuilder
+                      label="Dataset Variables"
+                      rows={draftVarRows}
+                      onChange={setDraftVarRows}
                       disabled={isImmutable}
-                      value={draftVarsText}
-                      onChange={(e) => setDraftVarsText(e.target.value)}
+                      addButtonTestId="add-dataset-var-btn"
                     />
+
                     {!isImmutable && (
                       <Button
                         size="sm"
                         variant="primary"
-                        onClick={() => saveVarsMutation.mutate()}
-                        disabled={saveVarsMutation.isPending}
+                        data-testid="save-dataset-vars-btn"
+                        onClick={() => saveDraftSettingsMutation.mutate()}
+                        disabled={saveDraftSettingsMutation.isPending}
                       >
-                        Save Variables
+                        Save Dataset Variables & Persona
                       </Button>
                     )}
+
                     {varPreviewResult && (
-                      <div className="rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5 text-xs">
+                      <div
+                        data-testid="var-preview-output"
+                        className="rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5 text-xs"
+                      >
                         <p className="font-semibold">
                           Preview ({varPreviewResult.all_valid ? "All Valid" : "Has Errors"})
                         </p>
@@ -1369,38 +1387,42 @@ export function DatasetsView() {
 
                   <Card className="space-y-3 p-4">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ve-text-muted)]">
-                      Personas ({personasQuery.data?.length ?? 0}) & Fixtures ({fixturesQuery.data?.length ?? 0})
+                      Personas ({personas.length}) & Fixtures ({fixtures.length})
                     </h3>
                     <div className="grid grid-cols-2 gap-2">
                       <Input
                         className="h-8 text-xs"
+                        name="persona_key"
                         placeholder="persona_key"
                         value={personaKey}
                         onChange={(e) => setPersonaKey(e.target.value)}
                       />
                       <Input
                         className="h-8 text-xs"
+                        name="persona_name"
                         placeholder="Persona name"
                         value={personaName}
                         onChange={(e) => setPersonaName(e.target.value)}
                       />
                     </div>
-                    <Input
-                      className="h-8 font-mono text-xs"
-                      placeholder='{"tier":"gold"}'
-                      value={personaAttrs}
-                      onChange={(e) => setPersonaAttrs(e.target.value)}
+                    <VariableBuilder
+                      label="Persona Attributes"
+                      rows={personaAttrRows}
+                      onChange={setPersonaAttrRows}
+                      allowJsonToggle={false}
+                      addButtonTestId="add-persona-attr-btn"
                     />
                     <Button
                       size="sm"
                       variant="secondary"
+                      data-testid="create-persona-btn"
                       disabled={!personaKey.trim() || !personaName.trim()}
                       onClick={() => createPersonaMutation.mutate()}
                     >
                       Add Persona Version
                     </Button>
 
-                    <div className="border-t border-[var(--ve-border-subtle)] pt-3 space-y-2">
+                    <div className="space-y-2 border-t border-[var(--ve-border-subtle)] pt-3">
                       <div className="grid grid-cols-2 gap-2">
                         <Input
                           className="h-8 text-xs"
@@ -1424,6 +1446,7 @@ export function DatasetsView() {
                       <Button
                         size="sm"
                         variant="secondary"
+                        data-testid="create-fixture-btn"
                         disabled={!fixtureKey.trim() || !fixtureName.trim()}
                         onClick={() => createFixtureMutation.mutate()}
                       >
@@ -1434,30 +1457,46 @@ export function DatasetsView() {
 
                   <Card className="space-y-3 p-4 md:col-span-2">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ve-text-muted)]">
-                      Documents ({documentsQuery.data?.length ?? 0}) & Rule Versions ({rulesQuery.data?.length ?? 0})
+                      Documents ({documentsQuery.data?.length ?? 0}) & Rule Versions ({rules.length})
                     </h3>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-5">
                       <Input
                         className="h-8 text-xs"
+                        name="doc_title"
                         placeholder="Document title"
                         value={docTitle}
                         onChange={(e) => setDocTitle(e.target.value)}
                       />
                       <Input
                         className="h-8 text-xs"
+                        name="rule_code"
                         placeholder="Rule code (e.g. R-01)"
                         value={ruleCode}
                         onChange={(e) => setRuleCode(e.target.value)}
                       />
                       <Input
                         className="h-8 text-xs"
+                        name="rule_title"
                         placeholder="Rule title"
                         value={ruleTitle}
                         onChange={(e) => setRuleTitle(e.target.value)}
                       />
+                      <Select
+                        controlSize="sm"
+                        aria-label="Rule severity"
+                        value={ruleSeverity}
+                        onChange={(e) =>
+                          setRuleSeverity(e.target.value as "critical" | "major" | "minor")
+                        }
+                      >
+                        <option value="critical">critical</option>
+                        <option value="major">major</option>
+                        <option value="minor">minor</option>
+                      </Select>
                       <Button
                         size="sm"
                         variant="secondary"
+                        data-testid="create-doc-rule-btn"
                         disabled={!docTitle.trim() || !ruleCode.trim() || !ruleTitle.trim()}
                         onClick={() => createDocRuleMutation.mutate()}
                       >
@@ -1465,7 +1504,7 @@ export function DatasetsView() {
                       </Button>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      {(rulesQuery.data ?? []).map((r) => (
+                      {rules.map((r) => (
                         <SemanticBadge
                           key={r.id}
                           variant="outline"
@@ -1479,81 +1518,17 @@ export function DatasetsView() {
                 </div>
               )}
 
-              {/* TAB 4: SUITES */}
+              {/* TAB 4: VISUAL SUITES */}
               {subTab === "suites" && (
-                <Card className="space-y-4 p-4">
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-                    <Input
-                      className="h-8 text-xs"
-                      placeholder="Suite name"
-                      value={suiteName}
-                      onChange={(e) => setSuiteName(e.target.value)}
-                    />
-                    <Select
-                      controlSize="sm"
-                      value={suiteType}
-                      onChange={(e) =>
-                        setSuiteType(
-                          e.target.value as
-                            | "business"
-                            | "smoke"
-                            | "regression"
-                            | "guardrail"
-                            | "custom",
-                        )
-                      }
-                    >
-                      <option value="smoke">smoke</option>
-                      <option value="business">business</option>
-                      <option value="regression">regression</option>
-                      <option value="guardrail">guardrail</option>
-                      <option value="custom">custom</option>
-                    </Select>
-                    <Select
-                      controlSize="sm"
-                      value={suiteStatusRule}
-                      onChange={(e) => setSuiteStatusRule(e.target.value)}
-                    >
-                      <option value="ready">lifecycle_status = ready</option>
-                      <option value="draft">lifecycle_status = draft</option>
-                    </Select>
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      disabled={!suiteName.trim()}
-                      onClick={() => createSuiteMutation.mutate()}
-                    >
-                      <Layers className="h-3.5 w-3.5" />
-                      Create Suite
-                    </Button>
-                  </div>
-
-                  <div className="divide-y divide-[var(--ve-border-subtle)] rounded-md border border-[var(--ve-border-default)]">
-                    {(suitesQuery.data ?? []).map((s) => (
-                      <div key={s.id} className="flex items-center justify-between p-3 text-xs">
-                        <div className="flex items-center gap-2">
-                          <span className="font-medium">{s.name}</span>
-                          <SemanticBadge variant="outline" tone="neutral">
-                            {s.suite_type}
-                          </SemanticBadge>
-                        </div>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => resolveSuiteMutation.mutate(s.id)}
-                        >
-                          Resolve against v{activeVersion?.version_number ?? "?"}
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                  {suiteResolveResult && (
-                    <div className="rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5 text-xs">
-                      Matched <strong className="font-mono">{suiteResolveResult.count}</strong> case(s):{" "}
-                      <span className="font-mono">{suiteResolveResult.keys.join(", ") || "none"}</span>
-                    </div>
-                  )}
-                </Card>
+                <SuitesPanel
+                  suites={suitesQuery.data ?? []}
+                  rules={rules}
+                  activeVersion={activeVersion}
+                  onCreateSuite={(p) => createSuiteMutation.mutate(p)}
+                  onResolveSuite={(id) => resolveSuiteMutation.mutate(id)}
+                  resolveResult={suiteResolveResult}
+                  isCreating={createSuiteMutation.isPending}
+                />
               )}
             </>
           )}
@@ -1567,7 +1542,7 @@ export function DatasetsView() {
           if (!open) setCreateDsOpen(false);
         }}
         title="Create Dataset"
-        description="Starts at Draft v1. Publish to freeze an immutable snapshot."
+        description="Starts at Draft v1. Optionally attach a Dataset Default Persona."
       >
         <form
           onSubmit={(e) => {
@@ -1593,6 +1568,22 @@ export function DatasetsView() {
               onChange={(e) => setDsDesc(e.target.value)}
             />
           </FormField>
+          {personas.length > 0 && (
+            <FormField label="Default Persona (Optional)" htmlFor="ds-default-persona">
+              <Select
+                id="ds-default-persona"
+                value={dsDefaultPersonaId}
+                onChange={(e) => setDsDefaultPersonaId(e.target.value)}
+              >
+                <option value="">None</option>
+                {personas.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {`${p.name} (${p.persona_key} · v${p.version_number})`}
+                  </option>
+                ))}
+              </Select>
+            </FormField>
+          )}
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setCreateDsOpen(false)}>
               Cancel
@@ -1604,229 +1595,33 @@ export function DatasetsView() {
         </form>
       </ModalDialog>
 
-      {/* Create Test Case Dialog (No-code & Advanced JSON) */}
-      <ModalDialog
+      {/* Modular No-code First Case Builder Modal */}
+      <CaseBuilderModal
         open={createCaseOpen}
-        onOpenChange={(open) => {
-          if (!open) setCreateCaseOpen(false);
-        }}
-        title="Add Test Case to Draft"
-      >
-        <div className="mb-3 flex gap-2">
-          <Button
-            size="sm"
-            variant={caseMode === "nocode" ? "primary" : "secondary"}
-            onClick={() => setCaseMode("nocode")}
-          >
-            No-code Form
-          </Button>
-          <Button
-            size="sm"
-            variant={caseMode === "json" ? "primary" : "secondary"}
-            onClick={() => setCaseMode("json")}
-          >
-            Advanced JSON
-          </Button>
-        </div>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            createCaseMutation.mutate();
-          }}
-          className="space-y-3"
-        >
-          {caseMode === "nocode" ? (
-            <>
-              <div className="grid grid-cols-2 gap-2">
-                <FormField label="Case Key" htmlFor="tc-key" required>
-                  <Input
-                    id="tc-key"
-                    name="case_key"
-                    value={newCaseKey}
-                    onChange={(e) => setNewCaseKey(e.target.value)}
-                    required
-                  />
-                </FormField>
-                <FormField label="Status" htmlFor="tc-status">
-                  <Select
-                    id="tc-status"
-                    value={newCaseStatus}
-                    onChange={(e) => setNewCaseStatus(e.target.value as "draft" | "ready")}
-                  >
-                    <option value="ready">ready</option>
-                    <option value="draft">draft</option>
-                  </Select>
-                </FormField>
-              </div>
-              <FormField label="Title" htmlFor="tc-title" required>
-                <Input
-                  id="tc-title"
-                  name="case_title"
-                  value={newCaseTitle}
-                  onChange={(e) => setNewCaseTitle(e.target.value)}
-                  required
-                />
-              </FormField>
-              <FormField label="Business Domain" htmlFor="tc-domain">
-                <Input
-                  id="tc-domain"
-                  value={newCaseDomain}
-                  onChange={(e) => setNewCaseDomain(e.target.value)}
-                />
-              </FormField>
-              <FormField label="Turn 1 Input (Text)" htmlFor="tc-turn1" required>
-                <Textarea
-                  id="tc-turn1"
-                  name="turn_1_text"
-                  rows={2}
-                  value={newTurn1Text}
-                  onChange={(e) => setNewTurn1Text(e.target.value)}
-                  required
-                />
-              </FormField>
-              <FormField label="Turn 2 Input (Optional multi-turn)" htmlFor="tc-turn2">
-                <Textarea
-                  id="tc-turn2"
-                  name="turn_2_text"
-                  rows={2}
-                  value={newTurn2Text}
-                  onChange={(e) => setNewTurn2Text(e.target.value)}
-                />
-              </FormField>
-              <FormField label="Expected Behavior" htmlFor="tc-expected">
-                <Input
-                  id="tc-expected"
-                  name="expected_behavior"
-                  value={newExpectedBehavior}
-                  onChange={(e) => setNewExpectedBehavior(e.target.value)}
-                />
-              </FormField>
-            </>
-          ) : (
-            <FormField label="Test Case JSON Payload" htmlFor="tc-json">
-              <Textarea
-                id="tc-json"
-                rows={10}
-                className="font-mono text-xs"
-                value={newCaseJson}
-                onChange={(e) => setNewCaseJson(e.target.value)}
-              />
-            </FormField>
-          )}
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setCreateCaseOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" disabled={createCaseMutation.isPending}>
-              Add Case
-            </Button>
-          </div>
-        </form>
-      </ModalDialog>
+        onOpenChange={setCreateCaseOpen}
+        personas={personas}
+        fixtures={fixtures}
+        rules={rules}
+        datasetDefaultPersonaId={activeVersion?.default_persona_id ?? null}
+        placeholderHints={placeholderHints}
+        onSubmit={(payload) => createCaseMutation.mutate(payload)}
+        isSubmitting={createCaseMutation.isPending}
+      />
 
-      {/* Import Modal (Preview -> Review Errors -> Confirm Valid Rows Only) */}
-      <ModalDialog
+      {/* Modular 3-Step Visual Import Wizard */}
+      <ImportWizardModal
         open={importOpen}
-        onOpenChange={(open) => {
-          if (!open) setImportOpen(false);
-        }}
-        title="Import Test Cases (XLSX / CSV / JSON / JSONL)"
-        description="Preview parses all rows without writing to the dataset. Confirm valid rows to commit atomically."
-      >
-        <div className="space-y-3 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <Select
-              controlSize="sm"
-              aria-label="Import format"
-              value={importFmt}
-              onChange={(e) => setImportFmt(e.target.value as ImportFmt)}
-            >
-              <option value="csv">CSV</option>
-              <option value="xlsx">XLSX</option>
-              <option value="json">JSON</option>
-              <option value="jsonl">JSONL</option>
-            </Select>
-            <a
-              href={`${API_BASE}/api/v1/datasets/import/template?format=${importFmt}`}
-              target="_blank"
-              rel="noreferrer"
-              className="text-[var(--ve-brand-fg)] hover:underline"
-            >
-              Download .{importFmt} template
-            </a>
-          </div>
-          <input
-            type="file"
-            data-testid="import-file-input"
-            accept=".xlsx,.csv,.json,.jsonl"
-            onChange={async (e) => {
-              const f = e.target.files?.[0];
-              if (!f) return;
-              const ext = f.name.split(".").pop()?.toLowerCase();
-              if (ext === "xlsx" || ext === "csv" || ext === "json" || ext === "jsonl") {
-                setImportFmt(ext);
-              }
-              const b64 = await fileToBase64(f);
-              setImportB64(b64);
-              setImportPreview(null);
-            }}
-          />
-          <FormField label="Optional Column Mapping JSON" htmlFor="imp-map">
-            <Input
-              id="imp-map"
-              className="font-mono"
-              value={importMappingJson}
-              onChange={(e) => setImportMappingJson(e.target.value)}
-            />
-          </FormField>
-          <Button
-            size="sm"
-            variant="secondary"
-            data-testid="run-import-preview"
-            disabled={!importB64 || importPreviewMutation.isPending}
-            onClick={() => importPreviewMutation.mutate()}
-          >
-            Preview & Validate All Rows
-          </Button>
-
-          {importPreview && (
-            <div className="space-y-2 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-3">
-              <div className="flex flex-wrap gap-3 font-mono tabular-nums">
-                <span>Rows: {importPreview.total_rows}</span>
-                <span>Valid Cases: {importPreview.valid_case_count}</span>
-                <span>Errors: {importPreview.invalid_row_count}</span>
-                <span>Duplicates: {importPreview.duplicate_count}</span>
-              </div>
-              {(importPreview.row_errors ?? []).length > 0 && (
-                <ul className="max-h-28 overflow-auto space-y-1 text-[var(--ve-danger-fg)]">
-                  {(importPreview.row_errors ?? []).map((err, idx) => (
-                    <li key={idx}>
-                      Row {err.row_number} [{err.code}]: {err.message}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <label className="flex items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={skipDuplicates}
-                  onChange={(e) => setSkipDuplicates(e.target.checked)}
-                />
-                Skip exact duplicates on commit
-              </label>
-              <Button
-                size="sm"
-                variant="primary"
-                data-testid="confirm-import-commit"
-                disabled={!importPreview.preview_token || importCommitMutation.isPending}
-                onClick={() => importCommitMutation.mutate()}
-              >
-                Confirm & Commit Valid Rows Only
-              </Button>
-            </div>
-          )}
-        </div>
-      </ModalDialog>
+        onOpenChange={setImportOpen}
+        apiBase={API_BASE}
+        rules={rules}
+        personas={personas}
+        fixtures={fixtures}
+        preview={importPreview}
+        isPreviewing={importPreviewMutation.isPending}
+        isCommitting={importCommitMutation.isPending}
+        onRunPreview={(args) => importPreviewMutation.mutate(args)}
+        onConfirmCommit={(args) => importCommitMutation.mutate(args)}
+      />
 
       {/* Publish Confirmation Dialog */}
       <ModalDialog
@@ -1835,7 +1630,7 @@ export function DatasetsView() {
           if (!open) setPublishConfirmOpen(false);
         }}
         title="Publish Immutable Snapshot?"
-        description="Publishing freezes all test cases, turns, variables, and referenced persona/fixture/rule versions with a canonical SHA-256 hash."
+        description="Publishing freezes all test cases, turns, variables, default persona, and referenced persona/fixture/rule versions with a canonical SHA-256 hash."
       >
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={() => setPublishConfirmOpen(false)}>
@@ -1872,7 +1667,9 @@ export function DatasetsView() {
               </span>
             </div>
             <div>
-              <p className="font-semibold text-[var(--ve-text-muted)] uppercase">Turns ({drawerCase.turns?.length ?? 0})</p>
+              <p className="font-semibold text-[var(--ve-text-muted)] uppercase">
+                Turns ({drawerCase.turns?.length ?? 0})
+              </p>
               <div className="mt-1.5 space-y-2">
                 {(drawerCase.turns ?? []).map((t) => (
                   <div

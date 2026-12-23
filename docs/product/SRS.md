@@ -34,13 +34,14 @@
 - **FR-DAT-02:** Mỗi `TestCase` có vòng đời `Draft → Ready → Archived` (`DT12`). Mặc định chỉ đưa các case `Ready` vào Run.
 - **FR-DAT-03:** Dataset ở trạng thái `Draft` cho phép sửa trực tiếp; khi Publish hoặc chạy Run, hệ thống đóng băng thành `DatasetVersion` bất biến (`DT06`, `RES11`).
 - **FR-DAT-04:** Mỗi turn và toàn case hỗ trợ khai báo `Expected` gồm: `expected_behavior`, `structured_assertions`, `expected_output`, và `rule_refs` (`DT10`).
-- **FR-DAT-05:** Liên kết nhiều-nhiều giữa `RuleVersion` (thuộc `DocumentVersion`) và `TestCase` (`DT11`).
+- **FR-DAT-05:** Liên kết nhiều-nhiều giữa `RuleVersion` (thuộc `DocumentVersion`) và `TestCase` / `TestTurn` (`DT11`), giữ nguyên **chính xác phiên bản (`RuleVersion` & `DocumentVersion`)** và tách biệt hoàn toàn `case_rule_refs` với `turn_rule_refs` khi export/import (tuyệt đối không tự ý remap sang bản mới nhất hoặc âm thầm bỏ qua tham chiếu không hợp lệ/revoked/cross-project).
 - **FR-DAT-06:** Hỗ trợ `Variable/Placeholder` (ví dụ `{{persona.name}}`, `{{fixture.order_id}}`) kèm tính năng preview giá trị đã resolve trước khi chạy (`DT07`).
 - **FR-DAT-07:** `Fixture` dùng chung có hook `setup`/`teardown` gọi qua adapter nếu `supports_fixture_setup_teardown = true`; nếu target không hỗ trợ thì đánh dấu `manual_fixture_required` và hiển thị hướng dẫn thực hiện thủ công (`DT08`).
-- **FR-DAT-08:** `Persona` / Test User dùng chung, có thể gán ở cấp Dataset hoặc từng Case (`DT09`).
-- **FR-DAT-09:** `Suite` gom nhóm testcase theo nghiệp vụ, `smoke`, `regression`, `guardrail`, hoặc bộ lọc tùy chỉnh (`DT13`).
+- **FR-DAT-08:** `Persona` / Test User dùng chung, có thể gán ở cấp Dataset (`DatasetVersion.default_persona_id`, khóa bất biến khi publish và sao chép khi COW Draft) hoặc override ở từng Case (`DT09`).
+- **FR-DAT-09:** `Suite` gom nhóm testcase theo nghiệp vụ, `smoke`, `regression`, `guardrail`, hoặc bộ lọc tùy chỉnh qua visual filter builder (`DT13`).
 - **FR-DAT-10:** Phát hiện trùng lặp chính xác (exact duplicate trên normalized input/turns) ở MVP (`DT14`).
-- **FR-DAT-11:** Import/Export định dạng `.xlsx`, `.csv`, `.json`, `.jsonl` (`DT03`) với template chuẩn và mapping cột tùy chỉnh (`DT04`). Luồng import bắt buộc: **Upload → Parse & Validate toàn bộ dòng → Preview bảng dòng hợp lệ + danh sách lỗi chi tiết → QC xác nhận mới ghi các dòng hợp lệ** (`DT05`).
+- **FR-DAT-11:** Import/Export định dạng `.xlsx`, `.csv`, `.json`, `.jsonl` (`DT03`) với template chuẩn và mapping cột tùy chỉnh (`DT04`), chống spreadsheet formula injection có thể đảo ngược losslessly cho literal `=`/`+`/`@` do ViEvals export (nhưng vẫn chặn raw formula chưa escape). Luồng import bắt buộc: **Upload → Parse & Validate toàn bộ dòng → Preview bảng dòng hợp lệ + danh sách lỗi chi tiết + `unresolved_refs` → QC xác nhận (`ref_resolutions`) mới ghi các dòng hợp lệ** (`DT05`).
+- **FR-DAT-12 (Global UX Principles `GUX01–GUX08`):** Mọi luồng nghiệp vụ QC/QA chính là **No-code First** (multi-turn builder >=10 turns, assertion builder, typed variable key-value builder, 3-step visual Import Wizard, visual Suite condition builder), đồng bộ 2 chiều Form ↔ Advanced JSON không làm mất `extra_fields` và không ghi đè JSON đang lỗi cú pháp.
 
 ---
 

@@ -372,6 +372,7 @@ class DatasetCreateRequest(StrictRequestModel):
     name: str = Field(min_length=1, max_length=200)
     description: str = ""
     variables: dict[str, Any] = Field(default_factory=dict)
+    default_persona_id: str | None = None
 
 
 class DatasetUpdateRequest(StrictRequestModel):
@@ -400,6 +401,7 @@ class DatasetVersionResponse(BaseModel):
     status: Literal["draft", "published"]
     is_immutable: bool
     draft_revision: int
+    default_persona_id: str | None = None
     variables: dict[str, Any] = Field(default_factory=dict)
     frozen_refs: dict[str, Any] | None = None
     content_hash: str | None = None
@@ -412,7 +414,9 @@ class DatasetVersionResponse(BaseModel):
 
 
 class DatasetDraftVariablesUpdateRequest(StrictRequestModel):
-    variables: dict[str, Any] = Field(default_factory=dict)
+    variables: dict[str, Any] | None = None
+    default_persona_id: str | None = None
+    clear_default_persona: bool = False
     expected_draft_revision: int = Field(ge=1)
 
 
@@ -531,6 +535,7 @@ class ImportPreviewRequest(StrictRequestModel):
     format: ImportFormatLiteral
     content_base64: str = Field(min_length=1)
     column_mapping: dict[str, str] | None = None
+    ref_resolutions: dict[str, str] | None = None
 
 
 class ImportRowErrorResponse(BaseModel):
@@ -565,8 +570,10 @@ class ImportPreviewResponse(BaseModel):
     duplicate_count: int
     detected_columns: list[str] = Field(default_factory=list)
     applied_mapping: dict[str, str] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
     valid_cases: list[ImportPreviewCaseSummary] = Field(default_factory=list)
     row_errors: list[ImportRowErrorResponse] = Field(default_factory=list)
+    unresolved_refs: list[ImportRowErrorResponse] = Field(default_factory=list)
 
 
 class ImportCommitRequest(StrictRequestModel):

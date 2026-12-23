@@ -414,3 +414,295 @@ def test_p3_import_preview_token_security_commit_export_and_suites(client: TestC
     assert resolved.status_code == 200
     assert resolved.json()["matched_count"] == 1
     assert resolved.json()["matched_case_keys"] == ["TC-001"]
+
+
+def test_p31_r01_r02_r04_exact_rule_versions_unresolved_refs_and_dataset_persona(
+    client: TestClient,
+) -> None:
+    """IA01/IA02/IA04 regression: exact rule versions, case/turn rules, dataset default persona."""
+    seed_user(client, username="qa_p31", email="qap31@example.com", password="QaPass!123")
+    csrf = login_client(client, username="qa_p31", password="QaPass!123")
+
+    proj_a = client.post(
+        "/api/v1/projects",
+        json={"name": "P31 Main", "slug": "p31-main"},
+        headers=_headers(csrf),
+    ).json()
+    proj_b = client.post(
+        "/api/v1/projects",
+        json={"name": "P31 Other", "slug": "p31-other"},
+        headers=_headers(csrf),
+    ).json()
+
+    # Personas (dataset default + case override) and Fixture
+    p_default = client.post(
+        f"/api/v1/projects/{proj_a['id']}/personas",
+        json={
+            "persona_key": "std_buyer",
+            "name": "Standard Buyer",
+            "attributes": {"tier": "silver"},
+        },
+        headers=_headers(csrf),
+    ).json()
+    p_override = client.post(
+        f"/api/v1/projects/{proj_a['id']}/personas",
+        json={"persona_key": "vip_buyer", "name": "VIP Buyer", "attributes": {"tier": "diamond"}},
+        headers=_headers(csrf),
+    ).json()
+    fixture = client.post(
+        f"/api/v1/projects/{proj_a['id']}/fixtures",
+        json={
+            "fixture_key": "seed_cart",
+            "name": "Seed Cart",
+            "setup_spec": {"cart_id": "CART-42"},
+            "manual_instructions": "Verify cart seed.",
+            "supports_automated_setup": False,
+        },
+        headers=_headers(csrf),
+    ).json()
+
+    # Documents & RuleVersions (V1 and V2 coexisting + revoked + inactive + cross-project)
+    doc_a = client.post(
+        f"/api/v1/projects/{proj_a['id']}/documents",
+        json={"title": "Policy Doc", "version_label": "v1.0", "content_text": "Policy v1"},
+        headers=_headers(csrf),
+    ).json()
+    doc_a_v1 = doc_a["versions"][0]["id"]
+    doc_a_v2 = client.post(
+        f"/api/v1/documents/{doc_a['id']}/versions",
+        json={"version_label": "v2.0", "content_text": "Policy v2"},
+        headers=_headers(csrf),
+    ).json()["id"]
+
+    rule_case = client.post(
+        f"/api/v1/projects/{proj_a['id']}/rules",
+        json={
+            "document_version_id": doc_a_v1,
+            "rule_code": "CASE-RULE",
+            "title": "Case-level compliance",
+            "severity": "critical",
+        },
+        headers=_headers(csrf),
+    ).json()
+    rule_turn_v1 = client.post(
+        f"/api/v1/projects/{proj_a['id']}/rules",
+        json={
+            "document_version_id": doc_a_v1,
+            "rule_code": "TURN-RULE",
+            "title": "Turn rule v1",
+            "severity": "major",
+        },
+        headers=_headers(csrf),
+    ).json()
+    # Create v2 of TURN-RULE on doc_a_v2 so v1 and v2 coexist!
+    rule_turn_v2 = client.post(
+        f"/api/v1/projects/{proj_a['id']}/rules",
+        json={
+            "document_version_id": doc_a_v2,
+            "rule_code": "TURN-RULE",
+            "title": "Turn rule v2",
+            "severity": "critical",
+        },
+        headers=_headers(csrf),
+    ).json()
+    assert rule_turn_v1["version_number"] == 1
+    assert rule_turn_v2["version_number"] == 2
+
+    # Inactive rule & Revoked doc rule & Cross-project rule
+    rule_inactive = client.post(
+        f"/api/v1/projects/{proj_a['id']}/rules",
+        json={
+            "document_version_id": doc_a_v1,
+            "rule_code": "INACTIVE-RULE",
+            "title": "Inactive",
+            "severity": "minor",
+        },
+        headers=_headers(csrf),
+    ).json()
+    client.patch(
+        f"/api/v1/rules/{rule_inactive['id']}",
+        json={"is_active": False},
+        headers=_headers(csrf),
+    )
+
+    doc_rev = client.post(
+        f"/api/v1/projects/{proj_a['id']}/documents",
+        json={"title": "Revoked Doc", "version_label": "v1.0", "content_text": "Old"},
+        headers=_headers(csrf),
+    ).json()
+    doc_rev_v1 = doc_rev["versions"][0]["id"]
+    client.post(
+        f"/api/v1/projects/{proj_a['id']}/rules",
+        json={
+            "document_version_id": doc_rev_v1,
+            "rule_code": "REVOKED-RULE",
+            "title": "On revoked doc",
+            "severity": "major",
+        },
+        headers=_headers(csrf),
+    )
+    client.post(f"/api/v1/document-versions/{doc_rev_v1}/revoke", headers=_headers(csrf))
+
+    doc_b = client.post(
+        f"/api/v1/projects/{proj_b['id']}/documents",
+        json={"title": "Other Proj Doc", "version_label": "v1.0", "content_text": "Other"},
+        headers=_headers(csrf),
+    ).json()
+    rule_other_proj = client.post(
+        f"/api/v1/projects/{proj_b['id']}/rules",
+        json={
+            "document_version_id": doc_b["versions"][0]["id"],
+            "rule_code": "OTHER-PROJ-RULE",
+            "title": "Foreign rule",
+            "severity": "critical",
+        },
+        headers=_headers(csrf),
+    ).json()
+
+    # Create Dataset with default_persona_id = p_default
+    ds = client.post(
+        f"/api/v1/projects/{proj_a['id']}/datasets",
+        json={"name": "P31 Integrity DS", "default_persona_id": p_default["id"]},
+        headers=_headers(csrf),
+    ).json()
+    ver_id = ds["current_draft_version_id"]
+
+    # Case 1 inherits dataset default persona, binds CASE-RULE@v1 on case & TURN-RULE@v1 on turn 1
+    c1 = client.post(
+        f"/api/v1/datasets/{ds['id']}/cases",
+        json={
+            "external_case_key": "TC-INHERIT",
+            "title": "Inherits dataset persona & exact rule v1",
+            "lifecycle_status": "ready",
+            "rule_version_ids": [rule_case["id"]],
+            "turns": [
+                {
+                    "turn_index": 1,
+                    "input_type": "text",
+                    "input_payload": {"text": "Tier is {{persona.tier}}"},
+                    "expected_behavior": "Acknowledge silver tier",
+                    "rule_version_ids": [rule_turn_v1["id"]],
+                }
+            ],
+        },
+        headers=_headers(csrf),
+    ).json()
+
+    # Case 2 overrides persona with p_override & binds fixture
+    c2 = client.post(
+        f"/api/v1/datasets/{ds['id']}/cases",
+        json={
+            "external_case_key": "TC-OVERRIDE",
+            "title": "Overrides persona with VIP",
+            "lifecycle_status": "ready",
+            "persona_id": p_override["id"],
+            "fixture_id": fixture["id"],
+            "turns": [
+                {
+                    "turn_index": 1,
+                    "input_type": "text",
+                    "input_payload": {"text": "VIP {{persona.tier}} cart {{fixture.cart_id}}"},
+                }
+            ],
+        },
+        headers=_headers(csrf),
+    ).json()
+
+    # Verify variable preview respects dataset default persona AND case override
+    pv = client.post(
+        f"/api/v1/dataset-versions/{ver_id}/preview-variables",
+        json={},
+        headers=_headers(csrf),
+    ).json()
+    assert pv["all_valid"] is True
+    by_key = {item["external_case_key"]: item for item in pv["cases"]}
+    assert by_key["TC-INHERIT"]["turns"][0]["resolved_input"]["text"] == "Tier is silver"
+    assert by_key["TC-OVERRIDE"]["turns"][0]["resolved_input"]["text"] == "VIP diamond cart CART-42"
+    assert by_key["TC-OVERRIDE"]["fixture_manual_required"] is True
+
+    # Round-trip across all 4 formats preserves exact CASE-RULE@v1 vs TURN-RULE@v1 (not v2)
+    for fmt in ("xlsx", "csv", "json", "jsonl"):
+        exp = client.get(f"/api/v1/dataset-versions/{ver_id}/export?format={fmt}")
+        assert exp.status_code == 200
+        ds_rt = client.post(
+            f"/api/v1/projects/{proj_a['id']}/datasets",
+            json={"name": f"RT {fmt}"},
+            headers=_headers(csrf),
+        ).json()
+        prev = client.post(
+            f"/api/v1/datasets/{ds_rt['id']}/import/preview",
+            json={"format": fmt, "content_base64": base64.b64encode(exp.content).decode("ascii")},
+            headers=_headers(csrf),
+        ).json()
+        assert prev["invalid_row_count"] == 0, f"Failed {fmt}: {prev['row_errors']}"
+        assert prev["valid_case_count"] == 2
+        comm = client.post(
+            f"/api/v1/datasets/{ds_rt['id']}/import/commit",
+            json={"preview_token": prev["preview_token"], "confirm_valid_rows_only": True},
+            headers=_headers(csrf),
+        )
+        assert comm.status_code == 200
+        rt_cases = {
+            c["external_case_key"]: c
+            for c in client.get(f"/api/v1/datasets/{ds_rt['id']}/cases").json()["items"]
+        }
+        assert rt_cases["TC-INHERIT"]["rule_version_ids"] == [rule_case["id"]]
+        assert rt_cases["TC-INHERIT"]["turns"][0]["rule_version_ids"] == [rule_turn_v1["id"]]
+        assert rt_cases["TC-OVERRIDE"]["persona_id"] == p_override["id"]
+        assert rt_cases["TC-OVERRIDE"]["fixture_id"] == fixture["id"]
+
+    # Unresolved / ambiguous / revoked / inactive / cross-project refs MUST be reported explicitly
+    bad_csv = "\n".join(
+        [
+            "external_case_key,title,turn_index,input_type,input_payload,case_rule_refs,turn_rule_refs",
+            "BAD-UNK,Unknown,1,text,hi,DOES-NOT-EXIST@v1,",
+            "BAD-AMB,Ambiguous,1,text,hi,,TURN-RULE",
+            "BAD-INA,Inactive,1,text,hi,INACTIVE-RULE@v1,",
+            "BAD-REV,Revoked,1,text,hi,REVOKED-RULE@v1,",
+            f"BAD-XPR,CrossProj,1,text,hi,id:{rule_other_proj['id']},",
+            "OK-1,Valid,1,text,valid ok,CASE-RULE@v1,TURN-RULE@v1",
+        ]
+    ).encode("utf-8")
+    ds_check = client.post(
+        f"/api/v1/projects/{proj_a['id']}/datasets",
+        json={"name": "Ref Check DS"},
+        headers=_headers(csrf),
+    ).json()
+    prev_bad = client.post(
+        f"/api/v1/datasets/{ds_check['id']}/import/preview",
+        json={"format": "csv", "content_base64": base64.b64encode(bad_csv).decode("ascii")},
+        headers=_headers(csrf),
+    ).json()
+    assert prev_bad["valid_case_count"] == 1
+    codes = {e["code"] for e in prev_bad["unresolved_refs"]}
+    assert {
+        "UNKNOWN_RULE_REF",
+        "AMBIGUOUS_RULE_VERSION",
+        "INACTIVE_RULE_REF",
+        "REVOKED_RULE_REF",
+        "CROSS_PROJECT_REF",
+    }.issubset(codes)
+
+    # Explicit ref_resolutions lets QC remap UNKNOWN and AMBIGUOUS refs cleanly
+    prev_resolved = client.post(
+        f"/api/v1/datasets/{ds_check['id']}/import/preview",
+        json={
+            "format": "csv",
+            "content_base64": base64.b64encode(bad_csv).decode("ascii"),
+            "ref_resolutions": {
+                "DOES-NOT-EXIST@v1": "CASE-RULE@v1",
+                "TURN-RULE": "TURN-RULE@v2",
+            },
+        },
+        headers=_headers(csrf),
+    ).json()
+    assert prev_resolved["valid_case_count"] == 3
+
+    # Publish & verify default_persona_id is frozen and copied on COW draft
+    pub = client.post(
+        f"/api/v1/datasets/{ds['id']}/publish", json={}, headers=_headers(csrf)
+    ).json()
+    assert pub["default_persona_id"] == p_default["id"]
+    cow = client.post(f"/api/v1/datasets/{ds['id']}/drafts", json={}, headers=_headers(csrf)).json()
+    assert cow["default_persona_id"] == p_default["id"]
+    _ = (c1, c2)

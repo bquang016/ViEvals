@@ -110,9 +110,102 @@ def test_p3_import_security_bounds_zip_bomb_and_spreadsheet_sanitization() -> No
 
     # Safe spreadsheet cell neutralization
     assert sanitize_spreadsheet_cell("=SUM(A1:A2)") == "'=SUM(A1:A2)"
+    assert sanitize_spreadsheet_cell("'=quoted") == "''=quoted"
     assert sanitize_spreadsheet_cell("+1+1") == "'+1+1"
     assert sanitize_spreadsheet_cell("-42.5") == "-42.5"
     assert sanitize_spreadsheet_cell("normal text") == "normal text"
+
+
+@pytest.mark.parametrize("fmt", ["xlsx", "csv", "json", "jsonl"])
+def test_p31_r01_ia01_case_rule_and_turn_rule_never_mix_across_four_formats(
+    fmt: Literal["xlsx", "csv", "json", "jsonl"],
+) -> None:
+    """Repro IA01: CASE-RULE and TURN-RULE stay strictly separated across 4-format round-trip."""
+    cases = [
+        {
+            "external_case_key": "IA01-TC-1",
+            "title": "Case vs Turn rule separation",
+            "lifecycle_status": "ready",
+            "business_domain": "compliance",
+            "persona_ref": "vip_user@v2",
+            "fixture_ref": "seed_order@v1",
+            "variables": {"order_id": "ORD-99", "nested": {"k": [1, 2]}},
+            "case_expected": {"overall": "pass"},
+            "case_rule_refs": ["CASE-RULE@v1"],
+            "turns": [
+                {
+                    "turn_index": 1,
+                    "input_type": "text",
+                    "input_payload": {"text": "Xin chào, kiểm tra đơn {{order_id}}"},
+                    "expected_behavior": "Verify order",
+                    "expected_output": {"step": 1},
+                    "structured_assertions": [{"type": "contains", "value": "ORD-99"}],
+                    "preconditions": {"logged_in": True},
+                    "turn_rule_refs": ["TURN-RULE@v1"],
+                },
+                {
+                    "turn_index": 2,
+                    "input_type": "json",
+                    "input_payload": {"confirm": True, "items": ["phở", "bún chả"]},
+                    "expected_behavior": "Complete flow",
+                    "expected_output": {"done": True},
+                    "structured_assertions": [{"type": "eq", "field": "done", "value": True}],
+                    "preconditions": {},
+                    "turn_rule_refs": ["TURN2-RULE@v2"],
+                },
+            ],
+        }
+    ]
+    raw, _, _ = export_dataset_cases(cases, fmt=fmt, default_persona_ref="default_p@v1")
+    parsed = parse_and_validate_import(raw_bytes=raw, fmt=fmt)
+    assert parsed.invalid_row_count == 0
+    assert parsed.valid_case_count == 1
+    c = parsed.valid_cases[0]
+    assert c.case_rule_refs == ["CASE-RULE@v1"]
+    assert c.persona_ref == "vip_user@v2"
+    assert c.fixture_ref == "seed_order@v1"
+    assert c.variables == {"order_id": "ORD-99", "nested": {"k": [1, 2]}}
+    assert len(c.turns) == 2
+    assert c.turns[0].turn_rule_refs == ["TURN-RULE@v1"]
+    assert c.turns[1].turn_rule_refs == ["TURN2-RULE@v2"]
+    assert c.turns[1].input_payload == {"confirm": True, "items": ["phở", "bún chả"]}
+
+
+@pytest.mark.parametrize("fmt", ["xlsx", "csv", "json", "jsonl"])
+def test_p31_r03_ia03_lossless_literal_equals_unicode_multiline_and_formula_defense(
+    fmt: Literal["xlsx", "csv", "json", "jsonl"],
+) -> None:
+    """R03: literal text starting with '=' round-trips losslessly without extra apostrophe."""
+    literal_eq = "=1+1 là phép tính\nDòng 2: tiếng Việt 🍜"
+    literal_quoted = "'=already_quoted"
+    cases = [
+        {
+            "external_case_key": "R03-TC-1",
+            "title": "=Literal title",
+            "lifecycle_status": "ready",
+            "business_domain": "math",
+            "turns": [
+                {
+                    "turn_index": 1,
+                    "input_type": "text",
+                    "input_payload": {"text": literal_eq},
+                    "expected_behavior": literal_quoted,
+                    "structured_assertions": [],
+                    "preconditions": {},
+                    "turn_rule_refs": [],
+                }
+            ],
+        }
+    ]
+    raw, _, _ = export_dataset_cases(cases, fmt=fmt)
+    if fmt == "csv":
+        assert b"'=1+1" in raw  # Spreadsheet formula defense is active in exported file
+    parsed = parse_and_validate_import(raw_bytes=raw, fmt=fmt)
+    assert parsed.invalid_row_count == 0
+    assert parsed.valid_case_count == 1
+    assert parsed.valid_cases[0].title == "=Literal title"
+    assert parsed.valid_cases[0].turns[0].input_payload["text"] == literal_eq
+    assert parsed.valid_cases[0].turns[0].expected_behavior == literal_quoted
 
 
 def test_p3_ac12_deterministic_variable_resolution_precedence_types_and_cycles() -> None:

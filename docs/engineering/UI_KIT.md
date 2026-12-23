@@ -84,3 +84,18 @@ Export qua `frontend/src/components/shared/index.ts`:
   - `.agents/skills/ui-craft-system/SKILL.md`: Quy chuẩn Neutral Zinc, Primary Charcoal, Cobalt accent tiết chế, 3-tier badges, bảng phẳng `36–40px`, custom popovers và pre-ship visual craft checklist.
   - `.agents/skills/icon-craft-system/SKILL.md`: Quy chuẩn chọn 1 thư viện icon (`lucide-react`), quy trình tra cứu không đoán tên, hiệu chỉnh `strokeWidth` quang học (`1.75`/`1.5`) qua `UiIcon` và accessibility.
 - **Traceability:** Phủ đầy đủ `UAC01–UAC08` và các hạng mục closeout `R01` (visual polish), `R02` (approved skills), `R03` (docs/tokens/API alignment), `R05` (keyboard/ARIA verification cho `SelectMenu` & `SearchableCombobox`).
+
+---
+
+## 7. Global No-code First UX Principles (`GUX01–GUX08` — Phase 3.1+)
+
+Từ Phase 3.1 (`VIEVALS-P03.1`), toàn bộ các màn hình nghiệp vụ QA/QC tuân thủ 8 nguyên tắc toàn cục (triển khai trước tại modular `frontend/src/components/datasets/*` — `CaseBuilderModal`, `VariableBuilder`, `ImportWizardModal`, `SuitesPanel`):
+
+- **`GUX01` (No-code Default):** Mọi luồng nghiệp vụ cốt lõi mở mặc định bằng form/builder trực quan, không yêu cầu QA/QC viết JSON hay UUID.
+- **`GUX02` (Code Optional):** Chế độ Advanced JSON luôn sẵn sàng dưới dạng tab tùy chọn cho power user.
+- **`GUX03` (Core Feature Parity):** Multi-turn (`≥10` turns), Assertions, Typed Variables (`String`/`Number`/`Boolean`/`Object`/`Array`), Resource Pickers, Visual Suite Filters và Import Column Mapping đều thao tác đầy đủ bằng UI.
+- **`GUX04` (Lossless Bidirectional Sync):** Chuyển đổi `Form ↔ JSON` giữ nguyên mọi field (kể cả `extra_fields` chưa hỗ trợ) và không ghi đè JSON đang sai cú pháp.
+- **`GUX05` (Human-Readable Labels):** Hiển thị tên, mã, phiên bản và trạng thái (`Rule code vN`, `Persona name (key · vN)`), tránh yêu cầu nhập UUID thủ công.
+- **`GUX06` (Progressive Disclosure):** Giữ giao diện gọn gàng, mở chi tiết qua expandable rows, Details Drawer và từng bước Import Wizard.
+- **`GUX07` (Actionable Validation):** Thông báo lỗi cụ thể theo từng trường/dòng (`row_number`, `code`, `message`) kèm hướng xử lý.
+- **`GUX08` (Preview Before Commit):** Mọi thao tác import/publish đều preview rõ lỗi, duplicate và unresolved references trước khi commit atomic.

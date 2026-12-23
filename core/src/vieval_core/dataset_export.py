@@ -1,6 +1,7 @@
-"""Framework-agnostic dataset export engine supporting XLSX, CSV, JSON, and JSONL (P3.06, DT03).
+"""Framework-agnostic dataset export engine supporting XLSX, CSV, JSON, and JSONL (P3.06, P3.1).
 
-Ensures lossless round-trip across all 4 formats and neutralizes spreadsheet formula injection.
+Ensures lossless round-trip across all 4 formats (R01-R04) with separate case_rule_refs and
+turn_rule_refs, persona_ref/fixture_ref preservation, and reversible spreadsheet formula defense.
 Zero FastAPI/Starlette dependency.
 """
 
@@ -19,18 +20,47 @@ from vieval_core.dataset_import import CANONICAL_COLUMNS, ImportFormat
 
 _NUMERIC_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 _FORMULA_TRIGGERS = ("=", "+", "-", "@", "\t", "\r")
+_SPREADSHEET_ESCAPABLE = ("=", "+", "-", "@", "\t", "\r", "'")
 
 
 def sanitize_spreadsheet_cell(value: Any) -> Any:
-    """Neutralize CSV/XLSX formula injection while keeping numeric literals intact."""
+    """Neutralize CSV/XLSX formula injection reversibly while keeping numeric literals intact.
+
+    - Strings starting with formula triggers (=, +, -, @, tab, CR) unless numeric get a leading `'`.
+    - Strings already starting with `'` followed by an escapable char also get a leading `'`
+      so unescape_spreadsheet_cell() restores exact original business content losslessly (R03).
+    """
     if value is None or isinstance(value, (int, float, bool)):
         return value
     text = str(value)
     if not text:
         return ""
+    if text[0] == "'" and len(text) > 1 and text[1] in _SPREADSHEET_ESCAPABLE:
+        return f"'{text}"
     if text[0] in _FORMULA_TRIGGERS and not _NUMERIC_RE.match(text):
         return f"'{text}"
     return text
+
+
+def _normalize_ref_list(raw: Any) -> list[str]:
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        out: list[str] = []
+        for item in raw:
+            if isinstance(item, Mapping):
+                if item.get("rule_code") and item.get("version_number") is not None:
+                    base = f"{item['rule_code']}@v{int(item['version_number'])}"
+                    if item.get("document_version_id"):
+                        out.append(f"{base}#doc:{item['document_version_id']}")
+                    else:
+                        out.append(base)
+                elif item.get("rule_version_id"):
+                    out.append(f"id:{item['rule_version_id']}")
+            elif str(item).strip():
+                out.append(str(item).strip())
+        return out
+    return [str(raw).strip()] if str(raw).strip() else []
 
 
 def _flatten_cases_to_rows(cases: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -39,6 +69,14 @@ def _flatten_cases_to_rows(cases: Sequence[Mapping[str, Any]]) -> list[dict[str,
         turns = sorted(case.get("turns") or [], key=lambda t: int(t.get("turn_index", 1)))
         if not turns:
             continue
+        case_rules = _normalize_ref_list(
+            case.get("case_rule_refs")
+            if "case_rule_refs" in case
+            else (case.get("rule_refs") if "rule_refs" in case else case.get("rule_codes"))
+        )
+        persona_ref = str(case.get("persona_ref") or "")
+        fixture_ref = str(case.get("fixture_ref") or "")
+
         for idx, turn in enumerate(turns):
             in_type = str(turn.get("input_type", "text"))
             raw_in = turn.get("input_payload")
@@ -55,8 +93,10 @@ def _flatten_cases_to_rows(cases: Sequence[Mapping[str, Any]]) -> list[dict[str,
             precond = turn.get("preconditions") or {}
             variables = case.get("variables") or {}
             case_expected = case.get("case_expected") or {}
-            rule_codes = (
-                turn.get("rule_codes") or (case.get("rule_codes") if idx == 0 else []) or []
+            turn_rules = _normalize_ref_list(
+                turn.get("turn_rule_refs")
+                if "turn_rule_refs" in turn
+                else (turn.get("rule_refs") if "rule_refs" in turn else turn.get("rule_codes"))
             )
 
             rows.append(
@@ -65,6 +105,8 @@ def _flatten_cases_to_rows(cases: Sequence[Mapping[str, Any]]) -> list[dict[str,
                     "title": str(case.get("title", "")),
                     "lifecycle_status": str(case.get("lifecycle_status", "draft")),
                     "business_domain": str(case.get("business_domain", "")),
+                    "persona_ref": persona_ref if idx == 0 else "",
+                    "fixture_ref": fixture_ref if idx == 0 else "",
                     "turn_index": int(turn.get("turn_index", idx + 1)),
                     "input_type": in_type,
                     "input_payload": in_cell,
@@ -92,7 +134,8 @@ def _flatten_cases_to_rows(cases: Sequence[Mapping[str, Any]]) -> list[dict[str,
                         if idx == 0 and case_expected
                         else ""
                     ),
-                    "rule_codes": ",".join(str(r) for r in rule_codes) if rule_codes else "",
+                    "case_rule_refs": (",".join(case_rules) if idx == 0 and case_rules else ""),
+                    "turn_rule_refs": ",".join(turn_rules) if turn_rules else "",
                 }
             )
     return rows
@@ -102,15 +145,22 @@ def _canonical_nested_cases(cases: Sequence[Mapping[str, Any]]) -> list[dict[str
     exported: list[dict[str, Any]] = []
     for case in cases:
         turns = sorted(case.get("turns") or [], key=lambda t: int(t.get("turn_index", 1)))
+        case_rules = _normalize_ref_list(
+            case.get("case_rule_refs")
+            if "case_rule_refs" in case
+            else (case.get("rule_refs") if "rule_refs" in case else case.get("rule_codes"))
+        )
         exported.append(
             {
                 "external_case_key": str(case.get("external_case_key", "")),
                 "title": str(case.get("title", "")),
                 "lifecycle_status": str(case.get("lifecycle_status", "draft")),
                 "business_domain": str(case.get("business_domain", "")),
+                "persona_ref": case.get("persona_ref") or None,
+                "fixture_ref": case.get("fixture_ref") or None,
                 "variables": dict(case.get("variables") or {}),
                 "case_expected": dict(case.get("case_expected") or {}),
-                "rule_codes": [str(r) for r in (case.get("rule_codes") or [])],
+                "case_rule_refs": case_rules,
                 "turns": [
                     {
                         "turn_index": int(t.get("turn_index", 1)),
@@ -120,7 +170,11 @@ def _canonical_nested_cases(cases: Sequence[Mapping[str, Any]]) -> list[dict[str
                         "expected_output": t.get("expected_output"),
                         "structured_assertions": list(t.get("structured_assertions") or []),
                         "preconditions": dict(t.get("preconditions") or {}),
-                        "rule_codes": [str(r) for r in (t.get("rule_codes") or [])],
+                        "turn_rule_refs": _normalize_ref_list(
+                            t.get("turn_rule_refs")
+                            if "turn_rule_refs" in t
+                            else (t.get("rule_refs") if "rule_refs" in t else t.get("rule_codes"))
+                        ),
                     }
                     for t in turns
                 ],
@@ -134,10 +188,13 @@ def export_dataset_cases(
     *,
     fmt: ImportFormat,
     filename_prefix: str = "dataset_export",
+    default_persona_ref: str | None = None,
 ) -> tuple[bytes, str, str]:
     """Export cases to (raw_bytes, content_type, filename) in xlsx/csv/json/jsonl."""
     if fmt == "json":
-        payload = {"cases": _canonical_nested_cases(cases)}
+        payload: dict[str, Any] = {"cases": _canonical_nested_cases(cases)}
+        if default_persona_ref:
+            payload["default_persona_ref"] = default_persona_ref
         raw = json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True).encode("utf-8")
         return raw, "application/json", f"{filename_prefix}.json"
 
@@ -159,7 +216,6 @@ def export_dataset_cases(
             )
         return buf.getvalue().encode("utf-8"), "text/csv; charset=utf-8", f"{filename_prefix}.csv"
 
-    # xlsx
     wb = openpyxl.Workbook()
     ws = wb.active
     assert ws is not None

@@ -1232,13 +1232,22 @@ export interface components {
             variables?: {
                 [key: string]: unknown;
             };
+            /** Default Persona Id */
+            default_persona_id?: string | null;
         };
         /** DatasetDraftVariablesUpdateRequest */
         DatasetDraftVariablesUpdateRequest: {
             /** Variables */
             variables?: {
                 [key: string]: unknown;
-            };
+            } | null;
+            /** Default Persona Id */
+            default_persona_id?: string | null;
+            /**
+             * Clear Default Persona
+             * @default false
+             */
+            clear_default_persona: boolean;
             /** Expected Draft Revision */
             expected_draft_revision: number;
         };
@@ -1313,6 +1322,8 @@ export interface components {
             is_immutable: boolean;
             /** Draft Revision */
             draft_revision: number;
+            /** Default Persona Id */
+            default_persona_id?: string | null;
             /** Variables */
             variables?: {
                 [key: string]: unknown;
@@ -1614,6 +1625,10 @@ export interface components {
             column_mapping?: {
                 [key: string]: string;
             } | null;
+            /** Ref Resolutions */
+            ref_resolutions?: {
+                [key: string]: string;
+            } | null;
         };
         /** ImportPreviewResponse */
         ImportPreviewResponse: {
@@ -1646,10 +1661,14 @@ export interface components {
             applied_mapping?: {
                 [key: string]: string;
             };
+            /** Warnings */
+            warnings?: string[];
             /** Valid Cases */
             valid_cases?: components["schemas"]["ImportPreviewCaseSummary"][];
             /** Row Errors */
             row_errors?: components["schemas"]["ImportRowErrorResponse"][];
+            /** Unresolved Refs */
+            unresolved_refs?: components["schemas"]["ImportRowErrorResponse"][];
         };
         /** ImportRowErrorResponse */
         ImportRowErrorResponse: {

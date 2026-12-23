@@ -1,7 +1,8 @@
-"""Framework-agnostic dataset import parser, validator, and template generator (P3.05-06).
+"""Framework-agnostic dataset import parser, validator, and template generator (P3.05-06, P3.1).
 
 Supports .xlsx (via openpyxl), .csv, .json, and .jsonl with bounded upload/zip expansion,
-formula rejection, custom mapping, row-level errors, and exact duplicate detection.
+formula rejection, lossless escaped-literal round-trip, explicit case_rule_refs vs turn_rule_refs,
+persona_ref & fixture_ref preservation, custom mapping, row-level errors, and exact duplicates.
 Zero FastAPI/Starlette dependency.
 """
 
@@ -32,12 +33,15 @@ _ALLOWED_LIFECYCLE = {"draft", "ready", "archived"}
 _ALLOWED_INPUT_TYPES = {"text", "json"}
 _NUMERIC_LITERAL_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 _FORMULA_DANGER_PREFIXES = ("=", "+", "-", "@")
+_SPREADSHEET_ESCAPABLE = ("=", "+", "-", "@", "\t", "\r", "'")
 
 CANONICAL_COLUMNS: tuple[str, ...] = (
     "external_case_key",
     "title",
     "lifecycle_status",
     "business_domain",
+    "persona_ref",
+    "fixture_ref",
     "turn_index",
     "input_type",
     "input_payload",
@@ -47,7 +51,8 @@ CANONICAL_COLUMNS: tuple[str, ...] = (
     "preconditions",
     "variables",
     "case_expected",
-    "rule_codes",
+    "case_rule_refs",
+    "turn_rule_refs",
 )
 
 _DEFAULT_ALIASES: dict[str, str] = {
@@ -57,6 +62,8 @@ _DEFAULT_ALIASES: dict[str, str] = {
     "name": "title",
     "status": "lifecycle_status",
     "domain": "business_domain",
+    "persona": "persona_ref",
+    "fixture": "fixture_ref",
     "turn": "turn_index",
     "turn_order": "turn_index",
     "input": "input_payload",
@@ -64,6 +71,8 @@ _DEFAULT_ALIASES: dict[str, str] = {
     "user_input": "input_payload",
     "expected": "expected_behavior",
     "assertions": "structured_assertions",
+    "case_rules": "case_rule_refs",
+    "turn_rules": "turn_rule_refs",
 }
 
 
@@ -96,7 +105,7 @@ class ParsedTurn(BaseModel):
     expected_output: dict[str, Any] | None = None
     structured_assertions: list[dict[str, Any]] = Field(default_factory=list)
     preconditions: dict[str, Any] = Field(default_factory=dict)
-    rule_codes: list[str] = Field(default_factory=list)
+    turn_rule_refs: list[str] = Field(default_factory=list)
 
 
 class ParsedTestCase(BaseModel):
@@ -106,13 +115,16 @@ class ParsedTestCase(BaseModel):
     title: str
     lifecycle_status: Literal["draft", "ready", "archived"] = "draft"
     business_domain: str = ""
+    persona_ref: str | None = None
+    fixture_ref: str | None = None
     variables: dict[str, Any] = Field(default_factory=dict)
     case_expected: dict[str, Any] = Field(default_factory=dict)
-    rule_codes: list[str] = Field(default_factory=list)
+    case_rule_refs: list[str] = Field(default_factory=list)
     turns: list[ParsedTurn]
     input_fingerprint: str
     is_duplicate_in_file: bool = False
     is_duplicate_in_dataset: bool = False
+    row_numbers: list[int] = Field(default_factory=list)
 
 
 class ImportPreviewResult(BaseModel):
@@ -124,8 +136,10 @@ class ImportPreviewResult(BaseModel):
     valid_case_count: int
     invalid_row_count: int
     duplicate_count: int
+    default_persona_ref: str | None = None
     detected_columns: list[str] = Field(default_factory=list)
     applied_mapping: dict[str, str] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
     valid_cases: list[ParsedTestCase] = Field(default_factory=list)
     row_errors: list[ImportRowError] = Field(default_factory=list)
 
@@ -139,12 +153,23 @@ def _is_dangerous_formula_string(value: Any) -> bool:
     if stripped.startswith("="):
         return True
     if stripped[0] in _FORMULA_DANGER_PREFIXES and not _NUMERIC_LITERAL_RE.match(stripped):
-        # Allow JSON-looking values like -1 or valid text only if not formula-like
         if stripped[0] in {"+", "@"}:
             return True
         if stripped[0] == "-" and len(stripped) > 1 and stripped[1] in {"=", "+", "@"}:
             return True
     return False
+
+
+def unescape_spreadsheet_cell(value: Any) -> Any:
+    """Reverse single-quote spreadsheet escape emitted by ViEvals export (R03, P31-AC06)."""
+    if (
+        isinstance(value, str)
+        and len(value) > 1
+        and value[0] == "'"
+        and value[1] in _SPREADSHEET_ESCAPABLE
+    ):
+        return value[1:]
+    return value
 
 
 def _validate_xlsx_zip_bounds(raw_bytes: bytes) -> None:
@@ -252,7 +277,7 @@ def _extract_tabular_csv(raw_bytes: bytes) -> tuple[list[str], list[tuple[int, d
 
 def _extract_json_or_jsonl(
     raw_bytes: bytes, fmt: Literal["json", "jsonl"]
-) -> tuple[list[str], list[tuple[int, dict[str, Any]]]]:
+) -> tuple[list[str], list[tuple[int, dict[str, Any]]], str | None]:
     try:
         text = raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
@@ -264,6 +289,7 @@ def _extract_json_or_jsonl(
     records: list[tuple[int, dict[str, Any]]] = []
     detected_cols: list[str] = []
     seen_cols: set[str] = set()
+    default_persona_ref: str | None = None
 
     if fmt == "json":
         try:
@@ -275,6 +301,9 @@ def _extract_json_or_jsonl(
             ) from exc
         if isinstance(parsed, dict) and isinstance(parsed.get("cases"), list):
             items = parsed["cases"]
+            raw_dp = parsed.get("default_persona_ref")
+            if isinstance(raw_dp, str) and raw_dp.strip():
+                default_persona_ref = raw_dp.strip()
         elif isinstance(parsed, list):
             items = parsed
         else:
@@ -296,9 +325,8 @@ def _extract_json_or_jsonl(
                     seen_cols.add(k)
                     detected_cols.append(k)
             records.append((idx, item))
-        return detected_cols, records
+        return detected_cols, records, default_persona_ref
 
-    # jsonl
     for line_no, raw_line in enumerate(text.splitlines(), start=1):
         line = raw_line.strip()
         if not line:
@@ -321,7 +349,7 @@ def _extract_json_or_jsonl(
                 seen_cols.add(k)
                 detected_cols.append(k)
         records.append((line_no, item))
-    return detected_cols, records
+    return detected_cols, records, None
 
 
 def _parse_json_field(
@@ -345,11 +373,25 @@ def _parse_json_field(
     return None, f"Field '{field_name}' must be a {expect_type.__name__}."
 
 
-def _parse_rule_codes(value: Any) -> list[str]:
+def _format_rule_ref_item(item: Any) -> str:
+    if isinstance(item, dict):
+        if item.get("rule_version_id"):
+            return f"id:{str(item['rule_version_id']).strip()}"
+        code = str(item.get("rule_code") or "").strip()
+        ver = item.get("version_number")
+        doc_ver = item.get("document_version_id")
+        if code and ver is not None:
+            base = f"{code}@v{int(ver)}"
+            return f"{base}#doc:{doc_ver}" if doc_ver else base
+        return code
+    return str(item).strip()
+
+
+def _parse_rule_refs(value: Any) -> list[str]:
     if value is None or value == "":
         return []
     if isinstance(value, list):
-        return [str(v).strip() for v in value if str(v).strip()]
+        return [s for s in (_format_rule_ref_item(v) for v in value) if s]
     if isinstance(value, str):
         stripped = value.strip()
         if not stripped:
@@ -358,19 +400,35 @@ def _parse_rule_codes(value: Any) -> list[str]:
             try:
                 loaded = json.loads(stripped)
                 if isinstance(loaded, list):
-                    return [str(v).strip() for v in loaded if str(v).strip()]
+                    return [s for s in (_format_rule_ref_item(v) for v in loaded) if s]
             except json.JSONDecodeError:
                 pass
         return [part.strip() for part in stripped.split(",") if part.strip()]
     return []
 
 
+def _parse_single_ref(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, dict):
+        if value.get("id"):
+            return f"id:{str(value['id']).strip()}"
+        key = str(value.get("persona_key") or value.get("fixture_key") or "").strip()
+        ver = value.get("version_number")
+        if key and ver is not None:
+            return f"{key}@v{int(ver)}"
+        return key or None
+    s = str(value).strip()
+    return s or None
+
+
 def _resolve_column_mapping(
     detected_columns: list[str],
     custom_mapping: Mapping[str, str] | None,
-) -> dict[str, str]:
-    """Return canonical_field -> source_column mapping."""
+) -> tuple[dict[str, str], list[str]]:
+    """Return (canonical_field -> source_column mapping, compatibility warnings)."""
     mapping: dict[str, str] = {}
+    warnings: list[str] = []
     detected_lower = {c.lower(): c for c in detected_columns}
     for canonical in CANONICAL_COLUMNS:
         if canonical in detected_columns:
@@ -382,12 +440,22 @@ def _resolve_column_mapping(
             mapping[canonical] = detected_lower[alias]
     if custom_mapping:
         for k, v in custom_mapping.items():
-            # Accept either canonical -> source OR source -> canonical
             if k in CANONICAL_COLUMNS and isinstance(v, str) and v.strip():
                 mapping[k] = v.strip()
             elif v in CANONICAL_COLUMNS and isinstance(k, str) and k.strip():
                 mapping[v] = k.strip()
-    return mapping
+    # Backward compatibility with legacy Phase 3 'rule_codes' column
+    if (
+        "case_rule_refs" not in mapping
+        and "turn_rule_refs" not in mapping
+        and "rule_codes" in detected_lower
+    ):
+        mapping["case_rule_refs"] = detected_lower["rule_codes"]
+        warnings.append(
+            "Legacy column 'rule_codes' detected and mapped to 'case_rule_refs'. "
+            "Use separate 'case_rule_refs' and 'turn_rule_refs' columns for lossless round-trip."
+        )
+    return mapping, warnings
 
 
 def _get_mapped(row: Mapping[str, Any], mapping: Mapping[str, str], canonical: str) -> Any:
@@ -413,19 +481,19 @@ def parse_and_validate_import(
         )
 
     payload_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    default_persona_ref: str | None = None
 
     if fmt == "xlsx":
         detected_cols, raw_records = _extract_tabular_xlsx(raw_bytes)
     elif fmt == "csv":
         detected_cols, raw_records = _extract_tabular_csv(raw_bytes)
     else:
-        detected_cols, raw_records = _extract_json_or_jsonl(raw_bytes, fmt)
+        detected_cols, raw_records, default_persona_ref = _extract_json_or_jsonl(raw_bytes, fmt)
 
-    applied_mapping = _resolve_column_mapping(detected_cols, column_mapping)
+    applied_mapping, warnings = _resolve_column_mapping(detected_cols, column_mapping)
     row_errors: list[ImportRowError] = []
     invalid_row_numbers: set[int] = set()
 
-    # Group flat rows by external_case_key, or process nested case objects directly
     grouped_cases: dict[str, dict[str, Any]] = {}
     ordered_keys: list[str] = []
 
@@ -451,9 +519,10 @@ def parse_and_validate_import(
             )
             continue
 
-        # Formula injection check for spreadsheet/tabular formats
+        # Formula injection check + lossless unescape of ViEvals-escaped literal cells (R03)
         if fmt in ("xlsx", "csv"):
             formula_bad = False
+            cleaned_row: dict[str, Any] = {}
             for col_k, cell_v in raw_row.items():
                 if _is_dangerous_formula_string(cell_v):
                     invalid_row_numbers.add(row_no)
@@ -468,8 +537,11 @@ def parse_and_validate_import(
                         )
                     )
                     formula_bad = True
+                else:
+                    cleaned_row[col_k] = unescape_spreadsheet_cell(cell_v)
             if formula_bad:
                 continue
+            raw_row = cleaned_row
 
         # Nested case object format (JSON/JSONL with "turns": [...])
         if isinstance(raw_row.get("turns"), list):
@@ -684,18 +756,25 @@ def parse_and_validate_import(
                             )
                     continue
 
+                raw_t_rules = (
+                    t_obj.get("turn_rule_refs")
+                    if "turn_rule_refs" in t_obj
+                    else (
+                        t_obj.get("rule_refs") if "rule_refs" in t_obj else t_obj.get("rule_codes")
+                    )
+                )
                 parsed_turns.append(
                     ParsedTurn(
                         turn_index=t_idx,
                         input_type="json" if in_type == "json" else "text",
                         input_payload=in_payload,
                         expected_behavior=str(t_obj.get("expected_behavior") or ""),
-                        expected_output=exp_out
-                        if t_obj.get("expected_output") not in (None, "")
-                        else None,
+                        expected_output=(
+                            exp_out if t_obj.get("expected_output") not in (None, "") else None
+                        ),
                         structured_assertions=assertions or [],
                         preconditions=precond or {},
-                        rule_codes=_parse_rule_codes(t_obj.get("rule_codes")),
+                        turn_rule_refs=_parse_rule_refs(raw_t_rules),
                     )
                 )
 
@@ -716,6 +795,15 @@ def parse_and_validate_import(
                 )
                 continue
 
+            raw_c_rules = (
+                raw_row.get("case_rule_refs")
+                if "case_rule_refs" in raw_row
+                else (
+                    raw_row.get("rule_refs")
+                    if "rule_refs" in raw_row
+                    else raw_row.get("rule_codes")
+                )
+            )
             ordered_keys.append(case_key)
             grouped_cases[case_key] = {
                 "external_case_key": case_key,
@@ -724,11 +812,15 @@ def parse_and_validate_import(
                 "business_domain": str(
                     _get_mapped(raw_row, applied_mapping, "business_domain") or ""
                 ),
+                "persona_ref": _parse_single_ref(
+                    _get_mapped(raw_row, applied_mapping, "persona_ref")
+                ),
+                "fixture_ref": _parse_single_ref(
+                    _get_mapped(raw_row, applied_mapping, "fixture_ref")
+                ),
                 "variables": vars_val or {},
                 "case_expected": case_exp_val or {},
-                "rule_codes": _parse_rule_codes(
-                    _get_mapped(raw_row, applied_mapping, "rule_codes")
-                ),
+                "case_rule_refs": _parse_rule_refs(raw_c_rules),
                 "turns": sorted(parsed_turns, key=lambda x: x.turn_index),
                 "has_error": False,
                 "row_numbers": [row_no],
@@ -883,6 +975,11 @@ def parse_and_validate_import(
                     )
                 )
 
+        row_case_rules = _parse_rule_refs(_get_mapped(raw_row, applied_mapping, "case_rule_refs"))
+        row_turn_rules = _parse_rule_refs(_get_mapped(raw_row, applied_mapping, "turn_rule_refs"))
+        row_persona_ref = _parse_single_ref(_get_mapped(raw_row, applied_mapping, "persona_ref"))
+        row_fixture_ref = _parse_single_ref(_get_mapped(raw_row, applied_mapping, "fixture_ref"))
+
         if case_key not in grouped_cases:
             ordered_keys.append(case_key)
             grouped_cases[case_key] = {
@@ -894,16 +991,26 @@ def parse_and_validate_import(
                 "business_domain": str(
                     _get_mapped(raw_row, applied_mapping, "business_domain") or ""
                 ),
+                "persona_ref": row_persona_ref,
+                "fixture_ref": row_fixture_ref,
                 "variables": vars_val or {},
                 "case_expected": case_exp_val or {},
-                "rule_codes": _parse_rule_codes(
-                    _get_mapped(raw_row, applied_mapping, "rule_codes")
-                ),
+                "case_rule_refs": list(dict.fromkeys(row_case_rules)),
                 "turns": [],
                 "seen_turns": set(),
                 "has_error": False,
                 "row_numbers": [],
             }
+        else:
+            existing_entry = grouped_cases[case_key]
+            if row_case_rules:
+                existing_entry["case_rule_refs"] = list(
+                    dict.fromkeys([*existing_entry["case_rule_refs"], *row_case_rules])
+                )
+            if row_persona_ref and not existing_entry["persona_ref"]:
+                existing_entry["persona_ref"] = row_persona_ref
+            if row_fixture_ref and not existing_entry["fixture_ref"]:
+                existing_entry["fixture_ref"] = row_fixture_ref
 
         entry = grouped_cases[case_key]
         entry["row_numbers"].append(row_no)
@@ -942,7 +1049,7 @@ def parse_and_validate_import(
                 ),
                 structured_assertions=assertions or [],
                 preconditions=precond or {},
-                rule_codes=_parse_rule_codes(_get_mapped(raw_row, applied_mapping, "rule_codes")),
+                turn_rule_refs=list(dict.fromkeys(row_turn_rules)),
             )
         )
 
@@ -968,13 +1075,16 @@ def parse_and_validate_import(
                 title=entry["title"],
                 lifecycle_status=entry["lifecycle_status"],
                 business_domain=entry["business_domain"],
+                persona_ref=entry["persona_ref"],
+                fixture_ref=entry["fixture_ref"],
                 variables=entry["variables"],
                 case_expected=entry["case_expected"],
-                rule_codes=entry["rule_codes"],
+                case_rule_refs=entry["case_rule_refs"],
                 turns=ordered_turns,
                 input_fingerprint=fp,
                 is_duplicate_in_file=dup_in_file,
                 is_duplicate_in_dataset=dup_in_ds,
+                row_numbers=entry["row_numbers"],
             )
         )
 
@@ -985,8 +1095,10 @@ def parse_and_validate_import(
         valid_case_count=len(valid_cases),
         invalid_row_count=len(invalid_row_numbers),
         duplicate_count=duplicate_count,
+        default_persona_ref=default_persona_ref,
         detected_columns=detected_cols,
         applied_mapping=applied_mapping,
+        warnings=warnings,
         valid_cases=valid_cases,
         row_errors=row_errors,
     )
@@ -1004,7 +1116,7 @@ def generate_import_template(fmt: ImportFormat) -> tuple[bytes, str, str]:
             "business_domain": "order_support",
             "variables": {"order_id": "ORD-1001"},
             "case_expected": {"policy": "confirm_before_cancel"},
-            "rule_codes": ["RULE-CANCEL-01"],
+            "case_rule_refs": [],
             "turns": [
                 {
                     "turn_index": 1,
@@ -1014,7 +1126,7 @@ def generate_import_template(fmt: ImportFormat) -> tuple[bytes, str, str]:
                     "expected_output": {"intent": "cancel_order"},
                     "structured_assertions": [{"type": "contains", "value": "ORD-1001"}],
                     "preconditions": {},
-                    "rule_codes": ["RULE-CANCEL-01"],
+                    "turn_rule_refs": [],
                 },
                 {
                     "turn_index": 2,
@@ -1024,7 +1136,7 @@ def generate_import_template(fmt: ImportFormat) -> tuple[bytes, str, str]:
                     "expected_output": {"status": "cancelled"},
                     "structured_assertions": [],
                     "preconditions": {},
-                    "rule_codes": [],
+                    "turn_rule_refs": [],
                 },
             ],
         },
@@ -1035,7 +1147,7 @@ def generate_import_template(fmt: ImportFormat) -> tuple[bytes, str, str]:
             "business_domain": "api_json",
             "variables": {"currency": "VND"},
             "case_expected": {"schema_valid": True},
-            "rule_codes": [],
+            "case_rule_refs": [],
             "turns": [
                 {
                     "turn_index": 1,
@@ -1049,7 +1161,7 @@ def generate_import_template(fmt: ImportFormat) -> tuple[bytes, str, str]:
                     "expected_output": {"currency": "VND"},
                     "structured_assertions": [{"type": "json_key", "key": "currency"}],
                     "preconditions": {},
-                    "rule_codes": [],
+                    "turn_rule_refs": [],
                 }
             ],
         },

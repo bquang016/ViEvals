@@ -72,9 +72,10 @@ ViEvals thiết kế mô hình dữ liệu và capability flags chung cho cả *
    - Gắn nhãn môi trường (`test` mặc định / `staging` / `production` có hộp thoại xác nhận riêng).
 3. **Provider & Judge Setup (`FIN01–FIN04`, `SUP-R5-JUDGE`):**
    - Quản lý Shared Provider Profiles: chọn provider (hoặc OpenAI-compatible endpoint), nhập API key qua ô input password mask, nút **Health Check** kèm cảnh báo phí trước khi chạy (nếu cần gửi probe request), hiển thị trạng thái kết nối/model availability rồi mới chốt cấu hình Judge.
-4. **Dataset, Rules & Suites Manager (`UX09–UX10`, `UX18`, `DT03–DT14`):**
+4. **Dataset, Rules & Suites Manager (`UX09–UX10`, `UX18`, `DT03–DT14`, `GUX01–GUX08`):**
+   - **No-code First (`GUX01–GUX08`):** Mọi luồng nghiệp vụ QC/QA chính (tạo/sửa multi-turn case >=10 turns, biến typed key-value, assertions trực quan, gán Persona mặc định cấp Dataset & override cấp Case, Import Wizard 3 bước với mapping cột dropdown & resolver cho tham chiếu không hợp lệ, Suite filter builder trực quan) phải thực hiện hoàn toàn bằng giao diện trực quan; **Advanced JSON** là tùy chọn bổ sung có đồng bộ 2 chiều bảo toàn `extra_fields` và không ghi đè JSON đang lỗi cú pháp.
    - Bảng dữ liệu dạng spreadsheet (Data Grid) hỗ trợ lọc, sửa trực tiếp (inline edit), nhóm theo hội thoại và mở rộng các turn + expected + rule links.
-   - Luồng Import wizard: chọn file → chọn template chuẩn hoặc map cột tùy chỉnh → Preview & Validate toàn bộ dòng → hiển thị bảng lỗi rõ ràng → QC xác nhận mới import các dòng hợp lệ.
+   - Luồng Import wizard: chọn file → chọn template chuẩn hoặc map cột tùy chỉnh → Preview & Validate toàn bộ dòng (báo rõ `unresolved_refs`, tách biệt `case_rule_refs` và `turn_rule_refs`) → QC xử lý tham chiếu & xác nhận mới import các dòng hợp lệ.
 5. **Run Launch Preflight (`UX12`, `FIN03–FIN08`, `SUP-R5-JUDGE`):**
    - Chọn Dataset Version (hoặc Suite), Target/Version, chế độ Live vs Offline, Evaluator profile, bật/tắt LLM Judge (mặc định tắt), concurrency, timeout, retry, repeats, execution budget & evaluation budget (hiển thị chi phí ước tính hoặc `Unknown` kèm cảnh báo).
    - Tự động kiểm tra preflight health check cho Judge khi Judge đang bật; nếu key/model lỗi thì chặn chạy LLM và đưa ra lựa chọn sửa cấu hình hoặc chủ động chuyển sang chạy không Judge.

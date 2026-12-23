@@ -83,6 +83,7 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   page,
 }) => {
   test.skip(isProdPreview, "Full stack auth E2E runs against live dev+API stack");
+  test.setTimeout(60_000);
 
   const externalFontRequests: string[] = [];
   page.on("request", (req) => {
@@ -330,33 +331,122 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await expect(page.getByText("No providers allowlisted for this project yet.")).toBeVisible();
   await page.keyboard.press("Escape");
 
-  // 8b) Phase 3 Datasets E2E: Create dataset, multi-turn case, expand, inline edit, publish immutable v1, COW draft v2 (P3-AC15)
+  // 8b) Phase 3.1 Mandatory No-code QA/QC E2E (NEVER opening Advanced JSON) + Separate JSON Parity Test (P31-AC10, P31-AC18)
   await page.getByTestId("nav-datasets").click();
   await page.getByTestId("open-create-dataset").click();
   await page.fill('input[name="dataset_name"]', "E2E FoodGo Dataset");
   await page.locator('button[type="submit"]').click();
   await expect(page.getByText("E2E FoodGo Dataset").first()).toBeVisible();
 
-  await page.getByTestId("open-create-case").click();
-  await page.fill('input[name="case_key"]', "TC-E2E-1");
-  await page.fill('input[name="case_title"]', "Multi-turn cancel check");
-  await page.fill('textarea[name="turn_1_text"]', "Cancel my synthetic order please");
-  await page.fill('textarea[name="turn_2_text"]', "Yes confirm cancellation");
-  await page.fill('input[name="expected_behavior"]', "Confirm order cancelled");
-  await page.locator('button[type="submit"]').click();
-  await expect(page.getByTestId("case-row-TC-E2E-1")).toBeVisible();
+  // Configure Persona, Document & Rule, Dataset Default Persona + Variable via No-code UI
+  await page.getByTestId("dataset-tab-variables").click();
+  await page.fill('input[name="persona_key"]', "qa_default_buyer");
+  await page.fill('input[name="persona_name"]', "QA Default Buyer");
+  await page.getByTestId("add-persona-attr-btn").click();
+  await page.getByLabel("Field key 1").fill("tier");
+  await page.getByLabel("Field value 1").fill("gold");
+  await page.getByTestId("create-persona-btn").click();
+  await expect(page.getByText("Persona version created")).toBeVisible();
 
-  // Expand multi-turn conversation row via keyboard-accessible toggle
-  await page.getByRole("button", { name: "Expand turns for TC-E2E-1" }).click();
+  await page.fill('input[name="doc_title"]', "Cancel Policy Doc");
+  await page.fill('input[name="rule_code"]', "R-P31");
+  await page.fill('input[name="rule_title"]', "Must confirm before cancel");
+  await page.getByTestId("create-doc-rule-btn").click();
+  await expect(page.getByText("R-P31 v1 (critical)")).toBeVisible();
+
+  // Select Dataset Default Persona & add Dataset Variable visually
+  await page.getByLabel("Dataset Default Persona").selectOption({ index: 1 });
+  await page.getByTestId("add-dataset-var-btn").click();
+  await page.getByLabel("Field key 1").first().fill("currency");
+  await page.getByLabel("Field value 1").first().fill("VND");
+  await page.getByTestId("save-dataset-vars-btn").click();
+  await expect(page.getByText("Dataset variables & default persona saved")).toBeVisible();
+
+  // Return to Cases tab & create a 10-turn test case purely via No-code Builder (P31-AC10)
+  await page.getByTestId("dataset-tab-cases").click();
+  await page.getByTestId("open-create-case").click();
+  await page.fill('input[name="case_key"]', "TC-E2E-10T");
+  await page.fill('input[name="case_title"]', "Ten-turn No-code cancel check");
+  await page.getByTestId("case-rule-R-P31-v1").check();
+  await page.fill('textarea[name="turn_1_text"]', "Turn 1: Cancel order for {{persona.tier}} in {{currency}}");
+  await page.fill('input[name="turn_1_expected"]', "Ask confirmation");
+  await page.getByTestId("add-assertion-turn-1").click();
+  await page.getByLabel("Turn 1 assertion 1 value").fill("confirm");
+
+  // Add turns 2..10 visually
+  for (let t = 2; t <= 10; t++) {
+    await page.getByTestId("add-turn-btn").click();
+    await page.fill(`textarea[name="turn_${t}_text"]`, `Turn ${t}: follow-up synthetic step ${t}`);
+  }
+  await page.getByTestId("submit-create-case").click();
+  await expect(page.getByTestId("case-row-TC-E2E-10T")).toBeVisible();
+
+  // Expand 10-turn conversation row and verify Turn #1 and Turn #10
+  await page.getByRole("button", { name: "Expand turns for TC-E2E-10T" }).click();
   await expect(page.getByText("Turn #1 (text)")).toBeVisible();
-  await expect(page.getByText("Turn #2 (text)")).toBeVisible();
+  await expect(page.getByText("Turn #10 (text)")).toBeVisible();
 
   // Inline edit title on Draft
-  await page.getByRole("button", { name: "Multi-turn cancel check" }).click();
-  const inlineInput = page.getByLabel("Inline edit title for TC-E2E-1");
-  await inlineInput.fill("Multi-turn cancel edited");
+  await page.getByRole("button", { name: "Ten-turn No-code cancel check" }).click();
+  const inlineInput = page.getByLabel("Inline edit title for TC-E2E-10T");
+  await inlineInput.fill("Ten-turn No-code edited");
   await inlineInput.press("Enter");
-  await expect(page.getByRole("button", { name: "Multi-turn cancel edited" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Ten-turn No-code edited" })).toBeVisible();
+
+  // Visual Suite condition builder (turn_count >= 10)
+  await page.getByTestId("dataset-tab-suites").click();
+  await page.fill('input[name="suite_name"]', "Deep Multi-Turn Suite");
+  await page.getByTestId("add-suite-condition").click();
+  await page.getByLabel("Condition field 2").selectOption("turn_count");
+  await page.getByLabel("Condition operator 2").selectOption("gte");
+  await page.getByLabel("Condition value 2").fill("10");
+  await page.getByTestId("create-suite-btn").click();
+  await page.getByTestId("resolve-suite-Deep Multi-Turn Suite").click();
+  await expect(page.getByTestId("suite-resolve-result")).toContainText("TC-E2E-10T");
+
+  // Visual Import Wizard with custom column mapping dropdown (NO JSON!)
+  await page.getByTestId("dataset-tab-cases").click();
+  await page.getByTestId("open-import-modal").click();
+  const customCsv = [
+    "my_cid,my_title,my_seq,my_prompt",
+    "TC-IMP-1,Imported via visual mapper,1,Hello from custom CSV",
+  ].join("\n");
+  await page.getByTestId("import-file-input").setInputFiles({
+    name: "custom_mapped.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(customCsv, "utf-8"),
+  });
+  await expect(page.getByLabel("Map column for external_case_key")).toBeVisible();
+  await page.getByLabel("Map column for external_case_key").selectOption("my_cid");
+  await page.getByLabel("Map column for title").selectOption("my_title");
+  await page.getByLabel("Map column for turn_index").selectOption("my_seq");
+  await page.getByLabel("Map column for input_payload").selectOption("my_prompt");
+  await page.getByTestId("apply-column-mapping-btn").click();
+  await expect(page.getByTestId("import-preview-summary")).toContainText("1 valid");
+  await page.getByTestId("confirm-import-commit").click();
+  await expect(page.getByTestId("case-row-TC-IMP-1")).toBeVisible();
+
+  // Separate Advanced JSON Bidirectional Sync Parity Check (P31-AC14)
+  await page.getByTestId("open-create-case").click();
+  await page.fill('input[name="case_key"]', "TC-JSON-SYNC");
+  await page.fill('input[name="case_title"]', "Before JSON edit");
+  await page.fill('textarea[name="turn_1_text"]', "Sync turn 1");
+  await page.getByTestId("case-mode-json").click();
+  const jsonBox = page.getByTestId("case-advanced-json-input");
+  const jsonVal = await jsonBox.inputValue();
+  await jsonBox.fill(jsonVal.replace("Before JSON edit", "Edited in Advanced JSON"));
+  await page.getByTestId("case-mode-nocode").click();
+  await expect(page.locator('input[name="case_title"]')).toHaveValue("Edited in Advanced JSON");
+  await page.getByTestId("submit-create-case").click();
+  await expect(page.getByTestId("case-row-TC-JSON-SYNC")).toBeVisible();
+
+  // Optional screenshot capture for audit evidence when E2E_SCREENSHOT_DIR is set
+  if (process.env.E2E_SCREENSHOT_DIR) {
+    await page.screenshot({
+      path: `${process.env.E2E_SCREENSHOT_DIR}/p31_datasets_workspace.png`,
+      fullPage: true,
+    });
+  }
 
   // Publish immutable snapshot v1 and verify Copy-on-Write draft v2
   await page.getByTestId("open-publish-dataset").click();
