@@ -2,6 +2,15 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 4.1 — Execution Engine & Background Workers] - 2026-12-23 (`feature/phase-4.1-execution-engine`)
+
+### Added (`VIEVALS-P04.1`, `R01–R26`, `P41-AC01–P41-AC36`, `P41-D01–P41-D10`, `ST01–ST17`)
+- **Trạng thái:** Triển khai trên `feature/phase-4.1-execution-engine` từ accepted baseline `dev=8b3a701` (**Pending Independent Audit; chưa production-ready**; `L02`/`L03` chờ independent verification; mock/offline only, `$0` / 0 live calls, Judge OFF).
+- **Core Execution Engine (`core/src/vieval_core/execution_engine.py`):** Phê duyệt mặc định `P41-D01–P41-D10`, state machine lifecycle idempotent, `decide_execution_retry` chống blind replay side-effect (`UNCERTAIN`), `classify_target_cost` (`Unknown` không bao giờ là `$0`), `SyntheticTargetExecutor` hỗ trợ độc lập FoodGo-style & IT Helpdesk JSON (`#NEW_TICKET_SESSION`) với cô lập session theo `session_id`, redaction preview, bảo toàn malformed raw JSON, và bộ parser offline response (`JSON`/`JSONL`/`CSV`/`XLSX`).
+- **Database Migration `0007` & Execution Service (`backend/alembic/versions/0007_phase41_execution_engine.py`, `models.py`, `execution_service.py`):** 8 bảng forward-only (`preflight_tokens`, `runs`, `run_budget_ledgers`, `case_executions`, `turn_executions`, `turn_attempts`, `outbox_events`, `run_events`); zero-network preflight token/fingerprint, immutable run snapshot (không plaintext secret), transactional outbox (`L02`), monotonic `lease_epoch` fencing (`StaleLeaseFenceError`), atomic concurrency/request/budget reservation, stale lease sweeper, rerun lineage (`parent_run_id`), và commit-ordered `run_events` (`SELECT ... FOR UPDATE` — `L03`).
+- **Worker & REST/SSE API (`worker/src/vieval_worker/execution_worker.py`, `actors.py`, `backend/src/vieval_backend/routers/runs.py`):** Dramatiq `run_turn_execution_job` với app-owned retry (`max_retries=0`), REST `/api/v1` runs/lifecycle/case-executions/turns/offline preview & import, Durable SSE `Last-Event-ID` replay + `/events/history` polling catchup.
+- **Runs Workspace UI (`frontend/src/components/RunsView.tsx`, `App.tsx`, `useAppStore.ts`):** Màn hình Runs Workspace dùng 100% UI Kit/`--ve-*`, No-code Run Form + lossless Advanced JSON toggle (`GUX01–08`), Preflight summary, Pause/Resume/Cancel/Rerun, SSE Live + 2s Polling fallback dedup, Conversation Turn & Attempt History inspector, Offline Import wizard (không hiển thị pass-rate trước P5).
+
 ## [Phase 4.0 / 4.0.1 Closeout & Integration into `dev`] - 2026-12-23 (`dev`)
 
 ### Acceptance Closeout & Merge (`VIEVALS-P04.0-CLOSEOUT-INTEGRATION`, `CL01–CL07`)

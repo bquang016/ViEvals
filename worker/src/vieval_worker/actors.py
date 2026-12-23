@@ -25,6 +25,7 @@ from vieval_core.mock_adapters import (
     decide_mock_retry_action,
 )
 from vieval_worker.broker import EVALUATION_QUEUE, EXECUTION_QUEUE
+from vieval_worker.execution_worker import execute_turn_job
 
 logger = logging.getLogger("vieval_worker.actors")
 
@@ -186,3 +187,18 @@ def run_mock_execution_job(job_id: str) -> None:
 def run_mock_evaluation_job(job_id: str) -> None:
     configure_structured_logging()
     execute_mock_evaluation_job(job_id)
+
+
+def dispatch_outbox_to_dramatiq(queue_name: str, payload: dict[str, Any]) -> None:
+    """Dispatch an OutboxEvent payload to the corresponding Dramatiq Redis actor (P4.1 L02)."""
+    if queue_name == EXECUTION_QUEUE and payload.get("kind") == "execute_turn":
+        run_turn_execution_job.send(str(payload["turn_execution_id"]))
+        return
+    raise ValueError(f"Unsupported outbox queue/kind: {queue_name}/{payload.get('kind')}")
+
+
+@dramatiq.actor(queue_name=EXECUTION_QUEUE, max_retries=0)
+def run_turn_execution_job(turn_execution_id: str) -> None:
+    """Phase 4.1 Dramatiq execution actor with app-owned retry & monotonic lease fencing."""
+    configure_structured_logging()
+    execute_turn_job(turn_execution_id, dispatch_fn=dispatch_outbox_to_dramatiq)

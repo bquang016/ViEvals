@@ -4,7 +4,13 @@ import type { Locale } from "../i18n/messages";
 export type ThemeMode = "system" | "light";
 export type WorkspaceScene = "default" | "christmas";
 
-export type WorkspaceTabKind = "overview" | "projects" | "targets" | "datasets" | "providers";
+export type WorkspaceTabKind =
+  | "overview"
+  | "projects"
+  | "targets"
+  | "datasets"
+  | "runs"
+  | "providers";
 
 export interface WorkspaceTab {
   id: string;

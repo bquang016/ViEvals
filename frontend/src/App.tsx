@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   PanelLeftClose,
   PanelLeftOpen,
+  Play,
   Server,
   Target,
   User,
@@ -19,6 +20,7 @@ import { LoginPage } from "./components/LoginPage";
 import { OverviewView } from "./components/OverviewView";
 import { ProjectsView } from "./components/ProjectsView";
 import { ProvidersView } from "./components/ProvidersView";
+import { RunsView } from "./components/RunsView";
 import { sceneBrandWordmark } from "./components/SceneToggle";
 import { TargetsView } from "./components/TargetsView";
 import { DropdownMenu, SelectMenu, Tooltip } from "./components/ui";
@@ -244,6 +246,7 @@ export function App() {
               { kind: "projects", key: "navProjects", icon: FolderKanban },
               { kind: "targets", key: "navTargets", icon: Target },
               { kind: "datasets", key: "navDatasets", icon: Database },
+              { kind: "runs", key: "navRuns", icon: Play },
               { kind: "providers", key: "navProviders", icon: Server },
             ] as const
           ).map(({ kind, key, icon: Icon }) => {
@@ -378,6 +381,7 @@ export function App() {
           {activeTab?.kind === "projects" && <ProjectsView />}
           {activeTab?.kind === "targets" && <TargetsView />}
           {activeTab?.kind === "datasets" && <DatasetsView />}
+          {activeTab?.kind === "runs" && <RunsView />}
           {activeTab?.kind === "providers" && <ProvidersView />}
         </main>
       </div>

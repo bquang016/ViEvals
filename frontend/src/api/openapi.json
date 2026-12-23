@@ -4609,6 +4609,929 @@
           }
         }
       }
+    },
+    "/api/v1/projects/{project_id}/runs/preflight": {
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Preflight Run Endpoint",
+        "operationId": "preflight_run_endpoint_api_v1_projects__project_id__runs_preflight_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunPreflightRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunPreflightResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/runs": {
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Create Run Endpoint",
+        "operationId": "create_run_endpoint_api_v1_projects__project_id__runs_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunDetailOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "List Runs Endpoint",
+        "operationId": "list_runs_endpoint_api_v1_projects__project_id__runs_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "run_mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Run Mode"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Search"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 25,
+              "title": "Page Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{run_id}": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Get Run Detail Endpoint",
+        "operationId": "get_run_detail_endpoint_api_v1_runs__run_id__get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunDetailOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{run_id}/start": {
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Start Run Endpoint",
+        "operationId": "start_run_endpoint_api_v1_runs__run_id__start_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunControlResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{run_id}/pause": {
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Pause Run Endpoint",
+        "operationId": "pause_run_endpoint_api_v1_runs__run_id__pause_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunControlResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{run_id}/resume": {
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Resume Run Endpoint",
+        "operationId": "resume_run_endpoint_api_v1_runs__run_id__resume_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunControlResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{run_id}/cancel": {
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Cancel Run Endpoint",
+        "operationId": "cancel_run_endpoint_api_v1_runs__run_id__cancel_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunControlResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{run_id}/rerun": {
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Rerun Run Endpoint",
+        "operationId": "rerun_run_endpoint_api_v1_runs__run_id__rerun_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunRerunRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunDetailOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{run_id}/recover": {
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Recover Run Endpoint",
+        "description": "Trigger stale lease sweep & outbox relay recovery for a run.",
+        "operationId": "recover_run_endpoint_api_v1_runs__run_id__recover_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "title": "Response Recover Run Endpoint Api V1 Runs  Run Id  Recover Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{run_id}/case-executions": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "List Case Executions Endpoint",
+        "operationId": "list_case_executions_endpoint_api_v1_runs__run_id__case_executions_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "repeat_index",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Repeat Index"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Search"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Page Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseExecutionListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/case-executions/{case_exec_id}/turns": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "List Case Turns Endpoint",
+        "operationId": "list_case_turns_endpoint_api_v1_case_executions__case_exec_id__turns_get",
+        "parameters": [
+          {
+            "name": "case_exec_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Case Exec Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TurnExecutionOut"
+                  },
+                  "title": "Response List Case Turns Endpoint Api V1 Case Executions  Case Exec Id  Turns Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{run_id}/events/history": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Get Run Event History Endpoint",
+        "description": "REST polling catch-up endpoint returning commit-ordered durable RunEvents (L03, R23).",
+        "operationId": "get_run_event_history_endpoint_api_v1_runs__run_id__events_history_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "after_seq",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "After Seq"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 200,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunEventHistoryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{run_id}/events": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Stream Run Events Sse",
+        "description": "Durable SSE stream with Last-Event-ID replay from PostgreSQL run_events (L03, R23).",
+        "operationId": "stream_run_events_sse_api_v1_runs__run_id__events_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "last_event_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Event Id"
+            }
+          },
+          {
+            "name": "once",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Once"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/runs/offline/preview": {
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Preview Offline Import Endpoint",
+        "operationId": "preview_offline_import_endpoint_api_v1_projects__project_id__runs_offline_preview_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OfflineImportPreviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Preview Offline Import Endpoint Api V1 Projects  Project Id  Runs Offline Preview Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/runs/offline/import": {
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Commit Offline Import Endpoint",
+        "operationId": "commit_offline_import_endpoint_api_v1_projects__project_id__runs_offline_import_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OfflineImportCommitRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunDetailOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4746,6 +5669,119 @@
           "created_at"
         ],
         "title": "AuditLogResponse"
+      },
+      "CaseExecutionListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CaseExecutionOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "page_size": {
+            "type": "integer",
+            "title": "Page Size"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "page_size"
+        ],
+        "title": "CaseExecutionListResponse"
+      },
+      "CaseExecutionOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "test_case_id": {
+            "type": "string",
+            "title": "Test Case Id"
+          },
+          "external_case_key": {
+            "type": "string",
+            "title": "External Case Key"
+          },
+          "conversation_key": {
+            "type": "string",
+            "title": "Conversation Key"
+          },
+          "repeat_index": {
+            "type": "integer",
+            "title": "Repeat Index"
+          },
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "reset_policy_applied": {
+            "type": "string",
+            "title": "Reset Policy Applied"
+          },
+          "fixture_status": {
+            "type": "string",
+            "title": "Fixture Status"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "run_id",
+          "test_case_id",
+          "external_case_key",
+          "conversation_key",
+          "repeat_index",
+          "session_id",
+          "reset_policy_applied",
+          "fixture_status",
+          "status",
+          "started_at",
+          "completed_at"
+        ],
+        "title": "CaseExecutionOut"
       },
       "ChangePasswordRequest": {
         "properties": {
@@ -7137,6 +8173,168 @@
         ],
         "title": "MockJobResponse"
       },
+      "OfflineImportCommitRequest": {
+        "properties": {
+          "dataset_version_id": {
+            "type": "string",
+            "title": "Dataset Version Id"
+          },
+          "filename": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Filename"
+          },
+          "file_format": {
+            "type": "string",
+            "enum": [
+              "json",
+              "jsonl",
+              "csv",
+              "xlsx"
+            ],
+            "title": "File Format"
+          },
+          "content_b64": {
+            "type": "string",
+            "title": "Content B64"
+          },
+          "mapping": {
+            "$ref": "#/components/schemas/OfflineImportMapping"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "default": "Offline Imported Run"
+          },
+          "provenance_label": {
+            "type": "string",
+            "maxLength": 120,
+            "title": "Provenance Label",
+            "default": "offline_import"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "dataset_version_id",
+          "filename",
+          "file_format",
+          "content_b64"
+        ],
+        "title": "OfflineImportCommitRequest"
+      },
+      "OfflineImportMapping": {
+        "properties": {
+          "case_key_column": {
+            "type": "string",
+            "title": "Case Key Column",
+            "default": "external_case_key"
+          },
+          "turn_index_column": {
+            "type": "string",
+            "title": "Turn Index Column",
+            "default": "turn_index"
+          },
+          "response_column": {
+            "type": "string",
+            "title": "Response Column",
+            "default": "actual_response"
+          },
+          "raw_payload_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Payload Column"
+          },
+          "trace_ref_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Ref Column",
+            "default": "trace_id"
+          },
+          "external_verdict_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Verdict Column",
+            "default": "eval_final_status"
+          },
+          "http_status_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Http Status Column",
+            "default": "http_status"
+          }
+        },
+        "type": "object",
+        "title": "OfflineImportMapping",
+        "description": "No-code field mapping for offline response import."
+      },
+      "OfflineImportPreviewRequest": {
+        "properties": {
+          "dataset_version_id": {
+            "type": "string",
+            "title": "Dataset Version Id"
+          },
+          "filename": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Filename"
+          },
+          "file_format": {
+            "type": "string",
+            "enum": [
+              "json",
+              "jsonl",
+              "csv",
+              "xlsx"
+            ],
+            "title": "File Format"
+          },
+          "content_b64": {
+            "type": "string",
+            "title": "Content B64"
+          },
+          "mapping": {
+            "$ref": "#/components/schemas/OfflineImportMapping"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "dataset_version_id",
+          "filename",
+          "file_format",
+          "content_b64"
+        ],
+        "title": "OfflineImportPreviewRequest"
+      },
       "OverviewSummaryResponse": {
         "properties": {
           "project_count": {
@@ -8651,6 +9849,1121 @@
           "is_active"
         ],
         "title": "RuleVersionStatusUpdateRequest"
+      },
+      "RunBudgetLedgerOut": {
+        "properties": {
+          "cost_classification": {
+            "type": "string",
+            "title": "Cost Classification"
+          },
+          "execution_budget_cap_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Budget Cap Usd"
+          },
+          "evaluation_budget_cap_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluation Budget Cap Usd"
+          },
+          "total_budget_cap_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Budget Cap Usd"
+          },
+          "max_requests": {
+            "type": "integer",
+            "title": "Max Requests"
+          },
+          "max_concurrency": {
+            "type": "integer",
+            "title": "Max Concurrency"
+          },
+          "active_concurrency": {
+            "type": "integer",
+            "title": "Active Concurrency"
+          },
+          "peak_concurrency": {
+            "type": "integer",
+            "title": "Peak Concurrency"
+          },
+          "reserved_execution_usd": {
+            "type": "string",
+            "title": "Reserved Execution Usd"
+          },
+          "actual_execution_usd": {
+            "type": "string",
+            "title": "Actual Execution Usd"
+          },
+          "reserved_evaluation_usd": {
+            "type": "string",
+            "title": "Reserved Evaluation Usd"
+          },
+          "actual_evaluation_usd": {
+            "type": "string",
+            "title": "Actual Evaluation Usd"
+          },
+          "uncertain_reserved_usd": {
+            "type": "string",
+            "title": "Uncertain Reserved Usd"
+          },
+          "reserved_requests": {
+            "type": "integer",
+            "title": "Reserved Requests"
+          },
+          "completed_requests": {
+            "type": "integer",
+            "title": "Completed Requests"
+          },
+          "unknown_cost_requests_count": {
+            "type": "integer",
+            "title": "Unknown Cost Requests Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "cost_classification",
+          "execution_budget_cap_usd",
+          "evaluation_budget_cap_usd",
+          "total_budget_cap_usd",
+          "max_requests",
+          "max_concurrency",
+          "active_concurrency",
+          "peak_concurrency",
+          "reserved_execution_usd",
+          "actual_execution_usd",
+          "reserved_evaluation_usd",
+          "actual_evaluation_usd",
+          "uncertain_reserved_usd",
+          "reserved_requests",
+          "completed_requests",
+          "unknown_cost_requests_count"
+        ],
+        "title": "RunBudgetLedgerOut"
+      },
+      "RunControlResponse": {
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/RunSummaryOut"
+          },
+          "changed": {
+            "type": "boolean",
+            "title": "Changed"
+          },
+          "outbox_published": {
+            "type": "integer",
+            "title": "Outbox Published",
+            "default": 0
+          },
+          "outbox_failed": {
+            "type": "integer",
+            "title": "Outbox Failed",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "run",
+          "changed"
+        ],
+        "title": "RunControlResponse"
+      },
+      "RunCreateRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "default": "Execution Run"
+          },
+          "dataset_version_id": {
+            "type": "string",
+            "title": "Dataset Version Id"
+          },
+          "target_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Version Id"
+          },
+          "run_mode": {
+            "type": "string",
+            "enum": [
+              "mock",
+              "offline",
+              "live"
+            ],
+            "title": "Run Mode",
+            "default": "mock"
+          },
+          "suite_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suite Id"
+          },
+          "selected_case_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Case Ids"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/RunPolicyInput"
+          },
+          "preflight_token": {
+            "type": "string",
+            "title": "Preflight Token"
+          },
+          "auto_start": {
+            "type": "boolean",
+            "title": "Auto Start",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "dataset_version_id",
+          "preflight_token"
+        ],
+        "title": "RunCreateRequest"
+      },
+      "RunDetailOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "parent_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Run Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "run_mode": {
+            "type": "string",
+            "title": "Run Mode"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "dataset_version_id": {
+            "type": "string",
+            "title": "Dataset Version Id"
+          },
+          "target_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Version Id"
+          },
+          "suite_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suite Id"
+          },
+          "snapshot_hash": {
+            "type": "string",
+            "title": "Snapshot Hash"
+          },
+          "judge_enabled": {
+            "type": "boolean",
+            "title": "Judge Enabled"
+          },
+          "unknown_cost_opt_in": {
+            "type": "boolean",
+            "title": "Unknown Cost Opt In"
+          },
+          "concurrency_limit": {
+            "type": "integer",
+            "title": "Concurrency Limit"
+          },
+          "request_timeout_sec": {
+            "type": "number",
+            "title": "Request Timeout Sec"
+          },
+          "max_safe_retries": {
+            "type": "integer",
+            "title": "Max Safe Retries"
+          },
+          "repeats": {
+            "type": "integer",
+            "title": "Repeats"
+          },
+          "total_cases": {
+            "type": "integer",
+            "title": "Total Cases"
+          },
+          "total_turns": {
+            "type": "integer",
+            "title": "Total Turns"
+          },
+          "completed_cases": {
+            "type": "integer",
+            "title": "Completed Cases"
+          },
+          "completed_turns": {
+            "type": "integer",
+            "title": "Completed Turns"
+          },
+          "error_turns": {
+            "type": "integer",
+            "title": "Error Turns"
+          },
+          "blocked_turns": {
+            "type": "integer",
+            "title": "Blocked Turns"
+          },
+          "uncertain_turns": {
+            "type": "integer",
+            "title": "Uncertain Turns"
+          },
+          "cancelled_turns": {
+            "type": "integer",
+            "title": "Cancelled Turns"
+          },
+          "last_event_seq": {
+            "type": "integer",
+            "title": "Last Event Seq"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
+          "config_snapshot": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Config Snapshot"
+          },
+          "offline_provenance": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offline Provenance"
+          },
+          "budget_ledger": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunBudgetLedgerOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "project_id",
+          "parent_run_id",
+          "name",
+          "run_mode",
+          "status",
+          "dataset_version_id",
+          "target_version_id",
+          "suite_id",
+          "snapshot_hash",
+          "judge_enabled",
+          "unknown_cost_opt_in",
+          "concurrency_limit",
+          "request_timeout_sec",
+          "max_safe_retries",
+          "repeats",
+          "total_cases",
+          "total_turns",
+          "completed_cases",
+          "completed_turns",
+          "error_turns",
+          "blocked_turns",
+          "uncertain_turns",
+          "cancelled_turns",
+          "last_event_seq",
+          "started_at",
+          "completed_at",
+          "created_at",
+          "updated_at",
+          "config_snapshot",
+          "offline_provenance",
+          "budget_ledger"
+        ],
+        "title": "RunDetailOut"
+      },
+      "RunEventHistoryResponse": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "run_status": {
+            "type": "string",
+            "title": "Run Status"
+          },
+          "last_event_seq": {
+            "type": "integer",
+            "title": "Last Event Seq"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RunEventOut"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "run_status",
+          "last_event_seq",
+          "items"
+        ],
+        "title": "RunEventHistoryResponse"
+      },
+      "RunEventOut": {
+        "properties": {
+          "event_seq": {
+            "type": "integer",
+            "title": "Event Seq"
+          },
+          "run_event_seq": {
+            "type": "integer",
+            "title": "Run Event Seq"
+          },
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "event_type": {
+            "type": "string",
+            "title": "Event Type"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Payload"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "event_seq",
+          "run_event_seq",
+          "run_id",
+          "event_type",
+          "payload",
+          "created_at"
+        ],
+        "title": "RunEventOut"
+      },
+      "RunListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RunSummaryOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "page_size": {
+            "type": "integer",
+            "title": "Page Size"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "page_size"
+        ],
+        "title": "RunListResponse"
+      },
+      "RunPolicyInput": {
+        "properties": {
+          "concurrency_limit": {
+            "type": "integer",
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "title": "Concurrency Limit",
+            "default": 5
+          },
+          "request_timeout_sec": {
+            "type": "number",
+            "maximum": 120.0,
+            "minimum": 1.0,
+            "title": "Request Timeout Sec",
+            "default": 30.0
+          },
+          "max_safe_retries": {
+            "type": "integer",
+            "maximum": 5.0,
+            "minimum": 0.0,
+            "title": "Max Safe Retries",
+            "default": 2
+          },
+          "repeats": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Repeats",
+            "default": 1
+          },
+          "lease_duration_sec": {
+            "type": "integer",
+            "maximum": 600.0,
+            "minimum": 15.0,
+            "title": "Lease Duration Sec",
+            "default": 90
+          },
+          "lease_heartbeat_sec": {
+            "type": "integer",
+            "maximum": 120.0,
+            "minimum": 2.0,
+            "title": "Lease Heartbeat Sec",
+            "default": 10
+          },
+          "execution_budget_cap_usd": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Budget Cap Usd"
+          },
+          "evaluation_budget_cap_usd": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluation Budget Cap Usd"
+          },
+          "total_budget_cap_usd": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Budget Cap Usd"
+          },
+          "max_requests": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Requests"
+          },
+          "unknown_cost_opt_in": {
+            "type": "boolean",
+            "title": "Unknown Cost Opt In",
+            "default": false
+          },
+          "manual_fixture_acknowledged": {
+            "type": "boolean",
+            "title": "Manual Fixture Acknowledged",
+            "default": false
+          },
+          "judge_enabled": {
+            "type": "boolean",
+            "title": "Judge Enabled",
+            "default": false
+          },
+          "evaluator_profile_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Evaluator Profile Refs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RunPolicyInput"
+      },
+      "RunPreflightIssueOut": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "RunPreflightIssueOut"
+      },
+      "RunPreflightRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "default": "Execution Run"
+          },
+          "dataset_version_id": {
+            "type": "string",
+            "title": "Dataset Version Id"
+          },
+          "target_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Version Id"
+          },
+          "run_mode": {
+            "type": "string",
+            "enum": [
+              "mock",
+              "offline",
+              "live"
+            ],
+            "title": "Run Mode",
+            "default": "mock"
+          },
+          "suite_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suite Id"
+          },
+          "selected_case_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Case Ids"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/RunPolicyInput"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "dataset_version_id"
+        ],
+        "title": "RunPreflightRequest"
+      },
+      "RunPreflightResponse": {
+        "properties": {
+          "can_create": {
+            "type": "boolean",
+            "title": "Can Create"
+          },
+          "config_fingerprint": {
+            "type": "string",
+            "title": "Config Fingerprint"
+          },
+          "preflight_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preflight Token"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "run_mode": {
+            "type": "string",
+            "title": "Run Mode"
+          },
+          "judge_enabled": {
+            "type": "boolean",
+            "title": "Judge Enabled"
+          },
+          "expanded_cases": {
+            "type": "integer",
+            "title": "Expanded Cases"
+          },
+          "planned_turns": {
+            "type": "integer",
+            "title": "Planned Turns"
+          },
+          "estimated_max_requests": {
+            "type": "integer",
+            "title": "Estimated Max Requests"
+          },
+          "effective_max_requests": {
+            "type": "integer",
+            "title": "Effective Max Requests"
+          },
+          "cost_classification": {
+            "type": "string",
+            "title": "Cost Classification"
+          },
+          "estimated_cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Cost Usd"
+          },
+          "manual_fixture_cases": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Manual Fixture Cases"
+          },
+          "blocking_issues": {
+            "items": {
+              "$ref": "#/components/schemas/RunPreflightIssueOut"
+            },
+            "type": "array",
+            "title": "Blocking Issues"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/RunPreflightIssueOut"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "selection_meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Selection Meta"
+          },
+          "zero_network_verified": {
+            "type": "boolean",
+            "title": "Zero Network Verified"
+          }
+        },
+        "type": "object",
+        "required": [
+          "can_create",
+          "config_fingerprint",
+          "preflight_token",
+          "expires_at",
+          "run_mode",
+          "judge_enabled",
+          "expanded_cases",
+          "planned_turns",
+          "estimated_max_requests",
+          "effective_max_requests",
+          "cost_classification",
+          "estimated_cost_usd",
+          "manual_fixture_cases",
+          "blocking_issues",
+          "warnings",
+          "selection_meta",
+          "zero_network_verified"
+        ],
+        "title": "RunPreflightResponse"
+      },
+      "RunRerunRequest": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "errors",
+              "blocked",
+              "uncertain",
+              "selected",
+              "all",
+              "failed"
+            ],
+            "title": "Scope",
+            "default": "errors"
+          },
+          "selected_case_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Case Ids"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "auto_start": {
+            "type": "boolean",
+            "title": "Auto Start",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RunRerunRequest"
+      },
+      "RunSummaryOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "parent_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Run Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "run_mode": {
+            "type": "string",
+            "title": "Run Mode"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "dataset_version_id": {
+            "type": "string",
+            "title": "Dataset Version Id"
+          },
+          "target_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Version Id"
+          },
+          "suite_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suite Id"
+          },
+          "snapshot_hash": {
+            "type": "string",
+            "title": "Snapshot Hash"
+          },
+          "judge_enabled": {
+            "type": "boolean",
+            "title": "Judge Enabled"
+          },
+          "unknown_cost_opt_in": {
+            "type": "boolean",
+            "title": "Unknown Cost Opt In"
+          },
+          "concurrency_limit": {
+            "type": "integer",
+            "title": "Concurrency Limit"
+          },
+          "request_timeout_sec": {
+            "type": "number",
+            "title": "Request Timeout Sec"
+          },
+          "max_safe_retries": {
+            "type": "integer",
+            "title": "Max Safe Retries"
+          },
+          "repeats": {
+            "type": "integer",
+            "title": "Repeats"
+          },
+          "total_cases": {
+            "type": "integer",
+            "title": "Total Cases"
+          },
+          "total_turns": {
+            "type": "integer",
+            "title": "Total Turns"
+          },
+          "completed_cases": {
+            "type": "integer",
+            "title": "Completed Cases"
+          },
+          "completed_turns": {
+            "type": "integer",
+            "title": "Completed Turns"
+          },
+          "error_turns": {
+            "type": "integer",
+            "title": "Error Turns"
+          },
+          "blocked_turns": {
+            "type": "integer",
+            "title": "Blocked Turns"
+          },
+          "uncertain_turns": {
+            "type": "integer",
+            "title": "Uncertain Turns"
+          },
+          "cancelled_turns": {
+            "type": "integer",
+            "title": "Cancelled Turns"
+          },
+          "last_event_seq": {
+            "type": "integer",
+            "title": "Last Event Seq"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "project_id",
+          "parent_run_id",
+          "name",
+          "run_mode",
+          "status",
+          "dataset_version_id",
+          "target_version_id",
+          "suite_id",
+          "snapshot_hash",
+          "judge_enabled",
+          "unknown_cost_opt_in",
+          "concurrency_limit",
+          "request_timeout_sec",
+          "max_safe_retries",
+          "repeats",
+          "total_cases",
+          "total_turns",
+          "completed_cases",
+          "completed_turns",
+          "error_turns",
+          "blocked_turns",
+          "uncertain_turns",
+          "cancelled_turns",
+          "last_event_seq",
+          "started_at",
+          "completed_at",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "RunSummaryOut"
       },
       "SecretCreateRequest": {
         "properties": {
@@ -10597,6 +12910,474 @@
         "type": "object",
         "title": "TraceabilityLinkSpec",
         "description": "Many-to-many versioned traceability link (CP07, PD05, P40-AC15).\n\nExplicitly keeps expected_flow separate from observed_trace_flow, and enforces\nstrict scope boundaries (row | conversation | flow | global) with zero implicit leakage."
+      },
+      "TurnAttemptOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "attempt_no": {
+            "type": "integer",
+            "title": "Attempt No"
+          },
+          "lease_epoch": {
+            "type": "integer",
+            "title": "Lease Epoch"
+          },
+          "worker_id": {
+            "type": "string",
+            "title": "Worker Id"
+          },
+          "request_correlation_id": {
+            "type": "string",
+            "title": "Request Correlation Id"
+          },
+          "target_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Version Id"
+          },
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "outcome": {
+            "type": "string",
+            "title": "Outcome"
+          },
+          "http_status": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Http Status"
+          },
+          "latency_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency Ms"
+          },
+          "response_size_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Size Bytes"
+          },
+          "parse_status": {
+            "type": "string",
+            "title": "Parse Status"
+          },
+          "raw_request_artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Request Artifact Id"
+          },
+          "raw_response_artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Response Artifact Id"
+          },
+          "usage_metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usage Metadata"
+          },
+          "cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Usd"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          },
+          "started_at": {
+            "type": "string",
+            "title": "Started At"
+          },
+          "finished_at": {
+            "type": "string",
+            "title": "Finished At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "attempt_no",
+          "lease_epoch",
+          "worker_id",
+          "request_correlation_id",
+          "target_version_id",
+          "session_id",
+          "outcome",
+          "http_status",
+          "latency_ms",
+          "response_size_bytes",
+          "parse_status",
+          "raw_request_artifact_id",
+          "raw_response_artifact_id",
+          "usage_metadata",
+          "cost_usd",
+          "error_code",
+          "error_message",
+          "started_at",
+          "finished_at"
+        ],
+        "title": "TurnAttemptOut"
+      },
+      "TurnExecutionOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "case_execution_id": {
+            "type": "string",
+            "title": "Case Execution Id"
+          },
+          "test_turn_id": {
+            "type": "string",
+            "title": "Test Turn Id"
+          },
+          "turn_index": {
+            "type": "integer",
+            "title": "Turn Index"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "title": "Idempotency Key"
+          },
+          "request_fingerprint": {
+            "type": "string",
+            "title": "Request Fingerprint"
+          },
+          "attempt_count": {
+            "type": "integer",
+            "title": "Attempt Count"
+          },
+          "lease_epoch": {
+            "type": "integer",
+            "title": "Lease Epoch"
+          },
+          "stale_job_flag": {
+            "type": "boolean",
+            "title": "Stale Job Flag"
+          },
+          "session_continuity_status": {
+            "type": "string",
+            "title": "Session Continuity Status"
+          },
+          "resolved_input": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Resolved Input"
+          },
+          "request_metadata": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Request Metadata"
+          },
+          "response_preview": {
+            "type": "string",
+            "title": "Response Preview"
+          },
+          "parse_status": {
+            "type": "string",
+            "title": "Parse Status"
+          },
+          "http_status": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Http Status"
+          },
+          "latency_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency Ms"
+          },
+          "response_size_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Size Bytes"
+          },
+          "usage_metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usage Metadata"
+          },
+          "cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Usd"
+          },
+          "cost_classification": {
+            "type": "string",
+            "title": "Cost Classification"
+          },
+          "raw_request_artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Request Artifact Id"
+          },
+          "raw_response_artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Response Artifact Id"
+          },
+          "trace_ref_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Ref Id"
+          },
+          "trace_status": {
+            "type": "string",
+            "title": "Trace Status"
+          },
+          "external_verdict_raw": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Verdict Raw"
+          },
+          "external_verdict_provenance": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Verdict Provenance"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          },
+          "blocked_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked Reason"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/TurnAttemptOut"
+            },
+            "type": "array",
+            "title": "Attempts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "run_id",
+          "case_execution_id",
+          "test_turn_id",
+          "turn_index",
+          "status",
+          "idempotency_key",
+          "request_fingerprint",
+          "attempt_count",
+          "lease_epoch",
+          "stale_job_flag",
+          "session_continuity_status",
+          "resolved_input",
+          "request_metadata",
+          "response_preview",
+          "parse_status",
+          "http_status",
+          "latency_ms",
+          "response_size_bytes",
+          "usage_metadata",
+          "cost_usd",
+          "cost_classification",
+          "raw_request_artifact_id",
+          "raw_response_artifact_id",
+          "trace_ref_id",
+          "trace_status",
+          "external_verdict_raw",
+          "external_verdict_provenance",
+          "error_code",
+          "error_message",
+          "blocked_reason",
+          "started_at",
+          "completed_at",
+          "attempts"
+        ],
+        "title": "TurnExecutionOut"
       },
       "UserProfileResponse": {
         "properties": {
