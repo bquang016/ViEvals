@@ -19,7 +19,7 @@ import { LoginPage } from "./components/LoginPage";
 import { OverviewView } from "./components/OverviewView";
 import { ProjectsView } from "./components/ProjectsView";
 import { ProvidersView } from "./components/ProvidersView";
-import { sceneBrandIcon } from "./components/SceneToggle";
+import { sceneBrandWordmark } from "./components/SceneToggle";
 import { TargetsView } from "./components/TargetsView";
 import { DropdownMenu, Select, SelectMenu, Tooltip } from "./components/ui";
 import { messages, type Locale } from "./i18n/messages";
@@ -193,13 +193,12 @@ export function App() {
             }`}
         >
           {!sidebarCollapsed && (
-            <div className="flex items-center gap-2 overflow-hidden">
+            <div className="flex items-center overflow-hidden">
               <img
-                src={sceneBrandIcon[scene]}
+                src={sceneBrandWordmark[scene]}
                 alt={t.appName}
-                className="h-7 w-7 shrink-0 object-contain"
+                className="h-7 w-auto max-w-[164px] shrink-0 object-contain"
               />
-              <span className="truncate text-sm font-semibold">{t.appName}</span>
             </div>
           )}
           <Tooltip side="right" content={sidebarCollapsed ? t.expandSidebar : t.collapseSidebar}>
