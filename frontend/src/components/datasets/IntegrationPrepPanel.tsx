@@ -17,7 +17,18 @@ import { useState } from "react";
 import { apiClient, normalizeApiError } from "../../api/client";
 import type { components } from "../../api/schema";
 import { ErrorBanner } from "../shared";
-import { Button, Card, FormField, Input, Select, SemanticBadge, useToast } from "../ui";
+import {
+  Button,
+  Card,
+  Checkbox,
+  FormField,
+  Input,
+  Select,
+  SemanticBadge,
+  Textarea,
+  UiIcon,
+  useToast,
+} from "../ui";
 import type { DatasetResponse, DatasetVersionResponse } from "./types";
 
 type ImportProfileConfig = components["schemas"]["ImportProfileConfig"];
@@ -554,7 +565,7 @@ export function IntegrationPrepPanel({
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             {isImmutable ? (
               <SemanticBadge tone="pass" variant="soft">
-                <Lock className="mr-1 inline h-3 w-3" />
+                <UiIcon icon={Lock} size="xs" className="mr-1 inline" />
                 {isVi ? "Snapshot bất biến (Published)" : "Immutable Snapshot (Published)"}
               </SemanticBadge>
             ) : (
@@ -581,7 +592,7 @@ export function IntegrationPrepPanel({
               disabled={!versionCfg.can_publish}
               onClick={onRequestPublish}
             >
-              <CheckCircle2 className="h-3.5 w-3.5" />
+              <UiIcon icon={CheckCircle2} size="sm" />
               {isVi ? "Publish Snapshot" : "Publish Snapshot"}
             </Button>
           )}
@@ -592,7 +603,7 @@ export function IntegrationPrepPanel({
       <Card className="min-w-0 space-y-3 overflow-hidden p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            <FileSpreadsheet className="h-4 w-4 shrink-0 text-[var(--ve-text-muted)]" />
+            <UiIcon icon={FileSpreadsheet} size="md" className="text-[var(--ve-text-muted)]" />
             <h3 className="font-semibold text-[var(--ve-text-primary)]">
               {isVi
                 ? "1. Tải Workbook Excel nhiều sheet & Chọn Sheet"
@@ -624,7 +635,7 @@ export function IntegrationPrepPanel({
         <div className="flex flex-wrap items-end gap-3">
           <FormField label={isVi ? "Chọn file .xlsx" : "Upload .xlsx Workbook"}>
             <label className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--ve-bg-subtle)]">
-              <Upload className="h-3.5 w-3.5 shrink-0" />
+              <UiIcon icon={Upload} size="sm" />
               <span className="truncate">
                 {filename || (isVi ? "Chọn tệp .xlsx..." : "Choose .xlsx file...")}
               </span>
@@ -700,7 +711,7 @@ export function IntegrationPrepPanel({
                 data-testid="p40-toggle-col-map"
                 onClick={() => setShowColumnMapper((v) => !v)}
               >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <UiIcon icon={SlidersHorizontal} size="sm" />
                 {isVi ? "Map cột" : "Column Map"}
               </Button>
               <Button
@@ -878,7 +889,7 @@ export function IntegrationPrepPanel({
                   if (next) syncJsonSchemaMutation.mutate("to_json_schema");
                 }}
               >
-                <Code2 className="h-3.5 w-3.5" />
+                <UiIcon icon={Code2} size="sm" />
                 {showJsonSchema ? "Visual" : "JSON Schema"}
               </Button>
               <Button
@@ -962,19 +973,17 @@ export function IntegrationPrepPanel({
                           </option>
                         ))}
                       </Select>
-                      <label className="flex shrink-0 items-center gap-1 text-[11px]">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(fld.required)}
-                          onChange={(e) => {
-                            setSelectedSchemaId("");
-                            const copy = [...schemaFields];
-                            copy[idx] = { ...fld, required: e.target.checked };
-                            setSchemaFields(copy);
-                          }}
-                        />
-                        req
-                      </label>
+                      <Checkbox
+                        label="req"
+                        className="shrink-0 items-center"
+                        checked={Boolean(fld.required)}
+                        onChange={(e) => {
+                          setSelectedSchemaId("");
+                          const copy = [...schemaFields];
+                          copy[idx] = { ...fld, required: e.target.checked };
+                          setSchemaFields(copy);
+                        }}
+                      />
                       <Button
                         size="sm"
                         variant="ghost"
@@ -984,7 +993,7 @@ export function IntegrationPrepPanel({
                           setSchemaFields(schemaFields.filter((_, i) => i !== idx));
                         }}
                       >
-                        <Trash2 className="h-3 w-3" />
+                        <UiIcon icon={Trash2} size="xs" />
                       </Button>
                     </div>
 
@@ -1041,7 +1050,7 @@ export function IntegrationPrepPanel({
                                 setSchemaFields(copy);
                               }}
                             >
-                              <Trash2 className="h-3 w-3" />
+                              <UiIcon icon={Trash2} size="xs" />
                             </Button>
                           </div>
                         ))}
@@ -1058,7 +1067,7 @@ export function IntegrationPrepPanel({
                             setSchemaFields(copy);
                           }}
                         >
-                          <Plus className="h-3 w-3" />
+                          <UiIcon icon={Plus} size="xs" />
                           {isVi ? "Thêm thuộc tính con" : "Add nested property"}
                         </Button>
                       </div>
@@ -1110,15 +1119,16 @@ export function IntegrationPrepPanel({
                   ]);
                 }}
               >
-                <Plus className="h-3 w-3" />
+                <UiIcon icon={Plus} size="xs" />
                 {isVi ? "Thêm trường metadata" : "Add metadata field"}
               </Button>
             </div>
           ) : (
             <div className="space-y-2">
-              <textarea
+              <Textarea
+                mono
                 data-testid="p40-json-schema-textarea"
-                className="h-44 w-full rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] p-2 font-mono text-[11px]"
+                className="h-44 bg-[var(--ve-bg-canvas)] text-[11px]"
                 value={jsonSchemaText}
                 onChange={(e) => setJsonSchemaText(e.target.value)}
               />
@@ -1139,7 +1149,7 @@ export function IntegrationPrepPanel({
       <Card className="min-w-0 space-y-3 overflow-hidden p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            <Layers className="h-4 w-4 shrink-0 text-[var(--ve-text-muted)]" />
+            <UiIcon icon={Layers} size="md" className="text-[var(--ve-text-muted)]" />
             <h3 className="font-semibold text-[var(--ve-text-primary)]">
               {isVi
                 ? "4. Biên dịch Hội thoại, Traceability & Dry Payload Preview (0 Network)"
@@ -1154,7 +1164,7 @@ export function IntegrationPrepPanel({
               disabled={!contentB64 || !selectedSheet || compilePreviewMutation.isPending}
               onClick={() => compilePreviewMutation.mutate()}
             >
-              <Play className="h-3.5 w-3.5" />
+              <UiIcon icon={Play} size="sm" />
               {isVi ? "Preview biên dịch" : "Preview Compilation"}
             </Button>
             {workingPayloadConfig && (
@@ -1165,7 +1175,7 @@ export function IntegrationPrepPanel({
                   data-testid="p40-toggle-payload-mapper"
                   onClick={() => setShowPayloadMapper((v) => !v)}
                 >
-                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <UiIcon icon={SlidersHorizontal} size="sm" />
                   {isVi ? "Sửa Payload Map" : "Edit Payload Map"}
                 </Button>
                 <Button
@@ -1232,7 +1242,7 @@ export function IntegrationPrepPanel({
                   })
                 }
               >
-                <Plus className="h-3 w-3" />
+                <UiIcon icon={Plus} size="xs" />
                 {isVi ? "Thêm trường payload" : "Add payload field"}
               </Button>
             </div>
@@ -1300,7 +1310,7 @@ export function IntegrationPrepPanel({
                         })
                       }
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <UiIcon icon={Trash2} size="xs" />
                     </Button>
                   </div>
                 </div>
@@ -1312,15 +1322,16 @@ export function IntegrationPrepPanel({
         {compilation && (
           <div className="space-y-3" data-testid="p40-compilation-summary">
             <div className="flex flex-wrap items-center gap-2">
-              <SemanticBadge tone="neutral" variant="soft">
+              <SemanticBadge tone="neutral" variant="soft" className="tabular-nums">
                 {compilation.total_rows} rows
               </SemanticBadge>
-              <SemanticBadge tone="pass" variant="soft">
+              <SemanticBadge tone="pass" variant="soft" className="tabular-nums">
                 {compilation.conversation_count} conversations
               </SemanticBadge>
               <SemanticBadge
                 tone={compilation.blocking_issue_count === 0 ? "pass" : "fail"}
                 variant="soft"
+                className="tabular-nums"
               >
                 {compilation.blocking_issue_count} blocking issues
               </SemanticBadge>
@@ -1334,7 +1345,11 @@ export function IntegrationPrepPanel({
             {(compilation.row_issues?.length ?? 0) > 0 && (
               <div className="rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5">
                 <div className="mb-1 flex items-center gap-1.5 font-semibold text-[var(--ve-text-primary)]">
-                  <ShieldAlert className="h-3.5 w-3.5 text-amber-600" />
+                  <UiIcon
+                    icon={ShieldAlert}
+                    size="sm"
+                    className="text-[var(--ve-verdict-uncertain-text)]"
+                  />
                   <span>{isVi ? "Danh sách vấn đề theo dòng" : "Row-level Validation Issues"}</span>
                 </div>
                 <ul className="space-y-1 font-mono text-[11px]">
@@ -1361,7 +1376,7 @@ export function IntegrationPrepPanel({
                       <SemanticBadge tone="neutral" variant="outline">
                         {conv.session_policy}
                       </SemanticBadge>
-                      <SemanticBadge tone="neutral" variant="soft">
+                      <SemanticBadge tone="neutral" variant="soft" className="tabular-nums">
                         {(conv.turns ?? []).length} turns · rows{" "}
                         {(conv.source_row_numbers ?? []).join(",")}
                       </SemanticBadge>
@@ -1380,7 +1395,7 @@ export function IntegrationPrepPanel({
                             className="flex flex-wrap items-center gap-1 pl-3 text-[10px] text-[var(--ve-text-muted)]"
                             data-testid={`p40-trace-links-${conv.conversation_key}-${trn.turn_index}`}
                           >
-                            <Link2 className="h-3 w-3 shrink-0" />
+                            <UiIcon icon={Link2} size="xs" />
                             {(trn.traceability_links ?? []).map((lnk, li) => (
                               <span
                                 key={li}

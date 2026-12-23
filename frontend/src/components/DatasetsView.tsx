@@ -47,6 +47,7 @@ import { EmptyState, ErrorBanner, PageHeader } from "./shared";
 import {
   Button,
   Card,
+  Checkbox,
   Drawer,
   FormField,
   Input,
@@ -1090,7 +1091,7 @@ export function DatasetsView() {
                     { id: "suites", label: t.tabSuites },
                     {
                       id: "integration",
-                      label: locale === "vi" ? "Tích hợp Workbook (P4.0)" : "Workbook Prep (P4.0)",
+                      label: locale === "vi" ? "Tích hợp Workbook" : "Workbook Prep",
                     },
                   ] as const
                 ).map((tb) => (
@@ -1158,17 +1159,15 @@ export function DatasetsView() {
                         <option value="title:asc">Title (A-Z)</option>
                         <option value="updated_at:desc">Recently Updated</option>
                       </Select>
-                      <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--ve-text-secondary)]">
-                        <input
-                          type="checkbox"
-                          checked={duplicatesOnly}
-                          onChange={(e) => {
-                            setDuplicatesOnly(e.target.checked);
-                            setPage(1);
-                          }}
-                        />
-                        Duplicates only
-                      </label>
+                      <Checkbox
+                        label="Duplicates only"
+                        className="items-center"
+                        checked={duplicatesOnly}
+                        onChange={(e) => {
+                          setDuplicatesOnly(e.target.checked);
+                          setPage(1);
+                        }}
+                      />
                     </div>
 
                     {!isImmutable && (
