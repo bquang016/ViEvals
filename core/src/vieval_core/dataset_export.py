@@ -63,8 +63,13 @@ def _normalize_ref_list(raw: Any) -> list[str]:
     return [str(raw).strip()] if str(raw).strip() else []
 
 
-def _flatten_cases_to_rows(cases: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def _flatten_cases_to_rows(
+    cases: Sequence[Mapping[str, Any]],
+    *,
+    default_persona_ref: str | None = None,
+) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    default_persona_emitted = False
     for case in cases:
         turns = sorted(case.get("turns") or [], key=lambda t: int(t.get("turn_index", 1)))
         if not turns:
@@ -98,6 +103,10 @@ def _flatten_cases_to_rows(cases: Sequence[Mapping[str, Any]]) -> list[dict[str,
                 if "turn_rule_refs" in turn
                 else (turn.get("rule_refs") if "rule_refs" in turn else turn.get("rule_codes"))
             )
+            dp_cell = ""
+            if default_persona_ref and not default_persona_emitted:
+                dp_cell = default_persona_ref
+                default_persona_emitted = True
 
             rows.append(
                 {
@@ -105,6 +114,7 @@ def _flatten_cases_to_rows(cases: Sequence[Mapping[str, Any]]) -> list[dict[str,
                     "title": str(case.get("title", "")),
                     "lifecycle_status": str(case.get("lifecycle_status", "draft")),
                     "business_domain": str(case.get("business_domain", "")),
+                    "dataset_default_persona_ref": dp_cell,
                     "persona_ref": persona_ref if idx == 0 else "",
                     "fixture_ref": fixture_ref if idx == 0 else "",
                     "turn_index": int(turn.get("turn_index", idx + 1)),
@@ -200,11 +210,23 @@ def export_dataset_cases(
 
     if fmt == "jsonl":
         nested = _canonical_nested_cases(cases)
-        lines = [json.dumps(item, ensure_ascii=False, sort_keys=True) for item in nested]
+        lines: list[str] = []
+        if default_persona_ref:
+            if nested:
+                nested[0] = {**nested[0], "dataset_default_persona_ref": default_persona_ref}
+            else:
+                lines.append(
+                    json.dumps(
+                        {"__dataset_meta__": True, "default_persona_ref": default_persona_ref},
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    )
+                )
+        lines.extend(json.dumps(item, ensure_ascii=False, sort_keys=True) for item in nested)
         raw = ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8")
         return raw, "application/x-ndjson", f"{filename_prefix}.jsonl"
 
-    rows = _flatten_cases_to_rows(cases)
+    rows = _flatten_cases_to_rows(cases, default_persona_ref=default_persona_ref)
 
     if fmt == "csv":
         buf = io.StringIO()

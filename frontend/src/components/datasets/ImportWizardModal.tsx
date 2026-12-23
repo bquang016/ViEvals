@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Button, ModalDialog, Select, SemanticBadge } from "../ui";
+import { getDatasetsCopy } from "./i18n";
 import type {
   FixtureResponse,
   ImportPreviewResponse,
@@ -8,12 +9,14 @@ import type {
 } from "./types";
 
 type ImportFmt = "xlsx" | "csv" | "json" | "jsonl";
+export type DefaultPersonaPolicy = "apply_if_unset" | "overwrite_default" | "keep_existing";
 
 const CANONICAL_MAPPING_FIELDS = [
   "external_case_key",
   "title",
   "lifecycle_status",
   "business_domain",
+  "dataset_default_persona_ref",
   "persona_ref",
   "fixture_ref",
   "turn_index",
@@ -31,6 +34,7 @@ interface ImportWizardModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   apiBase: string;
+  locale: string;
   rules: RuleVersionResponse[];
   personas: PersonaResponse[];
   fixtures: FixtureResponse[];
@@ -43,7 +47,11 @@ interface ImportWizardModalProps {
     columnMapping: Record<string, string>;
     refResolutions: Record<string, string>;
   }) => void;
-  onConfirmCommit: (args: { previewToken: string; skipDuplicates: boolean }) => void;
+  onConfirmCommit: (args: {
+    previewToken: string;
+    skipDuplicates: boolean;
+    defaultPersonaPolicy: DefaultPersonaPolicy;
+  }) => void;
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -60,12 +68,13 @@ function fileToBase64(file: File): Promise<string> {
 }
 
 /**
- * No-code 3-step Import Wizard: Upload -> Visual Column Mapping Dropdowns -> Preview/Resolve/Confirm (R05, P31-AC13).
+ * No-code 3-step Import Wizard: Upload -> Visual Column Mapping Dropdowns -> Preview/Resolve/Confirm (F01, F05, P31-AC13).
  */
 export function ImportWizardModal({
   open,
   onOpenChange,
   apiBase,
+  locale,
   rules,
   personas,
   fixtures,
@@ -75,12 +84,15 @@ export function ImportWizardModal({
   onRunPreview,
   onConfirmCommit,
 }: ImportWizardModalProps) {
+  const t = getDatasetsCopy(locale);
   const [importFmt, setImportFmt] = useState<ImportFmt>("xlsx");
   const [importB64, setImportB64] = useState("");
   const [fileName, setFileName] = useState("");
   const [columnMapping, setColumnMapping] = useState<Record<string, string>>({});
   const [refResolutions, setRefResolutions] = useState<Record<string, string>>({});
   const [skipDuplicates, setSkipDuplicates] = useState(false);
+  const [defaultPersonaPolicy, setDefaultPersonaPolicy] =
+    useState<DefaultPersonaPolicy>("apply_if_unset");
 
   const triggerPreview = (
     nextMapping: Record<string, string> = columnMapping,
@@ -105,8 +117,10 @@ export function ImportWizardModal({
 
   const detectedCols = preview?.detected_columns ?? [];
   const unresolvedRefs = preview?.unresolved_refs ?? [];
+  const hasDefaultConflict = Boolean(preview?.default_persona_conflict);
+  const needsExplicitConflictChoice =
+    hasDefaultConflict && defaultPersonaPolicy === "apply_if_unset";
 
-  // Extract unique ref strings from unresolved_refs messages (e.g. 'RULE-X@v1')
   const extractRefToken = (msg: string): string => {
     const match = msg.match(/'([^']+)'/);
     return match ? match[1] : msg;
@@ -116,17 +130,15 @@ export function ImportWizardModal({
     <ModalDialog
       open={open}
       onOpenChange={onOpenChange}
-      title="Import Wizard (XLSX / CSV / JSON / JSONL)"
-      description="Step 1: Upload file → Step 2: Map columns visually → Step 3: Preview errors & confirm valid rows only."
+      title={t.importTitle}
+      description={t.importDesc}
       className="max-w-2xl"
     >
       <div className="max-h-[72vh] space-y-4 overflow-y-auto pr-1 text-xs">
         {/* Step 1: Upload & Templates */}
         <div className="space-y-2 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold text-[var(--ve-text-primary)]">
-              1. Upload File & Format
-            </span>
+            <span className="font-semibold text-[var(--ve-text-primary)]">{t.step1Upload}</span>
             <div className="flex items-center gap-2">
               <Select
                 controlSize="sm"
@@ -145,7 +157,7 @@ export function ImportWizardModal({
                 rel="noreferrer"
                 className="text-[var(--ve-brand-fg)] hover:underline"
               >
-                Download .{importFmt} template
+                {t.downloadTemplate(importFmt)}
               </a>
             </div>
           </div>
@@ -168,6 +180,7 @@ export function ImportWizardModal({
               setImportB64(b64);
               setColumnMapping({});
               setRefResolutions({});
+              setDefaultPersonaPolicy("apply_if_unset");
               onRunPreview({
                 format: fmt,
                 contentBase64: b64,
@@ -183,12 +196,12 @@ export function ImportWizardModal({
           )}
         </div>
 
-        {/* Step 2: Visual Column Mapping Dropdowns (No JSON required, P31-AC13) */}
+        {/* Step 2: Visual Column Mapping Dropdowns */}
         {detectedCols.length > 0 && (
           <div className="space-y-2 rounded-md border border-[var(--ve-border-default)] p-3">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-[var(--ve-text-primary)]">
-                2. Visual Column Mapping ({detectedCols.length} source column(s) detected)
+                {t.step2Mapping(detectedCols.length)}
               </span>
               <Button
                 type="button"
@@ -198,7 +211,7 @@ export function ImportWizardModal({
                 disabled={isPreviewing}
                 onClick={() => triggerPreview()}
               >
-                Re-validate Mapping
+                {t.revalidateMapping}
               </Button>
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -246,11 +259,11 @@ export function ImportWizardModal({
             disabled={!importB64 || isPreviewing}
             onClick={() => triggerPreview()}
           >
-            Preview & Validate All Rows
+            {t.previewValidateAll}
           </Button>
         )}
 
-        {/* Step 3: Preview Summary, Errors, Unresolved Ref Resolver & Atomic Commit */}
+        {/* Step 3: Preview Summary, Errors, Unresolved Ref Resolver, Default Persona Conflict & Commit */}
         {preview && (
           <div
             data-testid="import-preview-summary"
@@ -271,6 +284,11 @@ export function ImportWizardModal({
                   {`${preview.duplicate_count} duplicate(s)`}
                 </SemanticBadge>
               )}
+              {preview.imported_default_persona_ref && (
+                <SemanticBadge variant="outline" tone="neutral">
+                  {`Default Persona: ${preview.imported_default_persona_ref}`}
+                </SemanticBadge>
+              )}
             </div>
 
             {(preview.warnings ?? []).length > 0 && (
@@ -281,12 +299,40 @@ export function ImportWizardModal({
               </div>
             )}
 
-            {/* Explicit Unresolved Reference Resolver (R02, P31-AC05) */}
+            {/* Explicit QC Confirmation for Dataset Default Persona Conflict (F01 / IA31-01) */}
+            {hasDefaultConflict && (
+              <div
+                data-testid="default-persona-conflict-box"
+                className="space-y-2 rounded border border-[var(--ve-danger-border)] bg-[var(--ve-bg-elevated)] p-2.5"
+              >
+                <p className="font-semibold text-[var(--ve-danger-text)]">
+                  {t.defaultPersonaConflictTitle}
+                </p>
+                <p className="text-[11px] text-[var(--ve-text-secondary)]">
+                  {t.defaultPersonaConflictDesc}
+                </p>
+                <Select
+                  controlSize="sm"
+                  aria-label="Default Persona Conflict Resolution"
+                  data-testid="default-persona-policy-select"
+                  value={defaultPersonaPolicy}
+                  onChange={(e) =>
+                    setDefaultPersonaPolicy(e.target.value as DefaultPersonaPolicy)
+                  }
+                >
+                  <option value="apply_if_unset">-- Select explicit action --</option>
+                  <option value="keep_existing">{t.keepExistingDefault}</option>
+                  <option value="overwrite_default">{t.overwriteDefaultPersona}</option>
+                </Select>
+              </div>
+            )}
+
+            {/* Explicit Unresolved Reference Resolver */}
             {unresolvedRefs.length > 0 && (
               <div className="space-y-2 rounded border border-[var(--ve-danger-border)] bg-[var(--ve-bg-elevated)] p-2.5">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-[var(--ve-danger-text)]">
-                    Unresolved / Ambiguous / Revoked References ({unresolvedRefs.length})
+                    {t.unresolvedRefsTitle(unresolvedRefs.length)}
                   </span>
                   <Button
                     type="button"
@@ -295,13 +341,14 @@ export function ImportWizardModal({
                     data-testid="apply-ref-resolutions-btn"
                     onClick={() => triggerPreview(columnMapping, refResolutions)}
                   >
-                    Re-validate with Resolutions
+                    {t.revalidateResolutions}
                   </Button>
                 </div>
                 {unresolvedRefs.map((u, idx) => {
                   const token = extractRefToken(u.message);
                   const isRule = u.field === "case_rule_refs" || u.field === "turn_rule_refs";
-                  const isPersona = u.field === "persona_ref";
+                  const isPersona =
+                    u.field === "persona_ref" || u.field === "dataset_default_persona_ref";
                   return (
                     <div
                       key={`${u.row_number}-${u.field}-${idx}`}
@@ -366,7 +413,7 @@ export function ImportWizardModal({
                 checked={skipDuplicates}
                 onChange={(e) => setSkipDuplicates(e.target.checked)}
               />
-              Skip exact duplicates on commit
+              {t.skipDuplicates}
             </label>
 
             <Button
@@ -374,17 +421,18 @@ export function ImportWizardModal({
               size="sm"
               variant="primary"
               data-testid="confirm-import-commit"
-              disabled={!preview.preview_token || isCommitting}
+              disabled={!preview.preview_token || isCommitting || needsExplicitConflictChoice}
               onClick={() => {
                 if (preview.preview_token) {
                   onConfirmCommit({
                     previewToken: preview.preview_token,
                     skipDuplicates,
+                    defaultPersonaPolicy,
                   });
                 }
               }}
             >
-              Confirm & Commit Valid Rows Only ({preview.valid_case_count})
+              {t.confirmCommitValid(preview.valid_case_count)}
             </Button>
           </div>
         )}

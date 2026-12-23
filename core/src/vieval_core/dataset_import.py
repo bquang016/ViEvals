@@ -40,6 +40,7 @@ CANONICAL_COLUMNS: tuple[str, ...] = (
     "title",
     "lifecycle_status",
     "business_domain",
+    "dataset_default_persona_ref",
     "persona_ref",
     "fixture_ref",
     "turn_index",
@@ -62,6 +63,8 @@ _DEFAULT_ALIASES: dict[str, str] = {
     "name": "title",
     "status": "lifecycle_status",
     "domain": "business_domain",
+    "default_persona": "dataset_default_persona_ref",
+    "default_persona_ref": "dataset_default_persona_ref",
     "persona": "persona_ref",
     "fixture": "fixture_ref",
     "turn": "turn_index",
@@ -301,7 +304,7 @@ def _extract_json_or_jsonl(
             ) from exc
         if isinstance(parsed, dict) and isinstance(parsed.get("cases"), list):
             items = parsed["cases"]
-            raw_dp = parsed.get("default_persona_ref")
+            raw_dp = parsed.get("default_persona_ref") or parsed.get("dataset_default_persona_ref")
             if isinstance(raw_dp, str) and raw_dp.strip():
                 default_persona_ref = raw_dp.strip()
         elif isinstance(parsed, list):
@@ -344,12 +347,17 @@ def _extract_json_or_jsonl(
         if not isinstance(item, dict):
             records.append((line_no, {"__invalid_item__": True}))
             continue
+        if item.get("__dataset_meta__") is True:
+            raw_dp = item.get("default_persona_ref") or item.get("dataset_default_persona_ref")
+            if isinstance(raw_dp, str) and raw_dp.strip():
+                default_persona_ref = raw_dp.strip()
+            continue
         for k in item:
             if k not in seen_cols:
                 seen_cols.add(k)
                 detected_cols.append(k)
         records.append((line_no, item))
-    return detected_cols, records, None
+    return detected_cols, records, default_persona_ref
 
 
 def _parse_json_field(
@@ -542,6 +550,30 @@ def parse_and_validate_import(
             if formula_bad:
                 continue
             raw_row = cleaned_row
+
+        # Extract dataset-level default persona ref from row/record if present (F01 / IA31-01)
+        row_dp_ref = _parse_single_ref(
+            _get_mapped(raw_row, applied_mapping, "dataset_default_persona_ref")
+            or raw_row.get("dataset_default_persona_ref")
+            or raw_row.get("default_persona_ref")
+        )
+        if row_dp_ref:
+            if default_persona_ref is None:
+                default_persona_ref = row_dp_ref
+            elif default_persona_ref != row_dp_ref:
+                invalid_row_numbers.add(row_no)
+                row_errors.append(
+                    ImportRowError(
+                        row_number=row_no,
+                        field="dataset_default_persona_ref",
+                        code="CONFLICTING_DEFAULT_PERSONA_REF",
+                        message=(
+                            f"Conflicting dataset_default_persona_ref '{row_dp_ref}' "
+                            f"(previously '{default_persona_ref}')."
+                        ),
+                    )
+                )
+                continue
 
         # Nested case object format (JSON/JSONL with "turns": [...])
         if isinstance(raw_row.get("turns"), list):

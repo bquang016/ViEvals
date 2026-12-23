@@ -2,6 +2,17 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 3.2 — Final No-code & Data Integrity Closeout] - 2026-12-23 (`feature/phase-3-dataset-management`)
+
+### Remediation of Independent Re-Audit Findings (`VIEVALS-P03.2`, `IA31-01–IA31-07`, `F01–F08`)
+- **`F01` (`IA31-01` — Dataset Default Persona 4-Format Round-Trip & Conflict Protection):** Bổ sung `dataset_default_persona_ref` qua cả 4 định dạng `.xlsx`/`.csv`/`.json`/`.jsonl` (bảo toàn tách biệt inherited vs explicit override), strict owner/project/version/status validation trong import preview (chặn `preview_token` khi unresolved), phát hiện xung đột `default_persona_conflict` và yêu cầu xác nhận QC tường minh (`default_persona_policy`: `keep_existing`/`overwrite_default`, trả `409 DEFAULT_PERSONA_CONFLICT` nếu không xác nhận), commit atomic kèm OCC/token.
+- **`F02` (`IA31-02` — Lossless Form ↔ Advanced JSON Sync):** Chuyển đổi sang mô hình cây `VisualValueNode` bảo toàn `null`, nested Object/Array, booleans/numbers/strings, typed assertion values, `preconditions`, và `extra_fields`; chặn chuyển mode khi JSON lỗi hoặc không biểu diễn được (không silent coercion, không lossy fallback, không submit stale valid data).
+- **`F03` (`IA31-03` — Recursive Visual Data Builder & Case/Turn Assertions):** Nâng cấp `VariableBuilder.tsx` thành Recursive Visual Data Builder hỗ trợ `Object`/`Array`/`Null`/primitives, reorder phần tử mảng, kiểm tra duplicate key/invalid number/depth limit, dùng cho Dataset Variables, Persona Attributes, Fixture Setup/Teardown Specs, Case Variables/Expected, Turn JSON Input/Expected Output/Preconditions, và Visual Assertions ở cả cấp Case & Turn.
+- **`F04` (`IA31-04` — Full Saved Draft Case Visual Editing):** Mở rộng `PATCH /api/v1/datasets/{dataset_id}/cases/{case_id}` hỗ trợ cập nhật atomic toàn bộ `turns` kèm OCC `expected_draft_revision` (chặn mutate published `409 DATASET_VERSION_IMMUTABLE`); `CaseBuilderModal.tsx` & `DatasetsView.tsx` hỗ trợ mở lại và chỉnh sửa đầy đủ saved draft case (`>=10` turns, add/edit/delete/duplicate/reorder).
+- **`F05` (`IA31-05` — Scoped Placeholder Picker, Live Preview & VI/EN Polish):** Bổ sung `PlaceholderPicker.tsx` chèn biến theo scope (`dataset`/`case`/`persona`/`fixture`) kèm `LivePlaceholderPreview` (resolved text, missing vars, non-scalar type errors, cycle detection); hoàn thiện VI/EN cho toàn bộ Datasets Workspace (`datasets/i18n.ts`).
+- **`F06` (`IA31-06` — Integrated No-code Playwright E2E + Real XLSX + JSON Parity):** Nâng cấp `frontend/e2e/smoke.spec.ts` chạy luồng thuần No-code (nested/null vars, 10 turns, edit saved case + reload verify, visual Suite, `.xlsx` thật với custom column mapping + unresolved ref + invalid row, publish/COW, export/download/reimport verify integrity) + test riêng JSON parity trên cả dev & prod preview.
+- **`F07` (`IA31-07` — Original `P31-AC01–P31-AC20` Semantics Restored):** Khôi phục nguyên vẹn ID và ngữ nghĩa gốc `P31-AC01–P31-AC20` trong `docs/planning/ACCEPTANCE_CRITERIA.md`, đối chiếu minh bạch lịch sử cũ và `IA31-01–IA31-07`, đồng bộ `API_CONTRACT.md`, `README.md`, `CHANGELOG.md`.
+
 ## [Phase 3.1 — Dataset Integrity, No-code First UX & Acceptance Hardening] - 2026-12-23 (`feature/phase-3-dataset-management`)
 
 ### Integrity & Data Safety Remediation (`VIEVALS-P03.1`, `IA01–IA04`, `R01–R04`)

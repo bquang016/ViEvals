@@ -1574,6 +1574,12 @@ export interface components {
              * @default false
              */
             skip_duplicates: boolean;
+            /**
+             * Default Persona Policy
+             * @default apply_if_unset
+             * @enum {string}
+             */
+            default_persona_policy: "apply_if_unset" | "overwrite_default" | "keep_existing";
         };
         /** ImportCommitResponse */
         ImportCommitResponse: {
@@ -1587,6 +1593,8 @@ export interface components {
             imported_case_count: number;
             /** Skipped Duplicate Count */
             skipped_duplicate_count: number;
+            /** Default Persona Id */
+            default_persona_id?: string | null;
             /** Imported Case Ids */
             imported_case_ids?: string[];
         };
@@ -1655,6 +1663,22 @@ export interface components {
             invalid_row_count: number;
             /** Duplicate Count */
             duplicate_count: number;
+            /** Imported Default Persona Ref */
+            imported_default_persona_ref?: string | null;
+            /** Imported Default Persona Id */
+            imported_default_persona_id?: string | null;
+            /** Current Default Persona Id */
+            current_default_persona_id?: string | null;
+            /**
+             * Default Persona Conflict
+             * @default false
+             */
+            default_persona_conflict: boolean;
+            /**
+             * Default Persona Action Required
+             * @default false
+             */
+            default_persona_action_required: boolean;
             /** Detected Columns */
             detected_columns?: string[];
             /** Applied Mapping */
@@ -2684,6 +2708,8 @@ export interface components {
             } | null;
             /** Rule Version Ids */
             rule_version_ids?: string[] | null;
+            /** Turns */
+            turns?: components["schemas"]["TestTurnInput"][] | null;
             /** Expected Draft Revision */
             expected_draft_revision?: number | null;
         };

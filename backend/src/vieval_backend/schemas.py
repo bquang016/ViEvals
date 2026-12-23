@@ -492,6 +492,7 @@ class TestCaseUpdateRequest(StrictRequestModel):
     variables: dict[str, Any] | None = None
     case_expected: dict[str, Any] | None = None
     rule_version_ids: list[str] | None = None
+    turns: list[TestTurnInput] | None = Field(default=None, min_length=1, max_length=100)
     expected_draft_revision: int | None = Field(default=None, ge=1)
 
 
@@ -568,6 +569,11 @@ class ImportPreviewResponse(BaseModel):
     valid_case_count: int
     invalid_row_count: int
     duplicate_count: int
+    imported_default_persona_ref: str | None = None
+    imported_default_persona_id: str | None = None
+    current_default_persona_id: str | None = None
+    default_persona_conflict: bool = False
+    default_persona_action_required: bool = False
     detected_columns: list[str] = Field(default_factory=list)
     applied_mapping: dict[str, str] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
@@ -580,6 +586,9 @@ class ImportCommitRequest(StrictRequestModel):
     preview_token: str = Field(min_length=16, max_length=256)
     confirm_valid_rows_only: Literal[True]
     skip_duplicates: bool = False
+    default_persona_policy: Literal["apply_if_unset", "overwrite_default", "keep_existing"] = (
+        "apply_if_unset"
+    )
 
 
 class ImportCommitResponse(BaseModel):
@@ -588,6 +597,7 @@ class ImportCommitResponse(BaseModel):
     new_draft_revision: int
     imported_case_count: int
     skipped_duplicate_count: int
+    default_persona_id: str | None = None
     imported_case_ids: list[str] = Field(default_factory=list)
 
 

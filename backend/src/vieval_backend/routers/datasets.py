@@ -1183,12 +1183,25 @@ def update_test_case(
 
     next_persona = None if payload.clear_persona else (payload.persona_id or case.persona_id)
     next_fixture = None if payload.clear_fixture else (payload.fixture_id or case.fixture_id)
+    all_rule_ids = list(payload.rule_version_ids or [])
+    if payload.turns is not None:
+        seen_turn_indices: set[int] = set()
+        for t in payload.turns:
+            if t.turn_index in seen_turn_indices:
+                raise AppError(
+                    status_code=400,
+                    code="DUPLICATE_TURN_INDEX",
+                    message=f"Duplicate turn_index {t.turn_index}.",
+                )
+            seen_turn_indices.add(t.turn_index)
+            all_rule_ids.extend(t.rule_version_ids)
+
     _validate_case_references(
         db,
         project_id=ds.project_id,
         persona_id=payload.persona_id if not payload.clear_persona else None,
         fixture_id=payload.fixture_id if not payload.clear_fixture else None,
-        rule_version_ids=payload.rule_version_ids or [],
+        rule_version_ids=all_rule_ids,
     )
 
     if payload.external_case_key is not None:
@@ -1198,10 +1211,14 @@ def update_test_case(
     if payload.lifecycle_status is not None:
         if payload.lifecycle_status == "ready":
             t_count = (
-                db.execute(
-                    select(func.count(TestTurn.id)).where(TestTurn.test_case_id == case.id)
-                ).scalar()
-                or 0
+                len(payload.turns)
+                if payload.turns is not None
+                else (
+                    db.execute(
+                        select(func.count(TestTurn.id)).where(TestTurn.test_case_id == case.id)
+                    ).scalar()
+                    or 0
+                )
             )
             if t_count < 1:
                 raise AppError(
@@ -1233,6 +1250,41 @@ def update_test_case(
         db.flush()
         for rid in dict.fromkeys(payload.rule_version_ids):
             db.add(TestCaseRuleLink(test_case_id=case.id, rule_version_id=rid))
+
+    if payload.turns is not None:
+        existing_turns = (
+            db.execute(select(TestTurn).where(TestTurn.test_case_id == case.id)).scalars().all()
+        )
+        for et in existing_turns:
+            db.delete(et)
+        db.flush()
+        ordered_turns = sorted(payload.turns, key=lambda item: item.turn_index)
+        for t in ordered_turns:
+            db.add(
+                TestTurn(
+                    test_case_id=case.id,
+                    turn_index=t.turn_index,
+                    input_type=t.input_type,
+                    input_payload_json=json.dumps(
+                        t.input_payload, sort_keys=True, ensure_ascii=False
+                    ),
+                    expected_behavior=t.expected_behavior,
+                    expected_output_json=(
+                        json.dumps(t.expected_output, sort_keys=True, ensure_ascii=False)
+                        if t.expected_output is not None
+                        else None
+                    ),
+                    structured_assertions_json=json.dumps(
+                        t.structured_assertions, sort_keys=True, ensure_ascii=False
+                    ),
+                    preconditions_json=json.dumps(
+                        t.preconditions, sort_keys=True, ensure_ascii=False
+                    ),
+                    rule_version_ids_json=json.dumps(list(dict.fromkeys(t.rule_version_ids))),
+                )
+            )
+        db.flush()
+        _recompute_case_fingerprint(db, case)
 
     try:
         db.flush()
@@ -1705,6 +1757,23 @@ def _resolve_persona_ref_strict(
                 .scalars()
                 .first()
             )
+            if p is None:
+                other_p = (
+                    db.execute(
+                        select(Persona).where(
+                            Persona.persona_key == m.group(1).strip(),
+                            Persona.version_number == int(m.group(2)),
+                        )
+                    )
+                    .scalars()
+                    .first()
+                )
+                if other_p is not None and other_p.project_id != project_id:
+                    return (
+                        None,
+                        "CROSS_PROJECT_REF",
+                        f"Persona '{raw_ref}' belongs to another project.",
+                    )
         else:
             by_id = db.get(Persona, ref)
             if by_id is not None:
@@ -1976,10 +2045,44 @@ def preview_dataset_import(
             )
         )
 
+    # Strict resolution of dataset-level default_persona_ref (F01 / IA31-01)
+    imported_dp_ref = preview.default_persona_ref
+    imported_dp_id: str | None = None
+    dp_unresolved = False
+    if imported_dp_ref:
+        dp_id, dp_err_code, dp_err_msg = _resolve_persona_ref_strict(
+            db, project_id=ds.project_id, raw_ref=imported_dp_ref, resolutions=resolutions
+        )
+        if dp_err_code and dp_err_msg:
+            dp_unresolved = True
+            err_item = ImportRowErrorResponse(
+                row_number=1,
+                case_key=None,
+                field="dataset_default_persona_ref",
+                code=dp_err_code,
+                message=dp_err_msg,
+            )
+            unresolved_refs.append(err_item)
+            combined_errors.append(err_item)
+        else:
+            imported_dp_id = dp_id
+
+    default_persona_conflict = bool(
+        imported_dp_id is not None
+        and dv.default_persona_id is not None
+        and imported_dp_id != dv.default_persona_id
+    )
+    warnings = list(preview.warnings)
+    if default_persona_conflict:
+        warnings.append(
+            "Imported dataset default persona differs from current dataset default persona; "
+            "explicit confirmation (overwrite_default or keep_existing) is required before commit."
+        )
+
     total_invalid_rows = preview.invalid_row_count + len(extra_invalid_rows)
     preview_token: str | None = None
     expires_at: datetime | None = None
-    if resolved_valid_payloads:
+    if resolved_valid_payloads and not dp_unresolved:
         raw_token = f"imp_{secrets.token_urlsafe(32)}"
         token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
         mapping_hash = hashlib.sha256(
@@ -2007,6 +2110,8 @@ def preview_dataset_import(
                     "valid_case_count": len(resolved_valid_payloads),
                     "invalid_row_count": total_invalid_rows,
                     "duplicate_count": preview.duplicate_count,
+                    "imported_default_persona_ref": imported_dp_ref,
+                    "imported_default_persona_id": imported_dp_id,
                 }
             ),
             expires_at=expires_at,
@@ -2026,9 +2131,14 @@ def preview_dataset_import(
         valid_case_count=len(resolved_valid_payloads),
         invalid_row_count=total_invalid_rows,
         duplicate_count=preview.duplicate_count,
+        imported_default_persona_ref=imported_dp_ref,
+        imported_default_persona_id=imported_dp_id,
+        current_default_persona_id=dv.default_persona_id,
+        default_persona_conflict=default_persona_conflict,
+        default_persona_action_required=default_persona_conflict,
         detected_columns=preview.detected_columns,
         applied_mapping=preview.applied_mapping,
-        warnings=preview.warnings,
+        warnings=warnings,
         valid_cases=resolved_valid_summaries,
         row_errors=combined_errors,
         unresolved_refs=unresolved_refs,
@@ -2095,6 +2205,31 @@ def commit_dataset_import(
             message="Target draft version no longer exists.",
         )
 
+    # Validate dataset default_persona_id policy BEFORE consuming token (F01 / IA31-01)
+    summary_meta = _json_loads_dict(preview_row.summary_json)
+    imported_dp_id = summary_meta.get("imported_default_persona_id")
+    if isinstance(imported_dp_id, str) and imported_dp_id:
+        if dv.default_persona_id is not None and dv.default_persona_id != imported_dp_id:
+            if payload.default_persona_policy == "apply_if_unset":
+                raise AppError(
+                    status_code=409,
+                    code="DEFAULT_PERSONA_CONFLICT",
+                    message=(
+                        "Dataset already has a different default persona. Explicitly choose "
+                        "default_persona_policy='overwrite_default' or 'keep_existing'."
+                    ),
+                )
+        if payload.default_persona_policy != "keep_existing" and (
+            dv.default_persona_id is None or payload.default_persona_policy == "overwrite_default"
+        ):
+            _validate_case_references(
+                db,
+                project_id=ds.project_id,
+                persona_id=imported_dp_id,
+                fixture_id=None,
+                rule_version_ids=[],
+            )
+
     # Atomic single-use claim on token + OCC bump on draft_revision
     consume_res = db.execute(
         update(DatasetImportPreview)
@@ -2115,6 +2250,19 @@ def commit_dataset_import(
     new_rev = _bump_draft_revision_occ(
         db, dv, expected_revision=preview_row.expected_draft_revision
     )
+
+    if isinstance(imported_dp_id, str) and imported_dp_id:
+        if dv.default_persona_id is None and payload.default_persona_policy in (
+            "apply_if_unset",
+            "overwrite_default",
+        ):
+            dv.default_persona_id = imported_dp_id
+        elif (
+            dv.default_persona_id is not None
+            and dv.default_persona_id != imported_dp_id
+            and payload.default_persona_policy == "overwrite_default"
+        ):
+            dv.default_persona_id = imported_dp_id
 
     existing_keys = {
         str(r[0])
@@ -2223,6 +2371,7 @@ def commit_dataset_import(
         new_draft_revision=new_rev,
         imported_case_count=len(imported_ids),
         skipped_duplicate_count=skipped_dups,
+        default_persona_id=dv.default_persona_id,
         imported_case_ids=imported_ids,
     )
 

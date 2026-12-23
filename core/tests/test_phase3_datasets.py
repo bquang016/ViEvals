@@ -160,6 +160,7 @@ def test_p31_r01_ia01_case_rule_and_turn_rule_never_mix_across_four_formats(
     parsed = parse_and_validate_import(raw_bytes=raw, fmt=fmt)
     assert parsed.invalid_row_count == 0
     assert parsed.valid_case_count == 1
+    assert parsed.default_persona_ref == "default_p@v1"
     c = parsed.valid_cases[0]
     assert c.case_rule_refs == ["CASE-RULE@v1"]
     assert c.persona_ref == "vip_user@v2"
@@ -169,6 +170,83 @@ def test_p31_r01_ia01_case_rule_and_turn_rule_never_mix_across_four_formats(
     assert c.turns[0].turn_rule_refs == ["TURN-RULE@v1"]
     assert c.turns[1].turn_rule_refs == ["TURN2-RULE@v2"]
     assert c.turns[1].input_payload == {"confirm": True, "items": ["phở", "bún chả"]}
+
+
+@pytest.mark.parametrize("fmt", ["xlsx", "csv", "json", "jsonl"])
+def test_p32_f01_ia31_01_default_persona_roundtrip_inherited_vs_override_all_formats(
+    fmt: Literal["xlsx", "csv", "json", "jsonl"],
+) -> None:
+    """IA31-01 repro & fix: default_persona_ref round-trips all 4 formats cleanly."""
+    cases = [
+        {
+            "external_case_key": "INHERIT-1",
+            "title": "Inherits dataset default persona",
+            "lifecycle_status": "ready",
+            "business_domain": "order",
+            "persona_ref": None,
+            "fixture_ref": None,
+            "variables": {"flag": None, "nested": {"a": [1, True, None]}},
+            "case_expected": {"ok": True},
+            "case_rule_refs": [],
+            "turns": [
+                {
+                    "turn_index": 1,
+                    "input_type": "text",
+                    "input_payload": {"text": "Hello {{persona.role}}"},
+                    "expected_behavior": "Greet buyer",
+                    "expected_output": {"result": None},
+                    "structured_assertions": [],
+                    "preconditions": {},
+                    "turn_rule_refs": [],
+                }
+            ],
+        },
+        {
+            "external_case_key": "OVERRIDE-1",
+            "title": "Explicit persona override",
+            "lifecycle_status": "ready",
+            "business_domain": "order",
+            "persona_ref": "vip_buyer@v2",
+            "fixture_ref": "seed_cart@v1",
+            "variables": {},
+            "case_expected": {},
+            "case_rule_refs": [],
+            "turns": [
+                {
+                    "turn_index": 1,
+                    "input_type": "text",
+                    "input_payload": {"text": "Hello {{persona.role}}"},
+                    "expected_behavior": "Greet VIP",
+                    "expected_output": None,
+                    "structured_assertions": [],
+                    "preconditions": {},
+                    "turn_rule_refs": [],
+                }
+            ],
+        },
+    ]
+    raw, _, _ = export_dataset_cases(cases, fmt=fmt, default_persona_ref="buyer@v1")
+    parsed = parse_and_validate_import(raw_bytes=raw, fmt=fmt)
+    assert parsed.invalid_row_count == 0
+    assert parsed.default_persona_ref == "buyer@v1"
+    by_key = {c.external_case_key: c for c in parsed.valid_cases}
+    assert by_key["INHERIT-1"].persona_ref is None
+    assert by_key["INHERIT-1"].variables == {"flag": None, "nested": {"a": [1, True, None]}}
+    assert by_key["INHERIT-1"].turns[0].expected_output == {"result": None}
+    assert by_key["OVERRIDE-1"].persona_ref == "vip_buyer@v2"
+    assert by_key["OVERRIDE-1"].fixture_ref == "seed_cart@v1"
+
+
+def test_p32_f01_conflicting_default_persona_in_file_flagged() -> None:
+    csv_bytes = "\n".join(
+        [
+            "external_case_key,title,dataset_default_persona_ref,turn_index,input_type,input_payload",
+            "C1,First,buyer@v1,1,text,hi",
+            "C2,Second,seller@v1,1,text,hello",
+        ]
+    ).encode("utf-8")
+    parsed = parse_and_validate_import(raw_bytes=csv_bytes, fmt="csv")
+    assert any(e.code == "CONFLICTING_DEFAULT_PERSONA_REF" for e in parsed.row_errors)
 
 
 @pytest.mark.parametrize("fmt", ["xlsx", "csv", "json", "jsonl"])

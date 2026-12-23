@@ -13,6 +13,7 @@ import {
   FileSpreadsheet,
   GitBranch,
   Lock,
+  Pencil,
   Plus,
   Search,
   Sparkles,
@@ -23,17 +24,18 @@ import { apiClient, normalizeApiError } from "../api/client";
 import type { components } from "../api/schema";
 import { useAppStore } from "../store/useAppStore";
 import { CaseBuilderModal } from "./datasets/CaseBuilderModal";
-import { ImportWizardModal } from "./datasets/ImportWizardModal";
+import { getDatasetsCopy } from "./datasets/i18n";
+import { ImportWizardModal, type DefaultPersonaPolicy } from "./datasets/ImportWizardModal";
 import { SuitesPanel } from "./datasets/SuitesPanel";
 import {
-  recordToTypedVars,
-  typedVarsToRecord,
+  objectEntriesToRecord,
+  recordToObjectEntries,
   type DatasetResponse,
   type DatasetVersionResponse,
   type ImportPreviewResponse,
   type TestCaseResponse,
-  type TypedVarRow,
   type VariablePreviewResponse,
+  type VisualObjectEntry,
 } from "./datasets/types";
 import { VariableBuilder } from "./datasets/VariableBuilder";
 import { EmptyState, ErrorBanner, PageHeader } from "./shared";
@@ -65,6 +67,7 @@ function lifecycleTone(status: string): "pass" | "uncertain" | "neutral" {
 export function DatasetsView() {
   const queryClient = useQueryClient();
   const { activeProjectId, locale } = useAppStore();
+  const t = getDatasetsCopy(locale);
   const { pushToast } = useToast();
 
   const [selectedDatasetId, setSelectedDatasetId] = useState<string | null>(null);
@@ -91,22 +94,27 @@ export function DatasetsView() {
   const [dsDesc, setDsDesc] = useState("");
   const [dsDefaultPersonaId, setDsDefaultPersonaId] = useState<string>("");
 
-  const [createCaseOpen, setCreateCaseOpen] = useState(false);
+  const [caseModalOpen, setCaseModalOpen] = useState(false);
+  const [editingModalCase, setEditingModalCase] = useState<TestCaseResponse | null>(null);
+  const [caseModalServerError, setCaseModalServerError] = useState<string | null>(null);
   const [publishConfirmOpen, setPublishConfirmOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [importPreview, setImportPreview] = useState<ImportPreviewResponse | null>(null);
 
   // No-code Dataset Variables & Resources state
-  const [draftVarRows, setDraftVarRows] = useState<TypedVarRow[]>([]);
+  const [draftVarEntries, setDraftVarEntries] = useState<VisualObjectEntry[]>([]);
+  const [draftVarsValid, setDraftVarsValid] = useState(true);
   const [draftDefaultPersonaId, setDraftDefaultPersonaId] = useState<string>("");
   const [varPreviewResult, setVarPreviewResult] = useState<VariablePreviewResponse | null>(null);
 
   const [personaKey, setPersonaKey] = useState("");
   const [personaName, setPersonaName] = useState("");
-  const [personaAttrRows, setPersonaAttrRows] = useState<TypedVarRow[]>([]);
+  const [personaAttrEntries, setPersonaAttrEntries] = useState<VisualObjectEntry[]>([]);
   const [fixtureKey, setFixtureKey] = useState("");
   const [fixtureName, setFixtureName] = useState("");
   const [fixtureManual, setFixtureManual] = useState("");
+  const [fixtureSetupEntries, setFixtureSetupEntries] = useState<VisualObjectEntry[]>([]);
+  const [fixtureTeardownEntries, setFixtureTeardownEntries] = useState<VisualObjectEntry[]>([]);
   const [docTitle, setDocTitle] = useState("");
   const [ruleCode, setRuleCode] = useState("");
   const [ruleTitle, setRuleTitle] = useState("");
@@ -172,7 +180,8 @@ export function DatasetsView() {
 
   useEffect(() => {
     if (activeVersion) {
-      setDraftVarRows(recordToTypedVars(activeVersion.variables));
+      setDraftVarEntries(recordToObjectEntries(activeVersion.variables).entries);
+      setDraftVarsValid(true);
       setDraftDefaultPersonaId(activeVersion.default_persona_id ?? "");
     }
   }, [activeVersion]);
@@ -303,6 +312,7 @@ export function DatasetsView() {
   const createCaseMutation = useMutation({
     mutationFn: async (body: components["schemas"]["TestCaseCreateRequest"]) => {
       setErrorMsg(null);
+      setCaseModalServerError(null);
       const { data, error } = await apiClient.POST("/api/v1/datasets/{dataset_id}/cases", {
         params: { path: { dataset_id: selectedDatasetId! } },
         body,
@@ -311,12 +321,18 @@ export function DatasetsView() {
       return data;
     },
     onSuccess: (created) => {
-      setCreateCaseOpen(false);
+      setCaseModalOpen(false);
+      setEditingModalCase(null);
+      setCaseModalServerError(null);
       void queryClient.invalidateQueries({ queryKey: ["dataset-cases", selectedDatasetId] });
       void queryClient.invalidateQueries({ queryKey: ["dataset-versions", selectedDatasetId] });
       pushToast({ tone: "success", title: "Test case added", description: created.external_case_key });
     },
-    onError: (err) => setErrorMsg(`${normalizeApiError(err).code}: ${normalizeApiError(err).message}`),
+    onError: (err) => {
+      const msg = `${normalizeApiError(err).code}: ${normalizeApiError(err).message}`;
+      setCaseModalServerError(msg);
+      setErrorMsg(msg);
+    },
   });
 
   const updateCaseMutation = useMutation({
@@ -328,6 +344,7 @@ export function DatasetsView() {
       body: components["schemas"]["TestCaseUpdateRequest"];
     }) => {
       setErrorMsg(null);
+      setCaseModalServerError(null);
       const { data, error } = await apiClient.PATCH(
         "/api/v1/datasets/{dataset_id}/cases/{case_id}",
         {
@@ -340,12 +357,19 @@ export function DatasetsView() {
     },
     onSuccess: (updated) => {
       setEditingCaseId(null);
+      setCaseModalOpen(false);
+      setEditingModalCase(null);
+      setCaseModalServerError(null);
       if (drawerCase?.id === updated.id) setDrawerCase(updated);
       void queryClient.invalidateQueries({ queryKey: ["dataset-cases", selectedDatasetId] });
       void queryClient.invalidateQueries({ queryKey: ["dataset-versions", selectedDatasetId] });
       pushToast({ tone: "success", title: "Test case updated", description: updated.external_case_key });
     },
-    onError: (err) => setErrorMsg(`${normalizeApiError(err).code}: ${normalizeApiError(err).message}`),
+    onError: (err) => {
+      const msg = `${normalizeApiError(err).code}: ${normalizeApiError(err).message}`;
+      setCaseModalServerError(msg);
+      setErrorMsg(msg);
+    },
   });
 
   const publishMutation = useMutation({
@@ -427,13 +451,18 @@ export function DatasetsView() {
   });
 
   const importCommitMutation = useMutation({
-    mutationFn: async (args: { previewToken: string; skipDuplicates: boolean }) => {
+    mutationFn: async (args: {
+      previewToken: string;
+      skipDuplicates: boolean;
+      defaultPersonaPolicy: DefaultPersonaPolicy;
+    }) => {
       const { data, error } = await apiClient.POST("/api/v1/datasets/{dataset_id}/import/commit", {
         params: { path: { dataset_id: selectedDatasetId! } },
         body: {
           preview_token: args.previewToken,
           confirm_valid_rows_only: true,
           skip_duplicates: args.skipDuplicates,
+          default_persona_policy: args.defaultPersonaPolicy,
         },
       });
       if (error || !data) throw normalizeApiError(error);
@@ -456,7 +485,8 @@ export function DatasetsView() {
   const saveDraftSettingsMutation = useMutation({
     mutationFn: async () => {
       if (!activeVersion) return;
-      const { record, error: varErr } = typedVarsToRecord(draftVarRows);
+      if (!draftVarsValid) throw new Error("Fix invalid JSON in Dataset Variables before saving.");
+      const { record, error: varErr } = objectEntriesToRecord(draftVarEntries, "variables");
       if (varErr) throw new Error(varErr);
       const { data, error } = await apiClient.PATCH(
         "/api/v1/datasets/{dataset_id}/draft/variables",
@@ -502,7 +532,10 @@ export function DatasetsView() {
 
   const createPersonaMutation = useMutation({
     mutationFn: async () => {
-      const { record, error: attrErr } = typedVarsToRecord(personaAttrRows);
+      const { record, error: attrErr } = objectEntriesToRecord(
+        personaAttrEntries,
+        "persona.attributes",
+      );
       if (attrErr) throw new Error(attrErr);
       const { data, error } = await apiClient.POST("/api/v1/projects/{project_id}/personas", {
         params: { path: { project_id: activeProjectId! } },
@@ -514,7 +547,7 @@ export function DatasetsView() {
     onSuccess: () => {
       setPersonaKey("");
       setPersonaName("");
-      setPersonaAttrRows([]);
+      setPersonaAttrEntries([]);
       void queryClient.invalidateQueries({ queryKey: ["personas", activeProjectId] });
       pushToast({ tone: "success", title: "Persona version created" });
     },
@@ -526,11 +559,17 @@ export function DatasetsView() {
 
   const createFixtureMutation = useMutation({
     mutationFn: async () => {
+      const setupRes = objectEntriesToRecord(fixtureSetupEntries, "fixture.setup_spec");
+      if (setupRes.error) throw new Error(setupRes.error);
+      const tearRes = objectEntriesToRecord(fixtureTeardownEntries, "fixture.teardown_spec");
+      if (tearRes.error) throw new Error(tearRes.error);
       const { data, error } = await apiClient.POST("/api/v1/projects/{project_id}/fixtures", {
         params: { path: { project_id: activeProjectId! } },
         body: {
           fixture_key: fixtureKey.trim(),
           name: fixtureName.trim(),
+          setup_spec: setupRes.record,
+          teardown_spec: tearRes.record,
           manual_instructions: fixtureManual.trim(),
           supports_automated_setup: false,
         },
@@ -542,10 +581,15 @@ export function DatasetsView() {
       setFixtureKey("");
       setFixtureName("");
       setFixtureManual("");
+      setFixtureSetupEntries([]);
+      setFixtureTeardownEntries([]);
       void queryClient.invalidateQueries({ queryKey: ["fixtures", activeProjectId] });
       pushToast({ tone: "success", title: "Fixture version created" });
     },
-    onError: (err) => setErrorMsg(`${normalizeApiError(err).code}: ${normalizeApiError(err).message}`),
+    onError: (err) =>
+      setErrorMsg(
+        err instanceof Error ? err.message : `${normalizeApiError(err).code}: ${normalizeApiError(err).message}`,
+      ),
   });
 
   const createDocRuleMutation = useMutation({
@@ -652,16 +696,10 @@ export function DatasetsView() {
   const fixtures = fixturesQuery.data ?? [];
   const rules = rulesQuery.data ?? [];
 
-  const placeholderHints = useMemo(() => {
-    const hints = draftVarRows.map((r) => r.key.trim()).filter(Boolean);
-    const activeDefaultP = personas.find((p) => p.id === activeVersion?.default_persona_id);
-    if (activeDefaultP?.attributes) {
-      for (const k of Object.keys(activeDefaultP.attributes)) {
-        hints.push(`persona.${k}`);
-      }
-    }
-    return hints;
-  }, [draftVarRows, personas, activeVersion?.default_persona_id]);
+  const activeDatasetVariables = useMemo(() => {
+    const res = objectEntriesToRecord(draftVarEntries, "variables");
+    return res.error ? ((activeVersion?.variables as Record<string, unknown>) ?? {}) : res.record;
+  }, [draftVarEntries, activeVersion?.variables]);
 
   const columns = useMemo<ColumnDef<TestCaseResponse>[]>(
     () => [
@@ -823,16 +861,34 @@ export function DatasetsView() {
         id: "actions",
         header: "",
         cell: ({ row }) => (
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={(e) => {
-              e.stopPropagation();
-              setDrawerCase(row.original);
-            }}
-          >
-            Details
-          </Button>
+          <div className="flex items-center justify-end gap-1">
+            {!isImmutable && (
+              <Button
+                size="sm"
+                variant="ghost"
+                data-testid={`edit-case-${row.original.external_case_key}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setCaseModalServerError(null);
+                  setEditingModalCase(row.original);
+                  setCaseModalOpen(true);
+                }}
+              >
+                <Pencil className="h-3 w-3" />
+                {t.editCase}
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={(e) => {
+                e.stopPropagation();
+                setDrawerCase(row.original);
+              }}
+            >
+              {t.details}
+            </Button>
+          </div>
         ),
       },
     ],
@@ -843,6 +899,7 @@ export function DatasetsView() {
       isImmutable,
       activeVersion?.draft_revision,
       locale,
+      t,
       updateCaseMutation,
     ],
   );
@@ -1018,10 +1075,10 @@ export function DatasetsView() {
               >
                 {(
                   [
-                    { id: "cases", label: "Test Cases" },
-                    { id: "versions", label: "Versions" },
-                    { id: "variables", label: "Variables & Resources" },
-                    { id: "suites", label: "Suites" },
+                    { id: "cases", label: t.tabCases },
+                    { id: "versions", label: t.tabVersions },
+                    { id: "variables", label: t.tabVariables },
+                    { id: "suites", label: t.tabSuites },
                   ] as const
                 ).map((tb) => (
                   <button
@@ -1119,10 +1176,14 @@ export function DatasetsView() {
                           size="sm"
                           variant="primary"
                           data-testid="open-create-case"
-                          onClick={() => setCreateCaseOpen(true)}
+                          onClick={() => {
+                            setCaseModalServerError(null);
+                            setEditingModalCase(null);
+                            setCaseModalOpen(true);
+                          }}
                         >
                           <Plus className="h-3.5 w-3.5" />
-                          Add Case
+                          {t.addCase}
                         </Button>
                       </div>
                     )}
@@ -1351,11 +1412,14 @@ export function DatasetsView() {
                     </FormField>
 
                     <VariableBuilder
-                      label="Dataset Variables"
-                      rows={draftVarRows}
-                      onChange={setDraftVarRows}
+                      label={t.datasetDefaultsVars}
+                      locale={locale}
+                      entries={draftVarEntries}
+                      onChange={setDraftVarEntries}
+                      onValidityChange={(ok) => setDraftVarsValid(ok)}
                       disabled={isImmutable}
                       addButtonTestId="add-dataset-var-btn"
+                      testIdPrefix="dataset-vars"
                     />
 
                     {!isImmutable && (
@@ -1364,9 +1428,9 @@ export function DatasetsView() {
                         variant="primary"
                         data-testid="save-dataset-vars-btn"
                         onClick={() => saveDraftSettingsMutation.mutate()}
-                        disabled={saveDraftSettingsMutation.isPending}
+                        disabled={saveDraftSettingsMutation.isPending || !draftVarsValid}
                       >
-                        Save Dataset Variables & Persona
+                        {t.saveDatasetSettings}
                       </Button>
                     )}
 
@@ -1406,11 +1470,13 @@ export function DatasetsView() {
                       />
                     </div>
                     <VariableBuilder
-                      label="Persona Attributes"
-                      rows={personaAttrRows}
-                      onChange={setPersonaAttrRows}
+                      label={t.personaAttributes}
+                      locale={locale}
+                      entries={personaAttrEntries}
+                      onChange={setPersonaAttrEntries}
                       allowJsonToggle={false}
                       addButtonTestId="add-persona-attr-btn"
+                      testIdPrefix="persona-attrs"
                     />
                     <Button
                       size="sm"
@@ -1419,7 +1485,7 @@ export function DatasetsView() {
                       disabled={!personaKey.trim() || !personaName.trim()}
                       onClick={() => createPersonaMutation.mutate()}
                     >
-                      Add Persona Version
+                      {t.addPersonaVersion}
                     </Button>
 
                     <div className="space-y-2 border-t border-[var(--ve-border-subtle)] pt-3">
@@ -1443,6 +1509,24 @@ export function DatasetsView() {
                         value={fixtureManual}
                         onChange={(e) => setFixtureManual(e.target.value)}
                       />
+                      <VariableBuilder
+                        label={t.fixtureSetupSpec}
+                        locale={locale}
+                        entries={fixtureSetupEntries}
+                        onChange={setFixtureSetupEntries}
+                        allowJsonToggle={false}
+                        addButtonTestId="add-fixture-setup-btn"
+                        testIdPrefix="fixture-setup"
+                      />
+                      <VariableBuilder
+                        label={t.fixtureTeardownSpec}
+                        locale={locale}
+                        entries={fixtureTeardownEntries}
+                        onChange={setFixtureTeardownEntries}
+                        allowJsonToggle={false}
+                        addButtonTestId="add-fixture-teardown-btn"
+                        testIdPrefix="fixture-teardown"
+                      />
                       <Button
                         size="sm"
                         variant="secondary"
@@ -1450,7 +1534,7 @@ export function DatasetsView() {
                         disabled={!fixtureKey.trim() || !fixtureName.trim()}
                         onClick={() => createFixtureMutation.mutate()}
                       >
-                        Add Fixture Version
+                        {t.addFixtureVersion}
                       </Button>
                     </div>
                   </Card>
@@ -1524,6 +1608,7 @@ export function DatasetsView() {
                   suites={suitesQuery.data ?? []}
                   rules={rules}
                   activeVersion={activeVersion}
+                  locale={locale}
                   onCreateSuite={(p) => createSuiteMutation.mutate(p)}
                   onResolveSuite={(id) => resolveSuiteMutation.mutate(id)}
                   resolveResult={suiteResolveResult}
@@ -1595,17 +1680,28 @@ export function DatasetsView() {
         </form>
       </ModalDialog>
 
-      {/* Modular No-code First Case Builder Modal */}
+      {/* Modular No-code First Case Builder Modal (Create & Full Saved Draft Edit) */}
       <CaseBuilderModal
-        open={createCaseOpen}
-        onOpenChange={setCreateCaseOpen}
+        open={caseModalOpen}
+        onOpenChange={(open) => {
+          setCaseModalOpen(open);
+          if (!open) {
+            setEditingModalCase(null);
+            setCaseModalServerError(null);
+          }
+        }}
+        editingCase={editingModalCase}
+        draftRevision={activeVersion?.draft_revision}
+        locale={locale}
         personas={personas}
         fixtures={fixtures}
         rules={rules}
         datasetDefaultPersonaId={activeVersion?.default_persona_id ?? null}
-        placeholderHints={placeholderHints}
-        onSubmit={(payload) => createCaseMutation.mutate(payload)}
-        isSubmitting={createCaseMutation.isPending}
+        datasetVariables={activeDatasetVariables}
+        serverError={caseModalServerError}
+        onSubmitCreate={(payload) => createCaseMutation.mutate(payload)}
+        onSubmitEdit={(caseId, body) => updateCaseMutation.mutate({ caseId, body })}
+        isSubmitting={createCaseMutation.isPending || updateCaseMutation.isPending}
       />
 
       {/* Modular 3-Step Visual Import Wizard */}
@@ -1613,6 +1709,7 @@ export function DatasetsView() {
         open={importOpen}
         onOpenChange={setImportOpen}
         apiBase={API_BASE}
+        locale={locale}
         rules={rules}
         personas={personas}
         fixtures={fixtures}
@@ -1691,18 +1788,35 @@ export function DatasetsView() {
                 ))}
               </div>
             </div>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                previewVariablesMutation.mutate(drawerCase.id);
-                setSubTab("variables");
-                setDrawerCase(null);
-              }}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              Preview Variables for Case
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              {!isImmutable && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    setCaseModalServerError(null);
+                    setEditingModalCase(drawerCase);
+                    setCaseModalOpen(true);
+                    setDrawerCase(null);
+                  }}
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  {t.editCase}
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  previewVariablesMutation.mutate(drawerCase.id);
+                  setSubTab("variables");
+                  setDrawerCase(null);
+                }}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {t.previewCaseVars}
+              </Button>
+            </div>
           </div>
         )}
       </Drawer>

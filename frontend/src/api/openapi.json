@@ -4962,6 +4962,16 @@
             "type": "boolean",
             "title": "Skip Duplicates",
             "default": false
+          },
+          "default_persona_policy": {
+            "type": "string",
+            "enum": [
+              "apply_if_unset",
+              "overwrite_default",
+              "keep_existing"
+            ],
+            "title": "Default Persona Policy",
+            "default": "apply_if_unset"
           }
         },
         "additionalProperties": false,
@@ -4993,6 +5003,17 @@
           "skipped_duplicate_count": {
             "type": "integer",
             "title": "Skipped Duplicate Count"
+          },
+          "default_persona_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Persona Id"
           },
           "imported_case_ids": {
             "items": {
@@ -5181,6 +5202,49 @@
           "duplicate_count": {
             "type": "integer",
             "title": "Duplicate Count"
+          },
+          "imported_default_persona_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Imported Default Persona Ref"
+          },
+          "imported_default_persona_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Imported Default Persona Id"
+          },
+          "current_default_persona_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Default Persona Id"
+          },
+          "default_persona_conflict": {
+            "type": "boolean",
+            "title": "Default Persona Conflict",
+            "default": false
+          },
+          "default_persona_action_required": {
+            "type": "boolean",
+            "title": "Default Persona Action Required",
+            "default": false
           },
           "detected_columns": {
             "items": {
@@ -7900,6 +7964,22 @@
               }
             ],
             "title": "Rule Version Ids"
+          },
+          "turns": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/TestTurnInput"
+                },
+                "type": "array",
+                "maxItems": 100,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turns"
           },
           "expected_draft_revision": {
             "anyOf": [

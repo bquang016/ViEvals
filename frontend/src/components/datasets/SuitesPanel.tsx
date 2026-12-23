@@ -1,6 +1,7 @@
 import { Layers, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Button, Card, Input, Select, SemanticBadge } from "../ui";
+import { getDatasetsCopy } from "./i18n";
 import {
   nextLocalId,
   type DatasetVersionResponse,
@@ -29,6 +30,7 @@ interface SuitesPanelProps {
   suites: SuiteResponse[];
   rules: RuleVersionResponse[];
   activeVersion: DatasetVersionResponse | undefined;
+  locale: string;
   onCreateSuite: (payload: {
     name: string;
     suite_type: "business" | "smoke" | "regression" | "guardrail" | "custom";
@@ -41,17 +43,19 @@ interface SuitesPanelProps {
 }
 
 /**
- * No-code Visual Suite Condition Builder (R05, P31-AC12).
+ * No-code Visual Suite Condition Builder (F05, P31-AC12).
  */
 export function SuitesPanel({
   suites,
   rules,
   activeVersion,
+  locale,
   onCreateSuite,
   onResolveSuite,
   resolveResult,
   isCreating = false,
 }: SuitesPanelProps) {
+  const t = getDatasetsCopy(locale);
   const [suiteName, setSuiteName] = useState("");
   const [suiteType, setSuiteType] = useState<
     "business" | "smoke" | "regression" | "guardrail" | "custom"
@@ -102,7 +106,7 @@ export function SuitesPanel({
           <Input
             className="h-8 text-xs"
             name="suite_name"
-            placeholder="Suite name (e.g. Multi-turn Ready Smoke)"
+            placeholder={t.suiteNamePlaceholder}
             value={suiteName}
             onChange={(e) => setSuiteName(e.target.value)}
           />
@@ -128,15 +132,15 @@ export function SuitesPanel({
             value={matchMode}
             onChange={(e) => setMatchMode(e.target.value as "all" | "any")}
           >
-            <option value="all">Match ALL conditions (AND)</option>
-            <option value="any">Match ANY condition (OR)</option>
+            <option value="all">{t.matchAll}</option>
+            <option value="any">{t.matchAny}</option>
           </Select>
         </div>
 
         <div className="space-y-1.5 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ve-text-muted)]">
-              Visual Filter Conditions
+            <span className="text-[11px] font-semibold tracking-wider text-[var(--ve-text-muted)] uppercase">
+              {t.visualFilterConditions}
             </span>
             <Button
               type="button"
@@ -146,7 +150,7 @@ export function SuitesPanel({
               onClick={addCondition}
             >
               <Plus className="h-3 w-3" />
-              Add Condition
+              {t.addCondition}
             </Button>
           </div>
           {conditions.map((cond, idx) => (
@@ -260,13 +264,13 @@ export function SuitesPanel({
           onClick={handleSubmit}
         >
           <Layers className="h-3.5 w-3.5" />
-          Create Visual Suite
+          {t.createVisualSuite}
         </Button>
       </div>
 
       <div className="divide-y divide-[var(--ve-border-subtle)] rounded-md border border-[var(--ve-border-default)]">
         {suites.length === 0 ? (
-          <p className="p-3 text-xs text-[var(--ve-text-muted)]">No suites defined yet.</p>
+          <p className="p-3 text-xs text-[var(--ve-text-muted)]">{t.noSuitesYet}</p>
         ) : (
           suites.map((s) => (
             <div key={s.id} className="flex items-center justify-between p-3 text-xs">

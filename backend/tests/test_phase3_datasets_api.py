@@ -706,3 +706,337 @@ def test_p31_r01_r02_r04_exact_rule_versions_unresolved_refs_and_dataset_persona
     cow = client.post(f"/api/v1/datasets/{ds['id']}/drafts", json={}, headers=_headers(csrf)).json()
     assert cow["default_persona_id"] == p_default["id"]
     _ = (c1, c2)
+
+
+def test_p32_f01_ia31_01_default_persona_api_roundtrip_conflict_and_resolution(
+    client: TestClient,
+) -> None:
+    """IA31-01 API regression: 4-format round-trip restores dataset default persona exact version,
+    resolves inherited vs override context identically, validates refs, and requires explicit QC
+    confirmation when importing into a dataset with a different default persona."""
+    seed_user(client, username="f01user", email="f01@example.com", password="F01Pass!123")
+    csrf = login_client(client, username="f01user", password="F01Pass!123")
+    proj = client.post(
+        "/api/v1/projects",
+        json={"name": "P32 F01 Proj", "slug": "p32-f01-proj"},
+        headers=_headers(csrf),
+    ).json()
+    proj_other = client.post(
+        "/api/v1/projects",
+        json={"name": "P32 F01 Other", "slug": "p32-f01-other"},
+        headers=_headers(csrf),
+    ).json()
+
+    p_buyer_v1 = client.post(
+        f"/api/v1/projects/{proj['id']}/personas",
+        json={"persona_key": "buyer", "name": "Buyer V1", "attributes": {"role": "buyer_v1"}},
+        headers=_headers(csrf),
+    ).json()
+    p_buyer_v2 = client.post(
+        f"/api/v1/projects/{proj['id']}/personas",
+        json={"persona_key": "buyer", "name": "Buyer V2", "attributes": {"role": "buyer_v2"}},
+        headers=_headers(csrf),
+    ).json()
+    p_override = client.post(
+        f"/api/v1/projects/{proj['id']}/personas",
+        json={"persona_key": "vip", "name": "VIP", "attributes": {"role": "vip_override"}},
+        headers=_headers(csrf),
+    ).json()
+    p_other_proj = client.post(
+        f"/api/v1/projects/{proj_other['id']}/personas",
+        json={"persona_key": "foreign_p", "name": "Foreign", "attributes": {"role": "foreign"}},
+        headers=_headers(csrf),
+    ).json()
+    fixture = client.post(
+        f"/api/v1/projects/{proj['id']}/fixtures",
+        json={
+            "fixture_key": "fx_f01",
+            "name": "F01 Fixture",
+            "setup_spec": {"region": "vn"},
+            "supports_automated_setup": False,
+        },
+        headers=_headers(csrf),
+    ).json()
+
+    # Source dataset pinned to exact buyer@v1 (even though buyer@v2 exists!)
+    src_ds = client.post(
+        f"/api/v1/projects/{proj['id']}/datasets",
+        json={"name": "Source F01", "default_persona_id": p_buyer_v1["id"]},
+        headers=_headers(csrf),
+    ).json()
+    client.post(
+        f"/api/v1/datasets/{src_ds['id']}/cases",
+        json={
+            "external_case_key": "F01-INHERIT",
+            "title": "Inherited case",
+            "lifecycle_status": "ready",
+            "turns": [
+                {
+                    "turn_index": 1,
+                    "input_type": "text",
+                    "input_payload": {"text": "Role={{persona.role}}"},
+                }
+            ],
+        },
+        headers=_headers(csrf),
+    )
+    client.post(
+        f"/api/v1/datasets/{src_ds['id']}/cases",
+        json={
+            "external_case_key": "F01-OVERRIDE",
+            "title": "Override case",
+            "lifecycle_status": "ready",
+            "persona_id": p_override["id"],
+            "fixture_id": fixture["id"],
+            "turns": [
+                {
+                    "turn_index": 1,
+                    "input_type": "text",
+                    "input_payload": {"text": "Role={{persona.role}} Region={{fixture.region}}"},
+                }
+            ],
+        },
+        headers=_headers(csrf),
+    )
+
+    # Round-trip all 4 formats into fresh datasets & verify resolved variables match exactly
+    for fmt in ("xlsx", "csv", "json", "jsonl"):
+        exp = client.get(
+            f"/api/v1/dataset-versions/{src_ds['current_draft_version_id']}/export?format={fmt}"
+        )
+        assert exp.status_code == 200
+        dst_ds = client.post(
+            f"/api/v1/projects/{proj['id']}/datasets",
+            json={"name": f"Dst {fmt}"},
+            headers=_headers(csrf),
+        ).json()
+        prev = client.post(
+            f"/api/v1/datasets/{dst_ds['id']}/import/preview",
+            json={
+                "format": fmt,
+                "content_base64": base64.b64encode(exp.content).decode("ascii"),
+            },
+            headers=_headers(csrf),
+        )
+        assert prev.status_code == 200, prev.text
+        pdata = prev.json()
+        assert pdata["imported_default_persona_ref"] == "buyer@v1"
+        assert pdata["imported_default_persona_id"] == p_buyer_v1["id"]
+        assert pdata["default_persona_conflict"] is False
+        assert pdata["preview_token"]
+
+        com = client.post(
+            f"/api/v1/datasets/{dst_ds['id']}/import/commit",
+            json={"preview_token": pdata["preview_token"], "confirm_valid_rows_only": True},
+            headers=_headers(csrf),
+        )
+        assert com.status_code == 200, com.text
+        assert com.json()["default_persona_id"] == p_buyer_v1["id"]
+
+        # Verify cases preserve inherited (persona_id=None) vs override (persona_id=p_override)
+        listed = client.get(f"/api/v1/datasets/{dst_ds['id']}/cases").json()["items"]
+        by_k = {c["external_case_key"]: c for c in listed}
+        assert by_k["F01-INHERIT"]["persona_id"] is None
+        assert by_k["F01-OVERRIDE"]["persona_id"] == p_override["id"]
+        assert by_k["F01-OVERRIDE"]["fixture_id"] == fixture["id"]
+
+        # Resolve variables on re-imported dataset: inherited -> buyer_v1, override -> vip_override
+        var_prev = client.post(
+            f"/api/v1/dataset-versions/{dst_ds['current_draft_version_id']}/preview-variables",
+            json={},
+            headers=_headers(csrf),
+        ).json()
+        assert var_prev["all_valid"] is True
+        resolved_by_k = {c["external_case_key"]: c for c in var_prev["cases"]}
+        assert resolved_by_k["F01-INHERIT"]["turns"][0]["resolved_input"]["text"] == "Role=buyer_v1"
+        assert (
+            resolved_by_k["F01-OVERRIDE"]["turns"][0]["resolved_input"]["text"]
+            == "Role=vip_override Region=vn"
+        )
+
+    # Conflict protection: importing buyer@v1 into a dataset whose default is buyer@v2
+    exp_xlsx = client.get(
+        f"/api/v1/dataset-versions/{src_ds['current_draft_version_id']}/export?format=xlsx"
+    ).content
+    conflict_ds = client.post(
+        f"/api/v1/projects/{proj['id']}/datasets",
+        json={"name": "Conflict DS", "default_persona_id": p_buyer_v2["id"]},
+        headers=_headers(csrf),
+    ).json()
+    prev_c = client.post(
+        f"/api/v1/datasets/{conflict_ds['id']}/import/preview",
+        json={
+            "format": "xlsx",
+            "content_base64": base64.b64encode(exp_xlsx).decode("ascii"),
+        },
+        headers=_headers(csrf),
+    ).json()
+    assert prev_c["default_persona_conflict"] is True
+    assert prev_c["default_persona_action_required"] is True
+
+    # Default policy must REJECT (409) without consuming the token
+    rej = client.post(
+        f"/api/v1/datasets/{conflict_ds['id']}/import/commit",
+        json={"preview_token": prev_c["preview_token"], "confirm_valid_rows_only": True},
+        headers=_headers(csrf),
+    )
+    assert rej.status_code == 409
+    assert rej.json()["error"]["code"] == "DEFAULT_PERSONA_CONFLICT"
+
+    # Explicit keep_existing succeeds and preserves buyer@v2
+    keep = client.post(
+        f"/api/v1/datasets/{conflict_ds['id']}/import/commit",
+        json={
+            "preview_token": prev_c["preview_token"],
+            "confirm_valid_rows_only": True,
+            "default_persona_policy": "keep_existing",
+        },
+        headers=_headers(csrf),
+    )
+    assert keep.status_code == 200
+    assert keep.json()["default_persona_id"] == p_buyer_v2["id"]
+
+    # Explicit overwrite_default updates default_persona_id atomically
+    prev_c2 = client.post(
+        f"/api/v1/datasets/{conflict_ds['id']}/import/preview",
+        json={
+            "format": "xlsx",
+            "content_base64": base64.b64encode(exp_xlsx).decode("ascii"),
+        },
+        headers=_headers(csrf),
+    ).json()
+    over = client.post(
+        f"/api/v1/datasets/{conflict_ds['id']}/import/commit",
+        json={
+            "preview_token": prev_c2["preview_token"],
+            "confirm_valid_rows_only": True,
+            "default_persona_policy": "overwrite_default",
+        },
+        headers=_headers(csrf),
+    )
+    assert over.status_code == 200
+    assert over.json()["default_persona_id"] == p_buyer_v1["id"]
+
+    # Cross-project / unknown default_persona_ref MUST be rejected (no preview_token issued)
+    bad_dp_csv = "\n".join(
+        [
+            "external_case_key,title,dataset_default_persona_ref,turn_index,input_type,input_payload",
+            f"C-XPROJ,Foreign default,{p_other_proj['persona_key']}@v1,1,text,hello",
+        ]
+    ).encode("utf-8")
+    prev_xproj = client.post(
+        f"/api/v1/datasets/{conflict_ds['id']}/import/preview",
+        json={
+            "format": "csv",
+            "content_base64": base64.b64encode(bad_dp_csv).decode("ascii"),
+        },
+        headers=_headers(csrf),
+    ).json()
+    assert prev_xproj["preview_token"] is None
+    assert any(
+        e["field"] == "dataset_default_persona_ref" and e["code"] == "CROSS_PROJECT_REF"
+        for e in prev_xproj["unresolved_refs"]
+    )
+
+
+def test_p32_f04_atomic_case_and_turns_edit_occ_and_published_immutability(
+    client: TestClient,
+) -> None:
+    """F04: Atomic full-case edit (add/edit/delete/reorder >=10 turns) with OCC & immutability."""
+    seed_user(client, username="f01user", email="f01@example.com", password="F01Pass!123")
+    csrf = login_client(client, username="f01user", password="F01Pass!123")
+    proj = client.post(
+        "/api/v1/projects",
+        json={"name": "P32 F04 Proj", "slug": "p32-f04-proj"},
+        headers=_headers(csrf),
+    ).json()
+    ds = client.post(
+        f"/api/v1/projects/{proj['id']}/datasets",
+        json={"name": "F04 DS"},
+        headers=_headers(csrf),
+    ).json()
+
+    created = client.post(
+        f"/api/v1/datasets/{ds['id']}/cases",
+        json={
+            "external_case_key": "F04-TC-1",
+            "title": "Initial 10-turn case",
+            "lifecycle_status": "ready",
+            "variables": {"optional": None, "nested": {"k": [1, 2]}},
+            "turns": [
+                {
+                    "turn_index": i,
+                    "input_type": "text",
+                    "input_payload": {"text": f"Turn {i}"},
+                    "expected_behavior": f"Expect {i}",
+                }
+                for i in range(1, 11)
+            ],
+        },
+        headers=_headers(csrf),
+    ).json()
+    assert len(created["turns"]) == 10
+
+    # Stale draft revision must return 409 DRAFT_REVISION_CONFLICT
+    stale = client.patch(
+        f"/api/v1/datasets/{ds['id']}/cases/{created['id']}",
+        json={
+            "title": "Stale edit",
+            "expected_draft_revision": 1,
+        },
+        headers=_headers(csrf),
+    )
+    assert stale.status_code == 409
+    assert stale.json()["error"]["code"] == "DRAFT_REVISION_CONFLICT"
+
+    # Atomic reorder + edit + add turn 11 (total 11 turns) at current draft_revision=2
+    updated_turns = [
+        {
+            "turn_index": 1,
+            "input_type": "text",
+            "input_payload": {"text": "Turn 2 moved first"},
+            "expected_behavior": "Reordered",
+            "expected_output": {"result": None},
+            "structured_assertions": [{"type": "eq", "field": "meta", "value": {"ok": True}}],
+        },
+        *[
+            {
+                "turn_index": i,
+                "input_type": "text",
+                "input_payload": {"text": f"Turn {i} edited"},
+                "expected_behavior": f"Expect {i}",
+            }
+            for i in range(2, 12)
+        ],
+    ]
+    upd = client.patch(
+        f"/api/v1/datasets/{ds['id']}/cases/{created['id']}",
+        json={
+            "title": "Edited 11-turn case",
+            "variables": {"optional": None, "count": 11},
+            "turns": updated_turns,
+            "expected_draft_revision": 2,
+        },
+        headers=_headers(csrf),
+    )
+    assert upd.status_code == 200, upd.text
+    udata = upd.json()
+    assert udata["id"] == created["id"]
+    assert udata["title"] == "Edited 11-turn case"
+    assert udata["variables"] == {"optional": None, "count": 11}
+    assert len(udata["turns"]) == 11
+    assert udata["turns"][0]["input_payload"] == {"text": "Turn 2 moved first"}
+    assert udata["turns"][0]["expected_output"] == {"result": None}
+    assert udata["turns"][0]["structured_assertions"] == [
+        {"type": "eq", "field": "meta", "value": {"ok": True}}
+    ]
+
+    # Publish -> editing published case must be rejected (409 DATASET_VERSION_IMMUTABLE)
+    client.post(f"/api/v1/datasets/{ds['id']}/publish", json={}, headers=_headers(csrf))
+    pub_edit = client.patch(
+        f"/api/v1/datasets/{ds['id']}/cases/{created['id']}",
+        json={"title": "Cannot mutate published"},
+        headers=_headers(csrf),
+    )
+    assert pub_edit.status_code == 409
+    assert pub_edit.json()["error"]["code"] == "DATASET_VERSION_IMMUTABLE"
