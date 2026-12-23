@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bell,
   ChevronDown,
+  Database,
   FolderKanban,
   LayoutDashboard,
   PanelLeftClose,
@@ -13,6 +14,7 @@ import {
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { apiClient, bootstrapCsrfToken, normalizeApiError } from "./api/client";
+import { DatasetsView } from "./components/DatasetsView";
 import { LoginPage } from "./components/LoginPage";
 import { OverviewView } from "./components/OverviewView";
 import { ProjectsView } from "./components/ProjectsView";
@@ -242,6 +244,7 @@ export function App() {
               { kind: "overview", key: "navOverview", icon: LayoutDashboard },
               { kind: "projects", key: "navProjects", icon: FolderKanban },
               { kind: "targets", key: "navTargets", icon: Target },
+              { kind: "datasets", key: "navDatasets", icon: Database },
               { kind: "providers", key: "navProviders", icon: Server },
             ] as const
           ).map(({ kind, key, icon: Icon }) => {
@@ -371,6 +374,7 @@ export function App() {
           {activeTab?.kind === "overview" && <OverviewView />}
           {activeTab?.kind === "projects" && <ProjectsView />}
           {activeTab?.kind === "targets" && <TargetsView />}
+          {activeTab?.kind === "datasets" && <DatasetsView />}
           {activeTab?.kind === "providers" && <ProvidersView />}
         </main>
       </div>

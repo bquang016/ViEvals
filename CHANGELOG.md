@@ -2,6 +2,48 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 3.2.1 Hotfix — Type-Aware Metadata Equality & JSONL Conflict Guard] - 2026-12-23 (`feature/phase-3-dataset-management`)
+
+### Targeted Hotfix (`VIEVALS-P03.2.1-HOTFIX`, `IA321-01–IA321-02`, `H01–H03`)
+- **`H01` (`IA321-01` — Type-Aware JSON Semantic Equality):** Bổ sung `json_semantic_equal` dùng chung trong `vieval_core.dataset_variables` phân biệt đệ quy `bool` vs `int`/`float` (`true` ≠ `1`, `false` ≠ `0`, kể cả nested objects/arrays, độc lập thứ tự key), áp dụng đồng bộ cho Core conflict detection, API preview diff (`changed` keys) và commit conflict (`409 DATASET_VARIABLES_CONFLICT`).
+- **`H02` (`IA321-02` — Repeated JSONL `__dataset_meta__` Conflict Detection):** Chặn silent last-wins khi JSONL chứa nhiều record `__dataset_meta__` mâu thuẫn (`dataset_variables` hoặc `default_persona_ref`), báo lỗi rõ `row_number`/`code` và chặn cấp `preview_token`, trong khi vẫn hỗ trợ metadata trùng khớp hoàn toàn và file legacy.
+
+## [Phase 3.2.1 — Final Data Integrity Patch] - 2026-12-23 (`feature/phase-3-dataset-management`)
+
+### Targeted Data Integrity Remediation (`VIEVALS-P03.2.1`, `IA32-01–IA32-03`, `T01–T05`)
+- **`T01`/`T02` (`IA32-01` — Dataset Variables 4-Format Round-Trip & Explicit Conflict Policy):** Bổ sung xuất/nhập lossless `dataset_variables` (tách biệt case variables, bảo toàn `null`, nested Object/Array, Unicode, whitespace keys, empty `{}` vs legacy absent `None`) qua cả 4 định dạng `.xlsx`/`.csv`/`.json`/`.jsonl`; bổ sung `dataset_variables_conflict` + `dataset_variables_diff` trong preview, chặn `409 DATASET_VARIABLES_CONFLICT` (không đốt token) nếu chưa xác nhận chính sách (`keep_existing`/`overwrite_variables`/`merge_prefer_imported`/`merge_prefer_existing`), và hộp thoại chọn chính sách VI/EN trên `ImportWizardModal`.
+- **`T03` (`IA32-02` — Exact JSON Object Keys Preservation):** Bỏ `.trim()` trên `entry.key` trong `visualNodeToUnknown` / `objectEntriesToRecord` và `VariableBuilder.tsx` để bảo toàn nguyên vẹn valid JSON object keys có khoảng trắng đầu/cuối (`"account id "`, `"label "`), kiểm tra duplicate theo exact key, và từ chối tường minh empty key `""` cùng unsafe special keys (`__proto__`, `constructor`, `prototype`).
+- **`T04`/`T05` (`IA32-03` — End-to-End Semantic Resolution & Baseline Evidence):** Mở rộng test Core/API 4 định dạng & Playwright No-code actual `.xlsx` download/reimport assert đủ `All Valid`, `gold`, `VND`, `missing_variables: []`, conflict UI và JSON exact-key parity; lưu raw baseline preflight tại `f8de336` trước sửa và đồng bộ docs.
+
+## [Phase 3.2 — Final No-code & Data Integrity Closeout] - 2026-12-23 (`feature/phase-3-dataset-management`)
+
+### Remediation of Independent Re-Audit Findings (`VIEVALS-P03.2`, `IA31-01–IA31-07`, `F01–F08`)
+- **`F01` (`IA31-01` — Dataset Default Persona 4-Format Round-Trip & Conflict Protection):** Bổ sung `dataset_default_persona_ref` qua cả 4 định dạng `.xlsx`/`.csv`/`.json`/`.jsonl` (bảo toàn tách biệt inherited vs explicit override), strict owner/project/version/status validation trong import preview (chặn `preview_token` khi unresolved), phát hiện xung đột `default_persona_conflict` và yêu cầu xác nhận QC tường minh (`default_persona_policy`: `keep_existing`/`overwrite_default`, trả `409 DEFAULT_PERSONA_CONFLICT` nếu không xác nhận), commit atomic kèm OCC/token.
+- **`F02` (`IA31-02` — Lossless Form ↔ Advanced JSON Sync):** Chuyển đổi sang mô hình cây `VisualValueNode` bảo toàn `null`, nested Object/Array, booleans/numbers/strings, typed assertion values, `preconditions`, và `extra_fields`; chặn chuyển mode khi JSON lỗi hoặc không biểu diễn được (không silent coercion, không lossy fallback, không submit stale valid data).
+- **`F03` (`IA31-03` — Recursive Visual Data Builder & Case/Turn Assertions):** Nâng cấp `VariableBuilder.tsx` thành Recursive Visual Data Builder hỗ trợ `Object`/`Array`/`Null`/primitives, reorder phần tử mảng, kiểm tra duplicate key/invalid number/depth limit, dùng cho Dataset Variables, Persona Attributes, Fixture Setup/Teardown Specs, Case Variables/Expected, Turn JSON Input/Expected Output/Preconditions, và Visual Assertions ở cả cấp Case & Turn.
+- **`F04` (`IA31-04` — Full Saved Draft Case Visual Editing):** Mở rộng `PATCH /api/v1/datasets/{dataset_id}/cases/{case_id}` hỗ trợ cập nhật atomic toàn bộ `turns` kèm OCC `expected_draft_revision` (chặn mutate published `409 DATASET_VERSION_IMMUTABLE`); `CaseBuilderModal.tsx` & `DatasetsView.tsx` hỗ trợ mở lại và chỉnh sửa đầy đủ saved draft case (`>=10` turns, add/edit/delete/duplicate/reorder).
+- **`F05` (`IA31-05` — Scoped Placeholder Picker, Live Preview & VI/EN Polish):** Bổ sung `PlaceholderPicker.tsx` chèn biến theo scope (`dataset`/`case`/`persona`/`fixture`) kèm `LivePlaceholderPreview` (resolved text, missing vars, non-scalar type errors, cycle detection); hoàn thiện VI/EN cho toàn bộ Datasets Workspace (`datasets/i18n.ts`).
+- **`F06` (`IA31-06` — Integrated No-code Playwright E2E + Real XLSX + JSON Parity):** Nâng cấp `frontend/e2e/smoke.spec.ts` chạy luồng thuần No-code (nested/null vars, 10 turns, edit saved case + reload verify, visual Suite, `.xlsx` thật với custom column mapping + unresolved ref + invalid row, publish/COW, export/download/reimport verify integrity) + test riêng JSON parity trên cả dev & prod preview.
+- **`F07` (`IA31-07` — Original `P31-AC01–P31-AC20` Semantics Restored):** Khôi phục nguyên vẹn ID và ngữ nghĩa gốc `P31-AC01–P31-AC20` trong `docs/planning/ACCEPTANCE_CRITERIA.md`, đối chiếu minh bạch lịch sử cũ và `IA31-01–IA31-07`, đồng bộ `API_CONTRACT.md`, `README.md`, `CHANGELOG.md`.
+
+## [Phase 3.1 — Dataset Integrity, No-code First UX & Acceptance Hardening] - 2026-12-23 (`feature/phase-3-dataset-management`)
+
+### Integrity & Data Safety Remediation (`VIEVALS-P03.1`, `IA01–IA04`, `R01–R04`)
+- **`R01` (`IA01` — Separate Case vs Turn Rule Refs & Lossless 4-Format Round-Trip):** Tách biệt hoàn toàn `case_rule_refs` và `turn_rule_refs` trên cả 4 định dạng `.csv`/`.xlsx`/`.json`/`.jsonl` (giữ fallback đọc cột cũ `rule_codes` kèm cảnh báo tương thích); bảo toàn lossless turns, inputs, expected, assertions, variables, persona/fixture/rule refs.
+- **`R02` (`IA02` — Exact RuleVersion & DocumentVersion Preservation):** Export và import dùng định danh phiên bản chính xác (`CODE@vN#doc:<doc_ver_id>`), tuyệt đối không tự ý remap sang phiên bản mới nhất hoặc âm thầm bỏ qua tham chiếu không tồn tại/inactive/revoked/cross-project; báo cáo minh bạch trong `unresolved_refs` và hỗ trợ `ref_resolutions` tường minh khi commit.
+- **`R03` (`IA03` — Lossless Spreadsheet Formula Defense):** Giữ nguyên chặn raw unescaped formula (`=`/`+`/`@` -> `FORMULA_NOT_ALLOWED`) trong khi khôi phục lossless các ô literal được ViEvals trung hòa (`'=...` -> `=...`) không sinh thêm dấu `'` thừa; kiểm chứng tiếng Việt, Unicode, multiline, nested JSON trên cả 4 định dạng.
+- **`R04` (`IA04` — Dataset-Level Default Persona & Forward Migration `0005`):** Bổ sung forward-only migration `0005_phase31_dataset_persona` (`dataset_versions.default_persona_id`), không sửa `0001–0004`; hỗ trợ gán Persona mặc định cấp Dataset + override cấp Case, khóa bất biến khi publish, sao chép khi COW Draft, và giữ cờ `manual_required` cho Fixture hooks (hoãn sang Phase 4).
+
+### No-code First UX & Modular Frontend (`IA05`, `R05–R06`, `GUX01–GUX08`)
+- **`R05`/`R06` (`IA05` & `GUX01–GUX08`):** Refactor `DatasetsView.tsx` thành các module độc lập (`components/datasets/types.ts`, `VariableBuilder.tsx`, `CaseBuilderModal.tsx`, `ImportWizardModal.tsx`, `SuitesPanel.tsx`) với trải nghiệm **No-code First**: multi-turn visual builder (>=10 turns, add/edit/delete/duplicate/reorder, Text + structured JSON), visual assertion builder, typed key-value variable builder (`String`/`Number`/`Boolean`/`Object`/`Array`), 3-step visual Import Wizard với dropdown mapping cột & resolver cho `unresolved_refs`, visual Suite condition builder, đồng bộ 2 chiều Form ↔ Advanced JSON bảo toàn `extra_fields` và không ghi đè JSON đang lỗi cú pháp.
+- **Toast Overlay Polish:** Nâng cấp `ToastProvider` (`pointer-events-none` container, vị trí `top-14 right-4`, tự đóng non-error toast sau 3s) để không che nút thao tác phía dưới.
+- **Docs & Global UX Principles:** Bổ sung `GUX01–GUX08` vào `DECISION_REGISTER.md`, `UI_KIT.md`, `PRD.md`, `SRS.md`, đồng bộ `DATA_MODEL.md`, `API_CONTRACT.md`, `ACCEPTANCE_CRITERIA.md` (`P31-AC01–P31-AC20`), và `README.md`.
+
+## [Phase 3 — Dataset, Test Case & Rules Management] - 2026-12-23 (`feature/phase-3-dataset-management`)
+
+### Added (`VIEVALS-P03`, `P3-AC01–P3-AC19`)
+- Triển khai đầy đủ quản lý Datasets, immutable DatasetVersions, Copy-on-Write Draft, multi-turn TestCases/TestTurns, Document/Rule versioning, Personas, Fixtures, Suites, 4-format Import/Export preview-commit, exact duplicate detection, deterministic variable preview, migration `0004_phase3_datasets`, benchmark 100/1,000 cases, và Datasets Workspace trên UI Kit.
+
 ## [Phase 2 & 2.1 Acceptance Closeout] - 2026-12-22 (`dev`)
 
 ### Acceptance & Merge (`VIEVALS-P02-ACCEPTANCE-MERGE`, `CM01–CM06`)

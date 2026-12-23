@@ -351,3 +351,339 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False, index=True
     )
+
+
+# --- Phase 3: Datasets, Test Cases, Turns, Documents, Rules, Personas, Fixtures, Suites ---
+
+
+class Document(Base):
+    """Project-scoped document container for versioned business rules (P3.10, DT11)."""
+
+    __tablename__ = "documents"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False, index=True)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class DocumentVersion(Base):
+    """Immutable versioned document snapshot with optional artifact_ref and SHA-256 checksum."""
+
+    __tablename__ = "document_versions"
+    __table_args__ = (UniqueConstraint("document_id", "version_number", name="uq_doc_ver_num"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    document_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    version_label: Mapped[str] = mapped_column(String(64), nullable=False)
+    artifact_ref_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("artifact_refs.id", ondelete="SET NULL"), nullable=True
+    )
+    content_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    checksum: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class RuleVersion(Base):
+    """Immutable versioned business rule linked to a DocumentVersion (P3.10, DT11)."""
+
+    __tablename__ = "rule_versions"
+    __table_args__ = (
+        UniqueConstraint("project_id", "rule_code", "version_number", name="uq_rule_ver_code_num"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    document_version_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("document_versions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    rule_code: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    version_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    severity: Mapped[str] = mapped_column(String(32), default="major", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class Persona(Base):
+    """Project-scoped versioned persona/test-user profile (P3.08, DT08, R05)."""
+
+    __tablename__ = "personas"
+    __table_args__ = (
+        UniqueConstraint("project_id", "persona_key", "version_number", name="uq_persona_key_ver"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    persona_key: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    attributes_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class Fixture(Base):
+    """Project-scoped versioned fixture setup/teardown spec (P3.09, DT09, R05)."""
+
+    __tablename__ = "fixtures"
+    __table_args__ = (
+        UniqueConstraint("project_id", "fixture_key", "version_number", name="uq_fixture_key_ver"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    fixture_key: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    setup_spec_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    teardown_spec_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    manual_instructions: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    capabilities_json: Mapped[str] = mapped_column(
+        Text,
+        default='{"supports_automated_setup":false,"manual_required":true,"hook_execution_phase":"phase4_deferred"}',
+        nullable=False,
+    )
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class Dataset(Base):
+    """Project-scoped Dataset container with Draft/Published versioning (P3.02, DT06)."""
+
+    __tablename__ = "datasets"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False, index=True)
+    current_draft_version_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    latest_published_version_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class DatasetVersion(Base):
+    """Dataset version snapshot: mutable Draft (with OCC draft_revision) -> immutable Published."""
+
+    __tablename__ = "dataset_versions"
+    __table_args__ = (UniqueConstraint("dataset_id", "version_number", name="uq_dataset_ver_num"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    dataset_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="draft", nullable=False, index=True)
+    is_immutable: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    draft_revision: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    default_persona_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("personas.id", ondelete="SET NULL"), nullable=True
+    )
+    variables_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    frozen_refs_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    parent_version_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class TestCase(Base):
+    """Test case belonging to a DatasetVersion (P3.03, DT01-DT02, DT13-DT14)."""
+
+    __tablename__ = "test_cases"
+    __table_args__ = (
+        UniqueConstraint("dataset_version_id", "external_case_key", name="uq_case_ver_ext_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    dataset_version_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("dataset_versions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    external_case_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    lifecycle_status: Mapped[str] = mapped_column(
+        String(32), default="draft", nullable=False, index=True
+    )
+    business_domain: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    persona_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("personas.id", ondelete="SET NULL"), nullable=True
+    )
+    fixture_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("fixtures.id", ondelete="SET NULL"), nullable=True
+    )
+    variables_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    case_expected_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    input_fingerprint: Mapped[str] = mapped_column(
+        String(64), default="", nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class TestTurn(Base):
+    """Ordered turn (1..n) in a TestCase with text/JSON inputs and assertions (P3.03-04)."""
+
+    __tablename__ = "test_turns"
+    __table_args__ = (UniqueConstraint("test_case_id", "turn_index", name="uq_turn_case_index"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    test_case_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("test_cases.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    turn_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    input_type: Mapped[str] = mapped_column(String(16), default="text", nullable=False)
+    input_payload_json: Mapped[str] = mapped_column(Text, default='{"text":""}', nullable=False)
+    expected_behavior: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    expected_output_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    structured_assertions_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    preconditions_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    rule_version_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class TestCaseRuleLink(Base):
+    """Many-to-many link between TestCase and RuleVersion (DT11)."""
+
+    __tablename__ = "test_case_rule_links"
+
+    test_case_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("test_cases.id", ondelete="CASCADE"), primary_key=True
+    )
+    rule_version_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("rule_versions.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
+class DatasetImportPreview(Base):
+    """Expiring scoped import preview token bound to user/project/dataset/revision/hash."""
+
+    __tablename__ = "dataset_import_previews"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    dataset_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False
+    )
+    dataset_version_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("dataset_versions.id", ondelete="CASCADE"), nullable=False
+    )
+    expected_draft_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    format: Mapped[str] = mapped_column(String(16), nullable=False)
+    mapping_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    valid_cases_json: Mapped[str] = mapped_column(Text, nullable=False)
+    summary_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class Suite(Base):
+    """Project-scoped Suite with safe typed filter DSL or explicit case membership (P3.11, DT12)."""
+
+    __tablename__ = "suites"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    suite_type: Mapped[str] = mapped_column(String(32), default="custom", nullable=False)
+    filter_query_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    explicit_case_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False, index=True)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )

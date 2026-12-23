@@ -648,6 +648,498 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/datasets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Datasets */
+        get: operations["list_datasets_api_v1_projects__project_id__datasets_get"];
+        put?: never;
+        /** Create Dataset */
+        post: operations["create_dataset_api_v1_projects__project_id__datasets_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Dataset */
+        get: operations["get_dataset_api_v1_datasets__dataset_id__get"];
+        put?: never;
+        post?: never;
+        /** Archive Dataset */
+        delete: operations["archive_dataset_api_v1_datasets__dataset_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Dataset */
+        patch: operations["update_dataset_api_v1_datasets__dataset_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Dataset Versions */
+        get: operations["list_dataset_versions_api_v1_datasets__dataset_id__versions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/draft/variables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Draft Variables */
+        patch: operations["update_draft_variables_api_v1_datasets__dataset_id__draft_variables_patch"];
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Publish Dataset Draft */
+        post: operations["publish_dataset_draft_api_v1_datasets__dataset_id__publish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/drafts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create New Draft Copy On Write
+         * @description Create a new mutable Draft by copy-on-write cloning an existing published version (P3.02).
+         */
+        post: operations["create_new_draft_copy_on_write_api_v1_datasets__dataset_id__drafts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/cases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Dataset Cases */
+        get: operations["list_dataset_cases_api_v1_datasets__dataset_id__cases_get"];
+        put?: never;
+        /** Create Test Case */
+        post: operations["create_test_case_api_v1_datasets__dataset_id__cases_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/cases/{case_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Test Case */
+        get: operations["get_test_case_api_v1_datasets__dataset_id__cases__case_id__get"];
+        put?: never;
+        post?: never;
+        /** Archive Test Case */
+        delete: operations["archive_test_case_api_v1_datasets__dataset_id__cases__case_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Test Case */
+        patch: operations["update_test_case_api_v1_datasets__dataset_id__cases__case_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/turns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Case Turns */
+        get: operations["list_case_turns_api_v1_cases__case_id__turns_get"];
+        put?: never;
+        /** Create Case Turn */
+        post: operations["create_case_turn_api_v1_cases__case_id__turns_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/turns/{turn_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Case Turn */
+        delete: operations["delete_case_turn_api_v1_cases__case_id__turns__turn_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Case Turn */
+        patch: operations["update_case_turn_api_v1_cases__case_id__turns__turn_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/dataset-versions/{ver_id}/duplicates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Exact Duplicates */
+        get: operations["list_exact_duplicates_api_v1_dataset_versions__ver_id__duplicates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/import/template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Import Template */
+        get: operations["download_import_template_api_v1_datasets_import_template_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/import/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Dataset Import */
+        post: operations["preview_dataset_import_api_v1_datasets__dataset_id__import_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/import/commit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Commit Dataset Import */
+        post: operations["commit_dataset_import_api_v1_datasets__dataset_id__import_commit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dataset-versions/{ver_id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Export Dataset Version */
+        get: operations["export_dataset_version_api_v1_dataset_versions__ver_id__export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dataset-versions/{ver_id}/preview-variables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Dataset Variables */
+        post: operations["preview_dataset_variables_api_v1_dataset_versions__ver_id__preview_variables_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/documents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Documents */
+        get: operations["list_documents_api_v1_projects__project_id__documents_get"];
+        put?: never;
+        /** Create Document */
+        post: operations["create_document_api_v1_projects__project_id__documents_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/{document_id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Document Version */
+        post: operations["create_document_version_api_v1_documents__document_id__versions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/document-versions/{doc_version_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke Document Version */
+        post: operations["revoke_document_version_api_v1_document_versions__doc_version_id__revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Rules */
+        get: operations["list_rules_api_v1_projects__project_id__rules_get"];
+        put?: never;
+        /** Create Rule Version */
+        post: operations["create_rule_version_api_v1_projects__project_id__rules_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/rules/{rule_version_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Rule Version Status */
+        patch: operations["update_rule_version_status_api_v1_rules__rule_version_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/personas": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Personas */
+        get: operations["list_personas_api_v1_projects__project_id__personas_get"];
+        put?: never;
+        /** Create Persona */
+        post: operations["create_persona_api_v1_projects__project_id__personas_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/personas/{persona_id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Archive Persona */
+        post: operations["archive_persona_api_v1_personas__persona_id__archive_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/fixtures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Fixtures */
+        get: operations["list_fixtures_api_v1_projects__project_id__fixtures_get"];
+        put?: never;
+        /** Create Fixture */
+        post: operations["create_fixture_api_v1_projects__project_id__fixtures_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fixtures/{fixture_id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Archive Fixture */
+        post: operations["archive_fixture_api_v1_fixtures__fixture_id__archive_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/suites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Suites */
+        get: operations["list_suites_api_v1_projects__project_id__suites_get"];
+        put?: never;
+        /** Create Suite */
+        post: operations["create_suite_api_v1_projects__project_id__suites_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/suites/{suite_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Suite */
+        patch: operations["update_suite_api_v1_suites__suite_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/suites/{suite_id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resolve Suite Cases */
+        post: operations["resolve_suite_cases_api_v1_suites__suite_id__resolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -727,6 +1219,146 @@ export interface components {
             /** Csrf Token */
             csrf_token: string;
         };
+        /** DatasetCreateRequest */
+        DatasetCreateRequest: {
+            /** Name */
+            name: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Variables */
+            variables?: {
+                [key: string]: unknown;
+            };
+            /** Default Persona Id */
+            default_persona_id?: string | null;
+        };
+        /** DatasetDraftVariablesUpdateRequest */
+        DatasetDraftVariablesUpdateRequest: {
+            /** Variables */
+            variables?: {
+                [key: string]: unknown;
+            } | null;
+            /** Default Persona Id */
+            default_persona_id?: string | null;
+            /**
+             * Clear Default Persona
+             * @default false
+             */
+            clear_default_persona: boolean;
+            /** Expected Draft Revision */
+            expected_draft_revision: number;
+        };
+        /** DatasetNewDraftRequest */
+        DatasetNewDraftRequest: {
+            /** Source Version Id */
+            source_version_id?: string | null;
+        };
+        /** DatasetPublishRequest */
+        DatasetPublishRequest: {
+            /** Expected Draft Revision */
+            expected_draft_revision?: number | null;
+        };
+        /** DatasetResponse */
+        DatasetResponse: {
+            /** Id */
+            id: string;
+            /** Project Id */
+            project_id: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /** Status */
+            status: string;
+            /** Current Draft Version Id */
+            current_draft_version_id?: string | null;
+            /** Latest Published Version Id */
+            latest_published_version_id?: string | null;
+            /**
+             * Draft Case Count
+             * @default 0
+             */
+            draft_case_count: number;
+            /**
+             * Published Version Count
+             * @default 0
+             */
+            published_version_count: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** DatasetUpdateRequest */
+        DatasetUpdateRequest: {
+            /** Name */
+            name?: string | null;
+            /** Description */
+            description?: string | null;
+        };
+        /** DatasetVersionResponse */
+        DatasetVersionResponse: {
+            /** Id */
+            id: string;
+            /** Dataset Id */
+            dataset_id: string;
+            /** Version Number */
+            version_number: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "draft" | "published";
+            /** Is Immutable */
+            is_immutable: boolean;
+            /** Draft Revision */
+            draft_revision: number;
+            /** Default Persona Id */
+            default_persona_id?: string | null;
+            /** Variables */
+            variables?: {
+                [key: string]: unknown;
+            };
+            /** Frozen Refs */
+            frozen_refs?: {
+                [key: string]: unknown;
+            } | null;
+            /** Content Hash */
+            content_hash?: string | null;
+            /** Parent Version Id */
+            parent_version_id?: string | null;
+            /**
+             * Case Count
+             * @default 0
+             */
+            case_count: number;
+            /**
+             * Ready Case Count
+             * @default 0
+             */
+            ready_case_count: number;
+            /** Published At */
+            published_at?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
         /** DiscoveredModelItem */
         DiscoveredModelItem: {
             /** Model Id */
@@ -757,6 +1389,159 @@ export interface components {
             /** Raw Capabilities */
             raw_capabilities?: string[];
         };
+        /** DocumentCreateRequest */
+        DocumentCreateRequest: {
+            /** Title */
+            title: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Version Label
+             * @default v1.0
+             */
+            version_label: string;
+            /**
+             * Content Text
+             * @default
+             */
+            content_text: string;
+            /** Artifact Ref Id */
+            artifact_ref_id?: string | null;
+        };
+        /** DocumentResponse */
+        DocumentResponse: {
+            /** Id */
+            id: string;
+            /** Project Id */
+            project_id: string;
+            /** Title */
+            title: string;
+            /** Description */
+            description: string;
+            /** Status */
+            status: string;
+            /** Versions */
+            versions?: components["schemas"]["DocumentVersionResponse"][];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** DocumentVersionCreateRequest */
+        DocumentVersionCreateRequest: {
+            /** Version Label */
+            version_label: string;
+            /**
+             * Content Text
+             * @default
+             */
+            content_text: string;
+            /** Artifact Ref Id */
+            artifact_ref_id?: string | null;
+        };
+        /** DocumentVersionResponse */
+        DocumentVersionResponse: {
+            /** Id */
+            id: string;
+            /** Document Id */
+            document_id: string;
+            /** Version Number */
+            version_number: number;
+            /** Version Label */
+            version_label: string;
+            /** Artifact Ref Id */
+            artifact_ref_id?: string | null;
+            /** Content Text */
+            content_text: string;
+            /** Checksum */
+            checksum: string;
+            /** Status */
+            status: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** ExactDuplicateGroupResponse */
+        ExactDuplicateGroupResponse: {
+            /** Input Fingerprint */
+            input_fingerprint: string;
+            /** Case Ids */
+            case_ids: string[];
+            /** External Case Keys */
+            external_case_keys: string[];
+            /** Count */
+            count: number;
+        };
+        /** FixtureCreateRequest */
+        FixtureCreateRequest: {
+            /** Fixture Key */
+            fixture_key: string;
+            /** Name */
+            name: string;
+            /** Setup Spec */
+            setup_spec?: {
+                [key: string]: unknown;
+            };
+            /** Teardown Spec */
+            teardown_spec?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Manual Instructions
+             * @default
+             */
+            manual_instructions: string;
+            /**
+             * Supports Automated Setup
+             * @default false
+             */
+            supports_automated_setup: boolean;
+        };
+        /** FixtureResponse */
+        FixtureResponse: {
+            /** Id */
+            id: string;
+            /** Project Id */
+            project_id: string;
+            /** Fixture Key */
+            fixture_key: string;
+            /** Name */
+            name: string;
+            /** Version Number */
+            version_number: number;
+            /** Setup Spec */
+            setup_spec?: {
+                [key: string]: unknown;
+            };
+            /** Teardown Spec */
+            teardown_spec?: {
+                [key: string]: unknown;
+            };
+            /** Manual Instructions */
+            manual_instructions: string;
+            /** Capabilities */
+            capabilities?: {
+                [key: string]: unknown;
+            };
+            /** Status */
+            status: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -774,6 +1559,185 @@ export interface components {
              * @default vieval-backend
              */
             service: string;
+        };
+        /** ImportCommitRequest */
+        ImportCommitRequest: {
+            /** Preview Token */
+            preview_token: string;
+            /**
+             * Confirm Valid Rows Only
+             * @constant
+             */
+            confirm_valid_rows_only: true;
+            /**
+             * Skip Duplicates
+             * @default false
+             */
+            skip_duplicates: boolean;
+            /**
+             * Default Persona Policy
+             * @default apply_if_unset
+             * @enum {string}
+             */
+            default_persona_policy: "apply_if_unset" | "overwrite_default" | "keep_existing";
+            /**
+             * Dataset Variables Policy
+             * @default apply_if_unset
+             * @enum {string}
+             */
+            dataset_variables_policy: "apply_if_unset" | "overwrite_variables" | "merge_prefer_imported" | "merge_prefer_existing" | "keep_existing";
+        };
+        /** ImportCommitResponse */
+        ImportCommitResponse: {
+            /** Dataset Id */
+            dataset_id: string;
+            /** Dataset Version Id */
+            dataset_version_id: string;
+            /** New Draft Revision */
+            new_draft_revision: number;
+            /** Imported Case Count */
+            imported_case_count: number;
+            /** Skipped Duplicate Count */
+            skipped_duplicate_count: number;
+            /** Default Persona Id */
+            default_persona_id?: string | null;
+            /** Dataset Variables */
+            dataset_variables?: {
+                [key: string]: unknown;
+            };
+            /** Imported Case Ids */
+            imported_case_ids?: string[];
+        };
+        /** ImportPreviewCaseSummary */
+        ImportPreviewCaseSummary: {
+            /** External Case Key */
+            external_case_key: string;
+            /** Title */
+            title: string;
+            /**
+             * Lifecycle Status
+             * @enum {string}
+             */
+            lifecycle_status: "draft" | "ready" | "archived";
+            /** Business Domain */
+            business_domain: string;
+            /** Turn Count */
+            turn_count: number;
+            /** Input Fingerprint */
+            input_fingerprint: string;
+            /** Is Duplicate In File */
+            is_duplicate_in_file: boolean;
+            /** Is Duplicate In Dataset */
+            is_duplicate_in_dataset: boolean;
+        };
+        /** ImportPreviewRequest */
+        ImportPreviewRequest: {
+            /**
+             * Format
+             * @enum {string}
+             */
+            format: "xlsx" | "csv" | "json" | "jsonl";
+            /** Content Base64 */
+            content_base64: string;
+            /** Column Mapping */
+            column_mapping?: {
+                [key: string]: string;
+            } | null;
+            /** Ref Resolutions */
+            ref_resolutions?: {
+                [key: string]: string;
+            } | null;
+        };
+        /** ImportPreviewResponse */
+        ImportPreviewResponse: {
+            /** Preview Token */
+            preview_token?: string | null;
+            /** Expires At */
+            expires_at?: string | null;
+            /** Dataset Version Id */
+            dataset_version_id: string;
+            /** Expected Draft Revision */
+            expected_draft_revision: number;
+            /**
+             * Format
+             * @enum {string}
+             */
+            format: "xlsx" | "csv" | "json" | "jsonl";
+            /** Payload Sha256 */
+            payload_sha256: string;
+            /** Total Rows */
+            total_rows: number;
+            /** Valid Case Count */
+            valid_case_count: number;
+            /** Invalid Row Count */
+            invalid_row_count: number;
+            /** Duplicate Count */
+            duplicate_count: number;
+            /** Imported Default Persona Ref */
+            imported_default_persona_ref?: string | null;
+            /** Imported Default Persona Id */
+            imported_default_persona_id?: string | null;
+            /** Current Default Persona Id */
+            current_default_persona_id?: string | null;
+            /**
+             * Default Persona Conflict
+             * @default false
+             */
+            default_persona_conflict: boolean;
+            /**
+             * Default Persona Action Required
+             * @default false
+             */
+            default_persona_action_required: boolean;
+            /** Imported Dataset Variables */
+            imported_dataset_variables?: {
+                [key: string]: unknown;
+            } | null;
+            /** Current Dataset Variables */
+            current_dataset_variables?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Dataset Variables Conflict
+             * @default false
+             */
+            dataset_variables_conflict: boolean;
+            /**
+             * Dataset Variables Action Required
+             * @default false
+             */
+            dataset_variables_action_required: boolean;
+            /** Dataset Variables Diff */
+            dataset_variables_diff?: {
+                [key: string]: string[];
+            };
+            /** Detected Columns */
+            detected_columns?: string[];
+            /** Applied Mapping */
+            applied_mapping?: {
+                [key: string]: string;
+            };
+            /** Warnings */
+            warnings?: string[];
+            /** Valid Cases */
+            valid_cases?: components["schemas"]["ImportPreviewCaseSummary"][];
+            /** Row Errors */
+            row_errors?: components["schemas"]["ImportRowErrorResponse"][];
+            /** Unresolved Refs */
+            unresolved_refs?: components["schemas"]["ImportRowErrorResponse"][];
+        };
+        /** ImportRowErrorResponse */
+        ImportRowErrorResponse: {
+            /** Row Number */
+            row_number: number;
+            /** Case Key */
+            case_key?: string | null;
+            /** Field */
+            field?: string | null;
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
         };
         /** LoginRequest */
         LoginRequest: {
@@ -859,6 +1823,41 @@ export interface components {
             recent_mock_jobs?: components["schemas"]["MockJobResponse"][];
             /** Recent Audit Logs */
             recent_audit_logs?: components["schemas"]["AuditLogResponse"][];
+        };
+        /** PersonaCreateRequest */
+        PersonaCreateRequest: {
+            /** Persona Key */
+            persona_key: string;
+            /** Name */
+            name: string;
+            /** Attributes */
+            attributes?: {
+                [key: string]: unknown;
+            };
+        };
+        /** PersonaResponse */
+        PersonaResponse: {
+            /** Id */
+            id: string;
+            /** Project Id */
+            project_id: string;
+            /** Persona Key */
+            persona_key: string;
+            /** Name */
+            name: string;
+            /** Version Number */
+            version_number: number;
+            /** Attributes */
+            attributes?: {
+                [key: string]: unknown;
+            };
+            /** Status */
+            status: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** ProjectImportPreviewRequest */
         ProjectImportPreviewRequest: {
@@ -1130,6 +2129,106 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /** ResolvedCasePreview */
+        ResolvedCasePreview: {
+            /** Case Id */
+            case_id: string;
+            /** External Case Key */
+            external_case_key: string;
+            /** Title */
+            title: string;
+            /** Is Valid */
+            is_valid: boolean;
+            /**
+             * Fixture Manual Required
+             * @default false
+             */
+            fixture_manual_required: boolean;
+            /** Fixture Capabilities */
+            fixture_capabilities?: {
+                [key: string]: unknown;
+            } | null;
+            /** Turns */
+            turns?: components["schemas"]["ResolvedTurnPreview"][];
+        };
+        /** ResolvedTurnPreview */
+        ResolvedTurnPreview: {
+            /** Turn Index */
+            turn_index: number;
+            /**
+             * Input Type
+             * @enum {string}
+             */
+            input_type: "text" | "json";
+            /** Resolved Input */
+            resolved_input: {
+                [key: string]: unknown;
+            };
+            /** Missing Variables */
+            missing_variables?: string[];
+            /** Type Errors */
+            type_errors?: string[];
+            /** Cycle Errors */
+            cycle_errors?: string[];
+            /** Used Variables */
+            used_variables?: {
+                [key: string]: unknown;
+            };
+        };
+        /** RuleVersionCreateRequest */
+        RuleVersionCreateRequest: {
+            /** Document Version Id */
+            document_version_id: string;
+            /** Rule Code */
+            rule_code: string;
+            /** Title */
+            title: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Severity
+             * @default major
+             * @enum {string}
+             */
+            severity: "critical" | "major" | "minor";
+        };
+        /** RuleVersionResponse */
+        RuleVersionResponse: {
+            /** Id */
+            id: string;
+            /** Project Id */
+            project_id: string;
+            /** Document Version Id */
+            document_version_id: string;
+            /** Rule Code */
+            rule_code: string;
+            /** Version Number */
+            version_number: number;
+            /** Title */
+            title: string;
+            /** Description */
+            description: string;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "critical" | "major" | "minor";
+            /** Is Active */
+            is_active: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** RuleVersionStatusUpdateRequest */
+        RuleVersionStatusUpdateRequest: {
+            /** Is Active */
+            is_active: boolean;
+        };
         /** SecretCreateRequest */
         SecretCreateRequest: {
             /** Name */
@@ -1164,6 +2263,115 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /** SuiteCreateRequest */
+        SuiteCreateRequest: {
+            /** Name */
+            name: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Suite Type
+             * @default custom
+             * @enum {string}
+             */
+            suite_type: "business" | "smoke" | "regression" | "guardrail" | "custom";
+            filter_query?: components["schemas"]["SuiteFilterQuerySchema"];
+            /** Explicit Case Ids */
+            explicit_case_ids?: string[];
+        };
+        /** SuiteFilterQuerySchema */
+        SuiteFilterQuerySchema: {
+            /**
+             * Match Mode
+             * @default all
+             * @enum {string}
+             */
+            match_mode: "all" | "any";
+            /** Rules */
+            rules?: components["schemas"]["SuiteFilterRuleSchema"][];
+        };
+        /** SuiteFilterRuleSchema */
+        SuiteFilterRuleSchema: {
+            /**
+             * Field
+             * @enum {string}
+             */
+            field: "lifecycle_status" | "business_domain" | "title" | "external_case_key" | "persona_id" | "fixture_id" | "turn_count" | "has_multi_turn" | "rule_version_id";
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "eq" | "neq" | "in" | "not_in" | "contains" | "gte" | "lte";
+            /** Value */
+            value: unknown;
+        };
+        /** SuiteResolveRequest */
+        SuiteResolveRequest: {
+            /** Dataset Version Id */
+            dataset_version_id: string;
+        };
+        /** SuiteResolveResponse */
+        SuiteResolveResponse: {
+            /** Suite Id */
+            suite_id: string;
+            /** Dataset Version Id */
+            dataset_version_id: string;
+            /** Matched Count */
+            matched_count: number;
+            /** Matched Case Ids */
+            matched_case_ids?: string[];
+            /** Matched Case Keys */
+            matched_case_keys?: string[];
+        };
+        /** SuiteResponse */
+        SuiteResponse: {
+            /** Id */
+            id: string;
+            /** Project Id */
+            project_id: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /**
+             * Suite Type
+             * @enum {string}
+             */
+            suite_type: "business" | "smoke" | "regression" | "guardrail" | "custom";
+            /** Filter Query */
+            filter_query?: {
+                [key: string]: unknown;
+            };
+            /** Explicit Case Ids */
+            explicit_case_ids?: string[];
+            /** Status */
+            status: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** SuiteUpdateRequest */
+        SuiteUpdateRequest: {
+            /** Name */
+            name?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Suite Type */
+            suite_type?: ("business" | "smoke" | "regression" | "guardrail" | "custom") | null;
+            filter_query?: components["schemas"]["SuiteFilterQuerySchema"] | null;
+            /** Explicit Case Ids */
+            explicit_case_ids?: string[] | null;
         };
         /** SyntheticProjectCreateRequest */
         SyntheticProjectCreateRequest: {
@@ -1394,6 +2602,256 @@ export interface components {
              */
             created_at: string;
         };
+        /** TestCaseCreateRequest */
+        TestCaseCreateRequest: {
+            /** External Case Key */
+            external_case_key: string;
+            /** Title */
+            title: string;
+            /**
+             * Lifecycle Status
+             * @default draft
+             * @enum {string}
+             */
+            lifecycle_status: "draft" | "ready" | "archived";
+            /**
+             * Business Domain
+             * @default
+             */
+            business_domain: string;
+            /** Persona Id */
+            persona_id?: string | null;
+            /** Fixture Id */
+            fixture_id?: string | null;
+            /** Variables */
+            variables?: {
+                [key: string]: unknown;
+            };
+            /** Case Expected */
+            case_expected?: {
+                [key: string]: unknown;
+            };
+            /** Rule Version Ids */
+            rule_version_ids?: string[];
+            /** Turns */
+            turns: components["schemas"]["TestTurnInput"][];
+            /** Expected Draft Revision */
+            expected_draft_revision?: number | null;
+        };
+        /** TestCasePageResponse */
+        TestCasePageResponse: {
+            /** Items */
+            items?: components["schemas"]["TestCaseResponse"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+            /** Dataset Version Id */
+            dataset_version_id: string;
+            /** Draft Revision */
+            draft_revision: number;
+            /** Is Immutable */
+            is_immutable: boolean;
+        };
+        /** TestCaseResponse */
+        TestCaseResponse: {
+            /** Id */
+            id: string;
+            /** Dataset Version Id */
+            dataset_version_id: string;
+            /** External Case Key */
+            external_case_key: string;
+            /** Title */
+            title: string;
+            /**
+             * Lifecycle Status
+             * @enum {string}
+             */
+            lifecycle_status: "draft" | "ready" | "archived";
+            /** Business Domain */
+            business_domain: string;
+            /** Persona Id */
+            persona_id?: string | null;
+            /** Fixture Id */
+            fixture_id?: string | null;
+            /** Variables */
+            variables?: {
+                [key: string]: unknown;
+            };
+            /** Case Expected */
+            case_expected?: {
+                [key: string]: unknown;
+            };
+            /** Rule Version Ids */
+            rule_version_ids?: string[];
+            /** Input Fingerprint */
+            input_fingerprint: string;
+            /**
+             * Is Exact Duplicate
+             * @default false
+             */
+            is_exact_duplicate: boolean;
+            /** Turns */
+            turns?: components["schemas"]["TestTurnResponse"][];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** TestCaseUpdateRequest */
+        TestCaseUpdateRequest: {
+            /** External Case Key */
+            external_case_key?: string | null;
+            /** Title */
+            title?: string | null;
+            /** Lifecycle Status */
+            lifecycle_status?: ("draft" | "ready" | "archived") | null;
+            /** Business Domain */
+            business_domain?: string | null;
+            /** Persona Id */
+            persona_id?: string | null;
+            /** Fixture Id */
+            fixture_id?: string | null;
+            /**
+             * Clear Persona
+             * @default false
+             */
+            clear_persona: boolean;
+            /**
+             * Clear Fixture
+             * @default false
+             */
+            clear_fixture: boolean;
+            /** Variables */
+            variables?: {
+                [key: string]: unknown;
+            } | null;
+            /** Case Expected */
+            case_expected?: {
+                [key: string]: unknown;
+            } | null;
+            /** Rule Version Ids */
+            rule_version_ids?: string[] | null;
+            /** Turns */
+            turns?: components["schemas"]["TestTurnInput"][] | null;
+            /** Expected Draft Revision */
+            expected_draft_revision?: number | null;
+        };
+        /** TestTurnInput */
+        TestTurnInput: {
+            /** Turn Index */
+            turn_index: number;
+            /**
+             * Input Type
+             * @default text
+             * @enum {string}
+             */
+            input_type: "text" | "json";
+            /** Input Payload */
+            input_payload: {
+                [key: string]: unknown;
+            };
+            /**
+             * Expected Behavior
+             * @default
+             */
+            expected_behavior: string;
+            /** Expected Output */
+            expected_output?: {
+                [key: string]: unknown;
+            } | null;
+            /** Structured Assertions */
+            structured_assertions?: {
+                [key: string]: unknown;
+            }[];
+            /** Preconditions */
+            preconditions?: {
+                [key: string]: unknown;
+            };
+            /** Rule Version Ids */
+            rule_version_ids?: string[];
+        };
+        /** TestTurnResponse */
+        TestTurnResponse: {
+            /** Id */
+            id: string;
+            /** Test Case Id */
+            test_case_id: string;
+            /** Turn Index */
+            turn_index: number;
+            /**
+             * Input Type
+             * @enum {string}
+             */
+            input_type: "text" | "json";
+            /** Input Payload */
+            input_payload: {
+                [key: string]: unknown;
+            };
+            /** Expected Behavior */
+            expected_behavior: string;
+            /** Expected Output */
+            expected_output?: {
+                [key: string]: unknown;
+            } | null;
+            /** Structured Assertions */
+            structured_assertions?: {
+                [key: string]: unknown;
+            }[];
+            /** Preconditions */
+            preconditions?: {
+                [key: string]: unknown;
+            };
+            /** Rule Version Ids */
+            rule_version_ids?: string[];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** TestTurnUpdateRequest */
+        TestTurnUpdateRequest: {
+            /** Turn Index */
+            turn_index?: number | null;
+            /** Input Type */
+            input_type?: ("text" | "json") | null;
+            /** Input Payload */
+            input_payload?: {
+                [key: string]: unknown;
+            } | null;
+            /** Expected Behavior */
+            expected_behavior?: string | null;
+            /** Expected Output */
+            expected_output?: {
+                [key: string]: unknown;
+            } | null;
+            /** Structured Assertions */
+            structured_assertions?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Preconditions */
+            preconditions?: {
+                [key: string]: unknown;
+            } | null;
+            /** Rule Version Ids */
+            rule_version_ids?: string[] | null;
+            /** Expected Draft Revision */
+            expected_draft_revision?: number | null;
+        };
         /** UserProfileResponse */
         UserProfileResponse: {
             /** Id */
@@ -1421,6 +2879,30 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /** VariablePreviewRequest */
+        VariablePreviewRequest: {
+            /** Case Id */
+            case_id?: string | null;
+            /** Override Variables */
+            override_variables?: {
+                [key: string]: unknown;
+            };
+            /** Expected Types */
+            expected_types?: {
+                [key: string]: string;
+            };
+        };
+        /** VariablePreviewResponse */
+        VariablePreviewResponse: {
+            /** Dataset Version Id */
+            dataset_version_id: string;
+            /** Is Immutable */
+            is_immutable: boolean;
+            /** All Valid */
+            all_valid: boolean;
+            /** Cases */
+            cases?: components["schemas"]["ResolvedCasePreview"][];
         };
     };
     responses: never;
@@ -2703,6 +4185,1386 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MockJobResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_datasets_api_v1_projects__project_id__datasets_get: {
+        parameters: {
+            query?: {
+                include_archived?: boolean;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_dataset_api_v1_projects__project_id__datasets_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DatasetCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_dataset_api_v1_datasets__dataset_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    archive_dataset_api_v1_datasets__dataset_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_dataset_api_v1_datasets__dataset_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DatasetUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_dataset_versions_api_v1_datasets__dataset_id__versions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetVersionResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_draft_variables_api_v1_datasets__dataset_id__draft_variables_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DatasetDraftVariablesUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetVersionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    publish_dataset_draft_api_v1_datasets__dataset_id__publish_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DatasetPublishRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetVersionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_new_draft_copy_on_write_api_v1_datasets__dataset_id__drafts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DatasetNewDraftRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetVersionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_dataset_cases_api_v1_datasets__dataset_id__cases_get: {
+        parameters: {
+            query?: {
+                version_id?: string | null;
+                lifecycle_status?: string | null;
+                business_domain?: string | null;
+                search?: string | null;
+                duplicates_only?: boolean;
+                sort_by?: string;
+                sort_dir?: string;
+                page?: number;
+                page_size?: number;
+            };
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestCasePageResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_test_case_api_v1_datasets__dataset_id__cases_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestCaseCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestCaseResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_test_case_api_v1_datasets__dataset_id__cases__case_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestCaseResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    archive_test_case_api_v1_datasets__dataset_id__cases__case_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestCaseResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_test_case_api_v1_datasets__dataset_id__cases__case_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestCaseUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestCaseResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_case_turns_api_v1_cases__case_id__turns_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestTurnResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_case_turn_api_v1_cases__case_id__turns_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestTurnInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestTurnResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_case_turn_api_v1_cases__case_id__turns__turn_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: string;
+                turn_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_case_turn_api_v1_cases__case_id__turns__turn_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: string;
+                turn_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestTurnUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestTurnResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_exact_duplicates_api_v1_dataset_versions__ver_id__duplicates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ver_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExactDuplicateGroupResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_import_template_api_v1_datasets_import_template_get: {
+        parameters: {
+            query?: {
+                format?: "xlsx" | "csv" | "json" | "jsonl";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_dataset_import_api_v1_datasets__dataset_id__import_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportPreviewResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    commit_dataset_import_api_v1_datasets__dataset_id__import_commit_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportCommitRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportCommitResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_dataset_version_api_v1_dataset_versions__ver_id__export_get: {
+        parameters: {
+            query?: {
+                format?: "xlsx" | "csv" | "json" | "jsonl";
+            };
+            header?: never;
+            path: {
+                ver_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_dataset_variables_api_v1_dataset_versions__ver_id__preview_variables_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ver_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VariablePreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VariablePreviewResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_documents_api_v1_projects__project_id__documents_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_document_api_v1_projects__project_id__documents_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DocumentCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_document_version_api_v1_documents__document_id__versions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DocumentVersionCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentVersionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_document_version_api_v1_document_versions__doc_version_id__revoke_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                doc_version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentVersionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_rules_api_v1_projects__project_id__rules_get: {
+        parameters: {
+            query?: {
+                include_inactive?: boolean;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleVersionResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_rule_version_api_v1_projects__project_id__rules_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleVersionCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleVersionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_rule_version_status_api_v1_rules__rule_version_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rule_version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleVersionStatusUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleVersionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_personas_api_v1_projects__project_id__personas_get: {
+        parameters: {
+            query?: {
+                include_archived?: boolean;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonaResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_persona_api_v1_projects__project_id__personas_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PersonaCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonaResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    archive_persona_api_v1_personas__persona_id__archive_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                persona_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonaResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_fixtures_api_v1_projects__project_id__fixtures_get: {
+        parameters: {
+            query?: {
+                include_archived?: boolean;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FixtureResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_fixture_api_v1_projects__project_id__fixtures_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FixtureCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FixtureResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    archive_fixture_api_v1_fixtures__fixture_id__archive_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fixture_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FixtureResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_suites_api_v1_projects__project_id__suites_get: {
+        parameters: {
+            query?: {
+                include_archived?: boolean;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuiteResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_suite_api_v1_projects__project_id__suites_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SuiteCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuiteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_suite_api_v1_suites__suite_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                suite_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SuiteUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuiteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resolve_suite_cases_api_v1_suites__suite_id__resolve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                suite_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SuiteResolveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuiteResolveResponse"];
                 };
             };
             /** @description Validation Error */

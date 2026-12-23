@@ -1,6 +1,35 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 const isProdPreview = process.env.E2E_PROD_PREVIEW === "1";
+
+function buildCustomXlsxBuffer(): Buffer {
+  if (process.env.E2E_CUSTOM_XLSX_PATH && fs.existsSync(process.env.E2E_CUSTOM_XLSX_PATH)) {
+    return fs.readFileSync(process.env.E2E_CUSTOM_XLSX_PATH);
+  }
+  const tmpFile = path.join(os.tmpdir(), `vieval_e2e_custom_${Date.now()}.xlsx`);
+  const repoRoot = path.resolve(process.cwd(), "..");
+  const pyCode = [
+    "import openpyxl, sys",
+    "wb = openpyxl.Workbook()",
+    "ws = wb.active",
+    "ws.title = 'custom_cases'",
+    "ws.append(['my_cid', 'my_title', 'my_seq', 'my_prompt', 'my_case_rules', 'my_status'])",
+    "ws.append(['TC-XLSX-1', 'Imported via XLSX visual mapper', 1, 'Hello from real XLSX', 'UNKNOWN-RULE@v1', 'ready'])",
+    "ws.append(['TC-XLSX-BAD', 'Invalid status row', 1, 'Should be dropped', '', 'invalid_state'])",
+    "wb.save(sys.argv[1])",
+  ].join("; ");
+  execFileSync("uv", ["run", "--no-sync", "python", "-c", pyCode, tmpFile], {
+    cwd: repoRoot,
+    stdio: "pipe",
+  });
+  const buf = fs.readFileSync(tmpFile);
+  fs.rmSync(tmpFile, { force: true });
+  return buf;
+}
 
 test("Phase 2.1 UI Kit: /dev/ui-kit availability matches build mode and makes zero external font requests", async ({
   page,
@@ -31,7 +60,7 @@ test("Phase 2.1 UI Kit: /dev/ui-kit availability matches build mode and makes ze
     await expect(page.getByTestId("dev-ui-kit-gallery")).toBeVisible();
     await expect(page.getByText(/Inter \+ IBM Plex Mono/)).toBeVisible();
 
-    const themeSelect = page.getByLabel("Giao diện");
+    const themeSelect = page.getByLabel("Giao diện", { exact: true });
     const options = await themeSelect.locator("option").evaluateAll((els) =>
       els.map((el) => (el as HTMLOptionElement).value),
     );
@@ -83,6 +112,7 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   page,
 }) => {
   test.skip(isProdPreview, "Full stack auth E2E runs against live dev+API stack");
+  test.setTimeout(120_000);
 
   const externalFontRequests: string[] = [];
   page.on("request", (req) => {
@@ -100,7 +130,7 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await page.goto("/");
   await expect(page.getByText("Đăng nhập vào workspace")).toBeVisible();
 
-  const themeSelect = page.getByLabel("Giao diện");
+  const themeSelect = page.getByLabel("Giao diện", { exact: true });
   const options = await themeSelect.locator("option").evaluateAll((els) =>
     els.map((el) => (el as HTMLOptionElement).value),
   );
@@ -329,6 +359,257 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await page.getByRole("button", { name: "Remove" }).click();
   await expect(page.getByText("No providers allowlisted for this project yet.")).toBeVisible();
   await page.keyboard.press("Escape");
+
+  // 8b) Phase 3.2 Mandatory No-code QA/QC E2E (NEVER opening Advanced JSON) + Separate JSON Parity Test (F06 / IA31-06)
+  await page.getByTestId("nav-datasets").click();
+  await page.getByTestId("open-create-dataset").click();
+  await page.fill('input[name="dataset_name"]', "E2E FoodGo Dataset");
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByText("E2E FoodGo Dataset").first()).toBeVisible();
+
+  // Configure Persona, Document & Rule, Dataset Default Persona + Nested/Null Variables via Recursive Visual Builder
+  await page.getByTestId("dataset-tab-variables").click();
+  await page.fill('input[name="persona_key"]', "qa_default_buyer");
+  await page.fill('input[name="persona_name"]', "QA Default Buyer");
+  await page.getByTestId("add-persona-attr-btn").click();
+  await page.getByTestId("persona-attrs-row-0-key").fill("tier");
+  await page.getByTestId("persona-attrs-row-0-value").fill("gold");
+  await page.getByTestId("create-persona-btn").click();
+  await expect(page.getByText("Persona version created")).toBeVisible();
+
+  await page.fill('input[name="doc_title"]', "Cancel Policy Doc");
+  await page.fill('input[name="rule_code"]', "R-P31");
+  await page.fill('input[name="rule_title"]', "Must confirm before cancel");
+  await page.getByTestId("create-doc-rule-btn").click();
+  await expect(page.getByText("R-P31 v1 (critical)")).toBeVisible();
+
+  // Select Dataset Default Persona & add Dataset Variables visually (string + null + nested object)
+  await page.getByLabel("Dataset Default Persona").selectOption({ index: 1 });
+  await page.getByTestId("add-dataset-var-btn").click();
+  await page.getByTestId("dataset-vars-row-0-key").fill("currency");
+  await page.getByTestId("dataset-vars-row-0-value").fill("VND");
+  await page.getByTestId("add-dataset-var-btn").click();
+  await page.getByTestId("dataset-vars-row-1-key").fill("optional_note");
+  await page.getByTestId("dataset-vars-row-1-type").selectOption("null");
+  await page.getByTestId("add-dataset-var-btn").click();
+  await page.getByTestId("dataset-vars-row-2-key").fill("meta");
+  await page.getByTestId("dataset-vars-row-2-type").selectOption("object");
+  await page.getByTestId("dataset-vars-row-2-add-nested-field").click();
+  await page.getByTestId("dataset-vars-row-2-obj-0-key").fill("channel");
+  await page.getByTestId("dataset-vars-row-2-obj-0-value").fill("app");
+  await page.getByTestId("save-dataset-vars-btn").click();
+  await expect(page.getByText("Dataset variables & default persona saved")).toBeVisible();
+
+  // Return to Cases tab & create a 10-turn test case purely via No-code Builder (F03, F05)
+  await page.getByTestId("dataset-tab-cases").click();
+  await page.getByTestId("open-create-case").click();
+  await page.fill('input[name="case_key"]', "TC-E2E-10T");
+  await page.fill('input[name="case_title"]', "Ten-turn No-code cancel check");
+  await page.getByTestId("case-rule-R-P31-v1").check();
+  await page.getByTestId("add-case-assertion-btn").click();
+  await page.getByTestId("case-asrt-0-field").fill("policy");
+  await page.getByTestId("case-asrt-0-value").fill("confirm");
+
+  // Use Scoped Placeholder Picker on Turn 1 and verify live resolved preview
+  await page.fill('textarea[name="turn_1_text"]', "Turn 1: Cancel order for");
+  await page.getByTestId("turn-1-placeholder-picker").selectOption("persona.tier");
+  await page.getByTestId("turn-1-placeholder-picker").selectOption("dataset.currency");
+  await expect(page.getByTestId("turn-1-resolved-preview")).toContainText("gold");
+  await expect(page.getByTestId("turn-1-resolved-preview")).toContainText("VND");
+  await page.fill('input[name="turn_1_expected"]', "Ask confirmation");
+  await page.getByTestId("add-assertion-turn-1").click();
+  await page.getByTestId("turn-1-asrt-0-value").fill("confirm");
+
+  // Add turns 2..10 visually
+  for (let t = 2; t <= 10; t++) {
+    await page.getByTestId("add-turn-btn").click();
+    await page.fill(`textarea[name="turn_${t}_text"]`, `Turn ${t}: follow-up synthetic step ${t}`);
+  }
+  await page.getByTestId("submit-create-case").click();
+  await expect(page.getByTestId("case-row-TC-E2E-10T")).toBeVisible();
+
+  // F04: Open saved draft case in full Visual Builder -> add/edit/duplicate/delete/reorder turns -> save -> reload -> verify persistence
+  await page.getByTestId("edit-case-TC-E2E-10T").click();
+  await expect(page.getByTestId("builder-turn-10")).toBeVisible();
+  await page.fill('input[name="case_title"]', "Ten-turn No-code Edited Persisted");
+  await page.getByTestId("add-turn-btn").click();
+  await page.fill('textarea[name="turn_11_text"]', "Turn 11: appended in Visual Edit");
+  await page.getByTestId("duplicate-turn-11").click();
+  await page.getByTestId("delete-turn-12").click();
+  await page.getByTestId("move-turn-11-up").click();
+  await page.getByTestId("submit-create-case").click();
+  await expect(page.getByText("Ten-turn No-code Edited Persisted")).toBeVisible();
+
+  // Full page reload to prove DB persistence
+  await page.reload();
+  await page.getByTestId("nav-datasets").click();
+  await expect(page.getByTestId("case-row-TC-E2E-10T")).toBeVisible();
+  await expect(page.getByText("Ten-turn No-code Edited Persisted")).toBeVisible();
+  await page.getByRole("button", { name: "Expand turns for TC-E2E-10T" }).click();
+  await expect(page.getByText("Turn 11: appended in Visual Edit")).toBeVisible();
+
+  // Visual Suite condition builder (turn_count >= 10)
+  await page.getByTestId("dataset-tab-suites").click();
+  await page.fill('input[name="suite_name"]', "Deep Multi-Turn Suite");
+  await page.getByTestId("add-suite-condition").click();
+  await page.getByLabel("Condition field 2").selectOption("turn_count");
+  await page.getByLabel("Condition operator 2").selectOption("gte");
+  await page.getByLabel("Condition value 2").fill("10");
+  await page.getByTestId("create-suite-btn").click();
+  await page.getByTestId("resolve-suite-Deep Multi-Turn Suite").click();
+  await expect(page.getByTestId("suite-resolve-result")).toContainText("TC-E2E-10T");
+
+  // F06: Visual Import Wizard with ACTUAL .xlsx custom column mapping + unresolved ref + invalid row
+  await page.getByTestId("dataset-tab-cases").click();
+  await page.getByTestId("open-import-modal").click();
+  const customXlsxBuf = buildCustomXlsxBuffer();
+  await page.getByTestId("import-file-input").setInputFiles({
+    name: "custom_mapped.xlsx",
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: customXlsxBuf,
+  });
+  await expect(page.getByLabel("Map column for external_case_key")).toBeVisible();
+  await page.getByLabel("Map column for external_case_key").selectOption("my_cid");
+  await page.getByLabel("Map column for title").selectOption("my_title");
+  await page.getByLabel("Map column for turn_index").selectOption("my_seq");
+  await page.getByLabel("Map column for input_payload").selectOption("my_prompt");
+  await page.getByLabel("Map column for case_rule_refs").selectOption("my_case_rules");
+  await page.getByLabel("Map column for lifecycle_status").selectOption("my_status");
+  await page.getByTestId("apply-column-mapping-btn").click();
+  // Unresolved ref UNKNOWN-RULE@v1 + invalid row TC-XLSX-BAD both reported
+  await expect(page.getByLabel("Resolve reference UNKNOWN-RULE@v1")).toBeVisible();
+  await page.getByLabel("Resolve reference UNKNOWN-RULE@v1").selectOption({ index: 1 });
+  await page.getByTestId("apply-ref-resolutions-btn").click();
+  await expect(page.getByTestId("import-preview-summary")).toContainText("1 valid");
+  await expect(page.getByTestId("import-preview-summary")).toContainText("1 invalid");
+  await page.getByTestId("confirm-import-commit").click();
+  await expect(page.getByTestId("case-row-TC-XLSX-1")).toBeVisible();
+  await expect(page.getByTestId("case-row-TC-XLSX-BAD")).toHaveCount(0);
+
+  // Publish immutable snapshot v1 and verify Copy-on-Write draft v2
+  await page.getByTestId("open-publish-dataset").click();
+  await page.getByTestId("confirm-publish-dataset").click();
+  await expect(page.getByText(/Immutable ·/)).toBeVisible();
+
+  // Export actual published v1 XLSX via browser download & re-import into a fresh dataset to verify full integrity
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("link", { name: /Export XLSX|Xuất XLSX/i }).click(),
+  ]);
+  const exportedPath = await download.path();
+  expect(exportedPath).toBeTruthy();
+  const exportedXlsxBuf = fs.readFileSync(exportedPath!);
+
+  // Create COW draft v2 on original dataset
+  await page.getByTestId("create-cow-draft").click();
+  await expect(page.getByText("v2 (draft)")).toBeVisible();
+
+  // Re-import exported XLSX into a fresh dataset & verify default persona + resolved context
+  await page.getByTestId("open-create-dataset").click();
+  await page.fill('input[name="dataset_name"]', "E2E Reimport Verify");
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByText("E2E Reimport Verify").first()).toBeVisible();
+  await page.getByTestId("open-import-modal").click();
+  await page.getByTestId("import-file-input").setInputFiles({
+    name: "reimport_v1.xlsx",
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: exportedXlsxBuf,
+  });
+  await expect(page.getByTestId("import-preview-summary")).toContainText("qa_default_buyer@v1");
+  await expect(page.getByTestId("import-preview-summary")).toContainText("2 valid");
+  await page.getByTestId("confirm-import-commit").click();
+  await expect(page.getByTestId("case-row-TC-E2E-10T")).toBeVisible();
+  await expect(page.getByTestId("case-row-TC-XLSX-1")).toBeVisible();
+
+  // Verify variable resolution on re-imported dataset restores BOTH default persona (gold) AND dataset variables (VND) with All Valid
+  await page.getByTestId("dataset-tab-variables").click();
+  await page.getByTestId("run-var-preview-btn").click();
+  const previewBox = page.getByTestId("var-preview-output");
+  await expect(previewBox).toContainText("All Valid");
+  await expect(previewBox).toContainText("gold");
+  await expect(previewBox).toContainText("VND");
+  await expect(previewBox).toContainText('"missing_variables": []');
+
+  // T02 Conflict UI verification: change currency -> USD, save, re-upload exported XLSX -> conflict box blocks commit until explicit policy chosen
+  await page.getByTestId("dataset-vars-row-0-value").fill("USD");
+  await page.getByTestId("save-dataset-vars-btn").click();
+  await expect(page.getByText("Dataset variables & default persona saved")).toBeVisible();
+  await page.getByTestId("dataset-tab-cases").click();
+  await page.getByTestId("open-import-modal").click();
+  await page.getByTestId("import-file-input").setInputFiles({
+    name: "reimport_conflict_v1.xlsx",
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: exportedXlsxBuf,
+  });
+  await expect(page.getByTestId("dataset-vars-conflict-box")).toBeVisible();
+  await expect(page.getByTestId("confirm-import-commit")).toBeDisabled();
+  await page.getByTestId("dataset-vars-policy-select").selectOption("overwrite_variables");
+  await expect(page.getByTestId("confirm-import-commit")).toBeEnabled();
+  await page.getByTestId("confirm-import-commit").click();
+  await page.getByTestId("dataset-tab-variables").click();
+  await page.getByTestId("run-var-preview-btn").click();
+  await expect(page.getByTestId("var-preview-output")).toContainText("VND");
+
+  // Separate Advanced JSON Parity Check (F02 / T03): null, nested assertion, exact whitespace keys, invalid JSON preservation
+  await page.getByTestId("dataset-tab-cases").click();
+  await page.getByTestId("open-create-case").click();
+  await page.getByTestId("case-mode-json").click();
+  const jsonBox = page.getByTestId("case-advanced-json-input");
+  const parityPayload = {
+    external_case_key: "TC-JSON-PARITY",
+    title: "Lossless JSON Parity",
+    lifecycle_status: "ready",
+    business_domain: "qa",
+    persona_id: null,
+    fixture_id: null,
+    variables: { optional: null, "account id ": "ACC-9", nested: { "label ": "VIP" } },
+    case_expected: {},
+    rule_version_ids: [],
+    turns: [
+      {
+        turn_index: 1,
+        input_type: "text",
+        input_payload: { text: "Parity turn 1" },
+        expected_behavior: "Check parity",
+        expected_output: { result: null },
+        structured_assertions: [{ type: "eq", field: "status", value: { ok: true } }],
+        preconditions: {},
+        rule_version_ids: [],
+      },
+    ],
+  };
+  await jsonBox.fill(JSON.stringify(parityPayload, null, 2));
+  await page.getByTestId("case-mode-nocode").click();
+  await expect(page.locator('input[name="case_title"]')).toHaveValue("Lossless JSON Parity");
+  await page.getByTestId("case-mode-json").click();
+  const roundTripped = JSON.parse(await jsonBox.inputValue());
+  expect(roundTripped.variables.optional).toBeNull();
+  expect(roundTripped.variables["account id "]).toBe("ACC-9");
+  expect(roundTripped.variables.nested["label "]).toBe("VIP");
+  expect(roundTripped.turns[0].expected_output.result).toBeNull();
+  expect(roundTripped.turns[0].structured_assertions[0].value).toEqual({ ok: true });
+
+  // Invalid JSON blocks mode switch & preserves broken text
+  await jsonBox.fill("{ invalid_json");
+  await page.getByTestId("case-mode-nocode").click();
+  await expect(page.getByTestId("case-builder-error")).toContainText("Invalid JSON syntax");
+  await expect(jsonBox).toHaveValue("{ invalid_json");
+
+  // Restore valid JSON and save
+  await jsonBox.fill(JSON.stringify(parityPayload, null, 2));
+  await page.getByTestId("submit-create-case").click();
+  await expect(page.getByTestId("case-row-TC-JSON-PARITY")).toBeVisible();
+
+  // Screenshot capture for audit evidence when E2E_SCREENSHOT_DIR is set
+  if (process.env.E2E_SCREENSHOT_DIR) {
+    await page.screenshot({
+      path: `${process.env.E2E_SCREENSHOT_DIR}/p32_datasets_workspace.png`,
+      fullPage: true,
+    });
+  }
+
+  // Return to Projects tab for archive verification
+  await page.getByTestId("nav-projects").click();
 
   // 9) Project Archive confirmation modal: cancel preserves project, confirm soft-archives (FH05/IA01)
   await page.getByRole("button", { name: "Actions for E2E FoodGo Edited" }).click();

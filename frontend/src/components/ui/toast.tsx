@@ -30,7 +30,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const pushToast = useCallback((toast: Omit<ToastMessage, "id">) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
+    setToasts((prev) => [...prev.slice(-2), { ...toast, id }]);
+    if (toast.tone !== "error") {
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+      }, 2500);
+    }
   }, []);
 
   return (
@@ -38,14 +43,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       <div
         aria-live="polite"
-        className="fixed right-4 bottom-4 z-50 flex w-80 flex-col gap-2"
+        className="pointer-events-none fixed bottom-4 left-1/2 z-50 flex w-80 -translate-x-1/2 flex-col gap-2"
       >
         {toasts.map((item) => (
           <div
             key={item.id}
             role={item.tone === "error" ? "alert" : "status"}
             className={cn(
-              "flex items-start justify-between gap-2 rounded-lg border p-3 text-xs shadow-md",
+              "pointer-events-auto flex items-start justify-between gap-2 rounded-lg border p-3 text-xs shadow-md",
               item.tone === "success" &&
                 "border-[var(--ve-verdict-pass-border)] bg-[var(--ve-verdict-pass-bg)] text-[var(--ve-verdict-pass-text)]",
               item.tone === "error" &&
