@@ -1,0 +1,2072 @@
+"""Phase 3 Datasets, Versions, TestCases, TestTurns, Import/Export & Variable Preview Router."""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import json
+import secrets
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Query, Response
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from vieval_backend.audit import record_audit_event
+from vieval_backend.deps import get_current_auth, get_db, get_owned_project, require_session_csrf
+from vieval_backend.errors import AppError
+from vieval_backend.models import (
+    Dataset,
+    DatasetImportPreview,
+    DatasetVersion,
+    Fixture,
+    Persona,
+    RuleVersion,
+    TestCase,
+    TestCaseRuleLink,
+    TestTurn,
+    User,
+    UserSession,
+)
+from vieval_backend.schemas import (
+    DatasetCreateRequest,
+    DatasetDraftVariablesUpdateRequest,
+    DatasetNewDraftRequest,
+    DatasetPublishRequest,
+    DatasetResponse,
+    DatasetUpdateRequest,
+    DatasetVersionResponse,
+    ExactDuplicateGroupResponse,
+    ImportCommitRequest,
+    ImportCommitResponse,
+    ImportFormatLiteral,
+    ImportPreviewCaseSummary,
+    ImportPreviewRequest,
+    ImportPreviewResponse,
+    ImportRowErrorResponse,
+    ResolvedCasePreview,
+    ResolvedTurnPreview,
+    TestCaseCreateRequest,
+    TestCasePageResponse,
+    TestCaseResponse,
+    TestCaseUpdateRequest,
+    TestTurnInput,
+    TestTurnResponse,
+    TestTurnUpdateRequest,
+    VariablePreviewRequest,
+    VariablePreviewResponse,
+)
+from vieval_core.dataset_export import export_dataset_cases
+from vieval_core.dataset_import import (
+    MAX_IMPORT_BYTES,
+    DatasetImportError,
+    generate_import_template,
+    parse_and_validate_import,
+)
+from vieval_core.dataset_variables import (
+    compute_case_input_fingerprint,
+    compute_dataset_content_hash,
+    resolve_placeholders,
+)
+
+router = APIRouter(tags=["datasets"])
+
+_PREVIEW_TOKEN_TTL_MINUTES = 15
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def _json_loads_dict(raw: str | None) -> dict[str, Any]:
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def _json_loads_list(raw: str | None) -> list[Any]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else []
+    except json.JSONDecodeError:
+        return []
+
+
+def _get_owned_dataset(db: Session, dataset_id: str, user: User) -> Dataset:
+    ds = db.get(Dataset, dataset_id)
+    if ds is None:
+        raise AppError(status_code=404, code="DATASET_NOT_FOUND", message="Dataset not found.")
+    get_owned_project(ds.project_id, db, user)
+    return ds
+
+
+def _get_owned_dataset_version(
+    db: Session, version_id: str, user: User
+) -> tuple[Dataset, DatasetVersion]:
+    dv = db.get(DatasetVersion, version_id)
+    if dv is None:
+        raise AppError(
+            status_code=404,
+            code="DATASET_VERSION_NOT_FOUND",
+            message="Dataset version not found.",
+        )
+    ds = _get_owned_dataset(db, dv.dataset_id, user)
+    return ds, dv
+
+
+def _ensure_mutable_draft(dv: DatasetVersion) -> None:
+    if dv.is_immutable or dv.status != "draft":
+        raise AppError(
+            status_code=409,
+            code="DATASET_VERSION_IMMUTABLE",
+            message="Published dataset versions are immutable and cannot be modified.",
+        )
+
+
+def _bump_draft_revision_occ(
+    db: Session,
+    dv: DatasetVersion,
+    expected_revision: int | None = None,
+) -> int:
+    """Atomically increment draft_revision with OCC check (P3.02, P3.13)."""
+    _ensure_mutable_draft(dv)
+    target_rev = expected_revision if expected_revision is not None else dv.draft_revision
+    res = db.execute(
+        update(DatasetVersion)
+        .where(
+            DatasetVersion.id == dv.id,
+            DatasetVersion.status == "draft",
+            DatasetVersion.is_immutable.is_(False),
+            DatasetVersion.draft_revision == target_rev,
+        )
+        .values(draft_revision=DatasetVersion.draft_revision + 1, updated_at=_utcnow())
+    )
+    if res.rowcount != 1:  # type: ignore[attr-defined]
+        raise AppError(
+            status_code=409,
+            code="DRAFT_REVISION_CONFLICT",
+            message="Draft revision changed concurrently or version is no longer mutable.",
+        )
+    db.flush()
+    db.refresh(dv)
+    return dv.draft_revision
+
+
+def _validate_case_references(
+    db: Session,
+    *,
+    project_id: str,
+    persona_id: str | None,
+    fixture_id: str | None,
+    rule_version_ids: list[str],
+) -> None:
+    if persona_id is not None:
+        persona = db.get(Persona, persona_id)
+        if persona is None:
+            raise AppError(status_code=404, code="PERSONA_NOT_FOUND", message="Persona not found.")
+        if persona.project_id != project_id:
+            raise AppError(
+                status_code=403,
+                code="CROSS_PROJECT_REFERENCE_FORBIDDEN",
+                message="Persona belongs to another project.",
+            )
+        if persona.status != "active":
+            raise AppError(
+                status_code=400,
+                code="ARCHIVED_REFERENCE_FORBIDDEN",
+                message="Cannot reference an archived persona in a draft case.",
+            )
+
+    if fixture_id is not None:
+        fixture = db.get(Fixture, fixture_id)
+        if fixture is None:
+            raise AppError(status_code=404, code="FIXTURE_NOT_FOUND", message="Fixture not found.")
+        if fixture.project_id != project_id:
+            raise AppError(
+                status_code=403,
+                code="CROSS_PROJECT_REFERENCE_FORBIDDEN",
+                message="Fixture belongs to another project.",
+            )
+        if fixture.status != "active":
+            raise AppError(
+                status_code=400,
+                code="ARCHIVED_REFERENCE_FORBIDDEN",
+                message="Cannot reference an archived fixture in a draft case.",
+            )
+
+    if rule_version_ids:
+        unique_rids = list(dict.fromkeys(rule_version_ids))
+        rules = (
+            db.execute(select(RuleVersion).where(RuleVersion.id.in_(unique_rids))).scalars().all()
+        )
+        found = {r.id: r for r in rules}
+        for rid in unique_rids:
+            rv = found.get(rid)
+            if rv is None:
+                raise AppError(
+                    status_code=404,
+                    code="RULE_VERSION_NOT_FOUND",
+                    message="Referenced rule version not found.",
+                )
+            if rv.project_id != project_id:
+                raise AppError(
+                    status_code=403,
+                    code="CROSS_PROJECT_REFERENCE_FORBIDDEN",
+                    message="Rule version belongs to another project.",
+                )
+            if not rv.is_active:
+                raise AppError(
+                    status_code=400,
+                    code="INACTIVE_RULE_REFERENCE_FORBIDDEN",
+                    message="Cannot bind an inactive/revoked rule version.",
+                )
+
+
+def _turn_to_response(turn: TestTurn) -> TestTurnResponse:
+    in_type = "json" if turn.input_type == "json" else "text"
+    return TestTurnResponse(
+        id=turn.id,
+        test_case_id=turn.test_case_id,
+        turn_index=turn.turn_index,
+        input_type=in_type,  # type: ignore[arg-type]
+        input_payload=_json_loads_dict(turn.input_payload_json),
+        expected_behavior=turn.expected_behavior,
+        expected_output=_json_loads_dict(turn.expected_output_json)
+        if turn.expected_output_json
+        else None,
+        structured_assertions=_json_loads_list(turn.structured_assertions_json),
+        preconditions=_json_loads_dict(turn.preconditions_json),
+        rule_version_ids=[str(x) for x in _json_loads_list(turn.rule_version_ids_json)],
+        created_at=turn.created_at,
+        updated_at=turn.updated_at,
+    )
+
+
+def _cases_to_responses(
+    db: Session,
+    cases: list[TestCase],
+    *,
+    duplicate_fingerprints: set[str] | None = None,
+) -> list[TestCaseResponse]:
+    if not cases:
+        return []
+    case_ids = [c.id for c in cases]
+    turns_rows = (
+        db.execute(
+            select(TestTurn)
+            .where(TestTurn.test_case_id.in_(case_ids))
+            .order_by(TestTurn.test_case_id.asc(), TestTurn.turn_index.asc())
+        )
+        .scalars()
+        .all()
+    )
+    turns_by_case: dict[str, list[TestTurnResponse]] = {}
+    for t in turns_rows:
+        turns_by_case.setdefault(t.test_case_id, []).append(_turn_to_response(t))
+
+    links_rows = db.execute(
+        select(TestCaseRuleLink.test_case_id, TestCaseRuleLink.rule_version_id).where(
+            TestCaseRuleLink.test_case_id.in_(case_ids)
+        )
+    ).all()
+    rules_by_case: dict[str, list[str]] = {}
+    for cid, rid in links_rows:
+        rules_by_case.setdefault(cid, []).append(rid)
+
+    dup_fps = duplicate_fingerprints or set()
+    out: list[TestCaseResponse] = []
+    for c in cases:
+        status = (
+            c.lifecycle_status if c.lifecycle_status in ("draft", "ready", "archived") else "draft"
+        )
+        out.append(
+            TestCaseResponse(
+                id=c.id,
+                dataset_version_id=c.dataset_version_id,
+                external_case_key=c.external_case_key,
+                title=c.title,
+                lifecycle_status=status,  # type: ignore[arg-type]
+                business_domain=c.business_domain,
+                persona_id=c.persona_id,
+                fixture_id=c.fixture_id,
+                variables=_json_loads_dict(c.variables_json),
+                case_expected=_json_loads_dict(c.case_expected_json),
+                rule_version_ids=rules_by_case.get(c.id, []),
+                input_fingerprint=c.input_fingerprint,
+                is_exact_duplicate=bool(c.input_fingerprint and c.input_fingerprint in dup_fps),
+                turns=turns_by_case.get(c.id, []),
+                created_at=c.created_at,
+                updated_at=c.updated_at,
+            )
+        )
+    return out
+
+
+def _get_duplicate_fingerprints(db: Session, dataset_version_id: str) -> set[str]:
+    rows = db.execute(
+        select(TestCase.input_fingerprint)
+        .where(
+            TestCase.dataset_version_id == dataset_version_id,
+            TestCase.input_fingerprint != "",
+        )
+        .group_by(TestCase.input_fingerprint)
+        .having(func.count(TestCase.id) > 1)
+    ).all()
+    return {str(r[0]) for r in rows}
+
+
+def _dataset_to_response(db: Session, ds: Dataset) -> DatasetResponse:
+    draft_count = 0
+    if ds.current_draft_version_id:
+        draft_count = (
+            db.execute(
+                select(func.count(TestCase.id)).where(
+                    TestCase.dataset_version_id == ds.current_draft_version_id
+                )
+            ).scalar()
+            or 0
+        )
+    pub_count = (
+        db.execute(
+            select(func.count(DatasetVersion.id)).where(
+                DatasetVersion.dataset_id == ds.id,
+                DatasetVersion.status == "published",
+            )
+        ).scalar()
+        or 0
+    )
+    return DatasetResponse(
+        id=ds.id,
+        project_id=ds.project_id,
+        name=ds.name,
+        description=ds.description,
+        status=ds.status,
+        current_draft_version_id=ds.current_draft_version_id,
+        latest_published_version_id=ds.latest_published_version_id,
+        draft_case_count=int(draft_count),
+        published_version_count=int(pub_count),
+        created_at=ds.created_at,
+        updated_at=ds.updated_at,
+    )
+
+
+def _version_to_response(db: Session, dv: DatasetVersion) -> DatasetVersionResponse:
+    total_cases = (
+        db.execute(
+            select(func.count(TestCase.id)).where(TestCase.dataset_version_id == dv.id)
+        ).scalar()
+        or 0
+    )
+    ready_cases = (
+        db.execute(
+            select(func.count(TestCase.id)).where(
+                TestCase.dataset_version_id == dv.id,
+                TestCase.lifecycle_status == "ready",
+            )
+        ).scalar()
+        or 0
+    )
+    st = "published" if dv.status == "published" else "draft"
+    return DatasetVersionResponse(
+        id=dv.id,
+        dataset_id=dv.dataset_id,
+        version_number=dv.version_number,
+        status=st,  # type: ignore[arg-type]
+        is_immutable=dv.is_immutable,
+        draft_revision=dv.draft_revision,
+        variables=_json_loads_dict(dv.variables_json),
+        frozen_refs=_json_loads_dict(dv.frozen_refs_json) if dv.frozen_refs_json else None,
+        content_hash=dv.content_hash,
+        parent_version_id=dv.parent_version_id,
+        case_count=int(total_cases),
+        ready_case_count=int(ready_cases),
+        published_at=dv.published_at,
+        created_at=dv.created_at,
+        updated_at=dv.updated_at,
+    )
+
+
+def _recompute_case_fingerprint(db: Session, case: TestCase) -> None:
+    turns = (
+        db.execute(
+            select(TestTurn)
+            .where(TestTurn.test_case_id == case.id)
+            .order_by(TestTurn.turn_index.asc())
+        )
+        .scalars()
+        .all()
+    )
+    case.input_fingerprint = compute_case_input_fingerprint(
+        [
+            {
+                "turn_index": t.turn_index,
+                "input_type": t.input_type,
+                "input_payload": _json_loads_dict(t.input_payload_json),
+            }
+            for t in turns
+        ]
+    )
+
+
+# --- Dataset CRUD & Archive (P3.02) ---
+
+
+@router.get("/projects/{project_id}/datasets", response_model=list[DatasetResponse])
+def list_datasets(
+    project_id: str,
+    auth: Annotated[tuple[User, UserSession], Depends(get_current_auth)],
+    db: Annotated[Session, Depends(get_db)],
+    include_archived: bool = False,
+) -> list[DatasetResponse]:
+    user, _ = auth
+    get_owned_project(project_id, db, user)
+    stmt = select(Dataset).where(Dataset.project_id == project_id)
+    if not include_archived:
+        stmt = stmt.where(Dataset.status == "active")
+    rows = db.execute(stmt.order_by(Dataset.created_at.desc())).scalars().all()
+    return [_dataset_to_response(db, ds) for ds in rows]
+
+
+@router.post("/projects/{project_id}/datasets", response_model=DatasetResponse, status_code=201)
+def create_dataset(
+    project_id: str,
+    payload: DatasetCreateRequest,
+    auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
+    db: Annotated[Session, Depends(get_db)],
+) -> DatasetResponse:
+    user, _ = auth
+    get_owned_project(project_id, db, user)
+    ds = Dataset(
+        project_id=project_id,
+        name=payload.name.strip(),
+        description=payload.description,
+        created_by=user.id,
+    )
+    db.add(ds)
+    db.flush()
+
+    draft = DatasetVersion(
+        dataset_id=ds.id,
+        version_number=1,
+        status="draft",
+        is_immutable=False,
+        draft_revision=1,
+        variables_json=json.dumps(payload.variables, sort_keys=True, ensure_ascii=False),
+        created_by=user.id,
+    )
+    db.add(draft)
+    db.flush()
+    ds.current_draft_version_id = draft.id
+
+    record_audit_event(
+        db,
+        actor_user_id=user.id,
+        project_id=project_id,
+        entity_type="dataset",
+        entity_id=ds.id,
+        action="create",
+        summary={"name": ds.name, "initial_draft_version_id": draft.id},
+    )
+    db.commit()
+    db.refresh(ds)
+    return _dataset_to_response(db, ds)
+
+
+@router.get("/datasets/{dataset_id}", response_model=DatasetResponse)
+def get_dataset(
+    dataset_id: str,
+    auth: Annotated[tuple[User, UserSession], Depends(get_current_auth)],
+    db: Annotated[Session, Depends(get_db)],
+) -> DatasetResponse:
+    user, _ = auth
+    ds = _get_owned_dataset(db, dataset_id, user)
+    return _dataset_to_response(db, ds)
+
+
+@router.patch("/datasets/{dataset_id}", response_model=DatasetResponse)
+def update_dataset(
+    dataset_id: str,
+    payload: DatasetUpdateRequest,
+    auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
+    db: Annotated[Session, Depends(get_db)],
+) -> DatasetResponse:
+    user, _ = auth
+    ds = _get_owned_dataset(db, dataset_id, user)
+    if payload.name is not None:
+        ds.name = payload.name.strip()
+    if payload.description is not None:
+        ds.description = payload.description
+    record_audit_event(
+        db,
+        actor_user_id=user.id,
+        project_id=ds.project_id,
+        entity_type="dataset",
+        entity_id=ds.id,
+        action="update",
+        summary={"name": ds.name},
+    )
+    db.commit()
+    db.refresh(ds)
+    return _dataset_to_response(db, ds)
+
+
+@router.delete("/datasets/{dataset_id}", response_model=DatasetResponse)
+def archive_dataset(
+    dataset_id: str,
+    auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
+    db: Annotated[Session, Depends(get_db)],
+) -> DatasetResponse:
+    user, _ = auth
+    ds = _get_owned_dataset(db, dataset_id, user)
+    ds.status = "archived"
+    record_audit_event(
+        db,
+        actor_user_id=user.id,
+        project_id=ds.project_id,
+        entity_type="dataset",
+        entity_id=ds.id,
+        action="archive",
+        summary={"name": ds.name},
+    )
+    db.commit()
+    db.refresh(ds)
+    return _dataset_to_response(db, ds)
+
+
+# --- Dataset Versions, Publish Immutable Snapshot, Copy-on-Write New Draft (P3.02) ---
+
+
+@router.get("/datasets/{dataset_id}/versions", response_model=list[DatasetVersionResponse])
+def list_dataset_versions(
+    dataset_id: str,
+    auth: Annotated[tuple[User, UserSession], Depends(get_current_auth)],
+    db: Annotated[Session, Depends(get_db)],
+) -> list[DatasetVersionResponse]:
+    user, _ = auth
+    ds = _get_owned_dataset(db, dataset_id, user)
+    versions = (
+        db.execute(
+            select(DatasetVersion)
+            .where(DatasetVersion.dataset_id == ds.id)
+            .order_by(DatasetVersion.version_number.desc())
+        )
+        .scalars()
+        .all()
+    )
+    return [_version_to_response(db, v) for v in versions]
+
+
+@router.patch("/datasets/{dataset_id}/draft/variables", response_model=DatasetVersionResponse)
+def update_draft_variables(
+    dataset_id: str,
+    payload: DatasetDraftVariablesUpdateRequest,
+    auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
+    db: Annotated[Session, Depends(get_db)],
+) -> DatasetVersionResponse:
+    user, _ = auth
+    ds = _get_owned_dataset(db, dataset_id, user)
+    if not ds.current_draft_version_id:
+        raise AppError(
+            status_code=409,
+            code="NO_ACTIVE_DRAFT",
+            message="Dataset has no active draft; create a new draft first.",
+        )
+    dv = db.get(DatasetVersion, ds.current_draft_version_id)
+    assert dv is not None
+    _bump_draft_revision_occ(db, dv, expected_revision=payload.expected_draft_revision)
+    dv.variables_json = json.dumps(payload.variables, sort_keys=True, ensure_ascii=False)
+    record_audit_event(
+        db,
+        actor_user_id=user.id,
+        project_id=ds.project_id,
+        entity_type="dataset_version",
+        entity_id=dv.id,
+        action="update_variables",
+        summary={"draft_revision": dv.draft_revision, "var_count": len(payload.variables)},
+    )
+    db.commit()
+    db.refresh(dv)
+    return _version_to_response(db, dv)
+
+
+@router.post("/datasets/{dataset_id}/publish", response_model=DatasetVersionResponse)
+def publish_dataset_draft(
+    dataset_id: str,
+    payload: DatasetPublishRequest,
+    auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
+    db: Annotated[Session, Depends(get_db)],
+) -> DatasetVersionResponse:
+    user, _ = auth
+    ds = _get_owned_dataset(db, dataset_id, user)
+    if not ds.current_draft_version_id:
+        raise AppError(
+            status_code=409,
+            code="NO_ACTIVE_DRAFT",
+            message="Dataset has no active draft to publish.",
+        )
+    dv = db.get(DatasetVersion, ds.current_draft_version_id)
+    assert dv is not None
+    _ensure_mutable_draft(dv)
+    if (
+        payload.expected_draft_revision is not None
+        and dv.draft_revision != payload.expected_draft_revision
+    ):
+        raise AppError(
+            status_code=409,
+            code="DRAFT_REVISION_CONFLICT",
+            message="Draft revision changed before publish.",
+        )
+
+    cases = (
+        db.execute(
+            select(TestCase)
+            .where(TestCase.dataset_version_id == dv.id)
+            .order_by(TestCase.external_case_key.asc())
+        )
+        .scalars()
+        .all()
+    )
+    if not cases:
+        raise AppError(
+            status_code=400,
+            code="DATASET_EMPTY_FOR_PUBLISH",
+            message="Cannot publish an empty dataset draft.",
+        )
+
+    case_responses = _cases_to_responses(db, list(cases))
+
+    # Freeze all referenced personas, fixtures, and rule_versions into immutable snapshot
+    persona_ids = {c.persona_id for c in cases if c.persona_id}
+    fixture_ids = {c.fixture_id for c in cases if c.fixture_id}
+    rule_ids: set[str] = set()
+    for cr in case_responses:
+        rule_ids.update(cr.rule_version_ids)
+        for tr in cr.turns:
+            rule_ids.update(tr.rule_version_ids)
+
+    frozen_personas: dict[str, Any] = {}
+    if persona_ids:
+        for p in db.execute(select(Persona).where(Persona.id.in_(persona_ids))).scalars().all():
+            frozen_personas[p.id] = {
+                "id": p.id,
+                "persona_key": p.persona_key,
+                "name": p.name,
+                "version_number": p.version_number,
+                "attributes": _json_loads_dict(p.attributes_json),
+            }
+
+    frozen_fixtures: dict[str, Any] = {}
+    if fixture_ids:
+        for f in db.execute(select(Fixture).where(Fixture.id.in_(fixture_ids))).scalars().all():
+            frozen_fixtures[f.id] = {
+                "id": f.id,
+                "fixture_key": f.fixture_key,
+                "name": f.name,
+                "version_number": f.version_number,
+                "setup_spec": _json_loads_dict(f.setup_spec_json),
+                "teardown_spec": _json_loads_dict(f.teardown_spec_json),
+                "manual_instructions": f.manual_instructions,
+                "capabilities": _json_loads_dict(f.capabilities_json),
+            }
+
+    frozen_rules: dict[str, Any] = {}
+    if rule_ids:
+        for rv in (
+            db.execute(select(RuleVersion).where(RuleVersion.id.in_(rule_ids))).scalars().all()
+        ):
+            frozen_rules[rv.id] = {
+                "id": rv.id,
+                "document_version_id": rv.document_version_id,
+                "rule_code": rv.rule_code,
+                "version_number": rv.version_number,
+                "title": rv.title,
+                "severity": rv.severity,
+            }
+
+    frozen_refs = {
+        "personas": frozen_personas,
+        "fixtures": frozen_fixtures,
+        "rules": frozen_rules,
+    }
+    cases_canonical = [
+        {
+            "id": cr.id,
+            "external_case_key": cr.external_case_key,
+            "title": cr.title,
+            "lifecycle_status": cr.lifecycle_status,
+            "business_domain": cr.business_domain,
+            "persona_id": cr.persona_id,
+            "fixture_id": cr.fixture_id,
+            "variables": cr.variables,
+            "case_expected": cr.case_expected,
+            "rule_version_ids": sorted(cr.rule_version_ids),
+            "input_fingerprint": cr.input_fingerprint,
+            "turns": [
+                {
+                    "turn_index": tr.turn_index,
+                    "input_type": tr.input_type,
+                    "input_payload": tr.input_payload,
+                    "expected_behavior": tr.expected_behavior,
+                    "expected_output": tr.expected_output,
+                    "structured_assertions": tr.structured_assertions,
+                    "preconditions": tr.preconditions,
+                    "rule_version_ids": sorted(tr.rule_version_ids),
+                }
+                for tr in cr.turns
+            ],
+        }
+        for cr in case_responses
+    ]
+    ds_vars = _json_loads_dict(dv.variables_json)
+    content_hash = compute_dataset_content_hash(
+        cases_canonical,
+        dataset_variables=ds_vars,
+        frozen_refs=frozen_refs,
+    )
+
+    now = _utcnow()
+    res = db.execute(
+        update(DatasetVersion)
+        .where(
+            DatasetVersion.id == dv.id,
+            DatasetVersion.status == "draft",
+            DatasetVersion.is_immutable.is_(False),
+            DatasetVersion.draft_revision == dv.draft_revision,
+        )
+        .values(
+            status="published",
+            is_immutable=True,
+            frozen_refs_json=json.dumps(frozen_refs, sort_keys=True, ensure_ascii=False),
+            content_hash=content_hash,
+            published_at=now,
+            updated_at=now,
+        )
+    )
+    if res.rowcount != 1:  # type: ignore[attr-defined]
+        raise AppError(
+            status_code=409,
+            code="DRAFT_REVISION_CONFLICT",
+            message="Draft modified concurrently during publish.",
+        )
+
+    ds.latest_published_version_id = dv.id
+    ds.current_draft_version_id = None
+    record_audit_event(
+        db,
+        actor_user_id=user.id,
+        project_id=ds.project_id,
+        entity_type="dataset_version",
+        entity_id=dv.id,
+        action="publish",
+        summary={
+            "dataset_id": ds.id,
+            "version_number": dv.version_number,
+            "content_hash": content_hash,
+            "case_count": len(cases),
+        },
+    )
+    db.commit()
+    db.refresh(dv)
+    return _version_to_response(db, dv)
+
+
+@router.post(
+    "/datasets/{dataset_id}/drafts", response_model=DatasetVersionResponse, status_code=201
+)
+def create_new_draft_copy_on_write(
+    dataset_id: str,
+    payload: DatasetNewDraftRequest,
+    auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
+    db: Annotated[Session, Depends(get_db)],
+) -> DatasetVersionResponse:
+    """Create a new mutable Draft by copy-on-write cloning an existing published version (P3.02)."""
+    user, _ = auth
+    ds = _get_owned_dataset(db, dataset_id, user)
+    if ds.current_draft_version_id is not None:
+        raise AppError(
+            status_code=409,
+            code="DRAFT_ALREADY_EXISTS",
+            message="Dataset already has an active draft version.",
+        )
+
+    source_id = payload.source_version_id or ds.latest_published_version_id
+    source_ver: DatasetVersion | None = None
+    if source_id:
+        source_ver = db.get(DatasetVersion, source_id)
+        if source_ver is None or source_ver.dataset_id != ds.id:
+            raise AppError(
+                status_code=404,
+                code="DATASET_VERSION_NOT_FOUND",
+                message="Source dataset version not found.",
+            )
+
+    max_ver = (
+        db.execute(
+            select(func.max(DatasetVersion.version_number)).where(
+                DatasetVersion.dataset_id == ds.id
+            )
+        ).scalar()
+        or 0
+    )
+    new_draft = DatasetVersion(
+        dataset_id=ds.id,
+        version_number=max_ver + 1,
+        status="draft",
+        is_immutable=False,
+        draft_revision=1,
+        variables_json=source_ver.variables_json if source_ver else "{}",
+        parent_version_id=source_ver.id if source_ver else None,
+        created_by=user.id,
+    )
+    db.add(new_draft)
+    db.flush()
+
+    if source_ver is not None:
+        src_cases = (
+            db.execute(
+                select(TestCase)
+                .where(TestCase.dataset_version_id == source_ver.id)
+                .order_by(TestCase.external_case_key.asc())
+            )
+            .scalars()
+            .all()
+        )
+        src_case_ids = [c.id for c in src_cases]
+        turns_by_src: dict[str, list[TestTurn]] = {}
+        rules_by_src: dict[str, list[str]] = {}
+        if src_case_ids:
+            for t in (
+                db.execute(
+                    select(TestTurn)
+                    .where(TestTurn.test_case_id.in_(src_case_ids))
+                    .order_by(TestTurn.turn_index.asc())
+                )
+                .scalars()
+                .all()
+            ):
+                turns_by_src.setdefault(t.test_case_id, []).append(t)
+            for cid, rid in db.execute(
+                select(TestCaseRuleLink.test_case_id, TestCaseRuleLink.rule_version_id).where(
+                    TestCaseRuleLink.test_case_id.in_(src_case_ids)
+                )
+            ).all():
+                rules_by_src.setdefault(cid, []).append(rid)
+
+        for sc in src_cases:
+            cloned_case = TestCase(
+                dataset_version_id=new_draft.id,
+                external_case_key=sc.external_case_key,
+                title=sc.title,
+                lifecycle_status=sc.lifecycle_status,
+                business_domain=sc.business_domain,
+                persona_id=sc.persona_id,
+                fixture_id=sc.fixture_id,
+                variables_json=sc.variables_json,
+                case_expected_json=sc.case_expected_json,
+                input_fingerprint=sc.input_fingerprint,
+            )
+            db.add(cloned_case)
+            db.flush()
+            for st in turns_by_src.get(sc.id, []):
+                db.add(
+                    TestTurn(
+                        test_case_id=cloned_case.id,
+                        turn_index=st.turn_index,
+                        input_type=st.input_type,
+                        input_payload_json=st.input_payload_json,
+                        expected_behavior=st.expected_behavior,
+                        expected_output_json=st.expected_output_json,
+                        structured_assertions_json=st.structured_assertions_json,
+                        preconditions_json=st.preconditions_json,
+                        rule_version_ids_json=st.rule_version_ids_json,
+                    )
+                )
+            for rid in rules_by_src.get(sc.id, []):
+                db.add(TestCaseRuleLink(test_case_id=cloned_case.id, rule_version_id=rid))
+
+    ds.current_draft_version_id = new_draft.id
+    record_audit_event(
+        db,
+        actor_user_id=user.id,
+        project_id=ds.project_id,
+        entity_type="dataset_version",
+        entity_id=new_draft.id,
+        action="create_draft_cow",
+        summary={
+            "dataset_id": ds.id,
+            "version_number": new_draft.version_number,
+            "parent_version_id": new_draft.parent_version_id,
+        },
+    )
+    db.commit()
+    db.refresh(new_draft)
+    return _version_to_response(db, new_draft)
+
+
+# --- Test Cases CRUD & Grid Listing (P3.03-04) ---
+
+
+@router.get("/datasets/{dataset_id}/cases", response_model=TestCasePageResponse)
+def list_dataset_cases(
+    dataset_id: str,
+    auth: Annotated[tuple[User, UserSession], Depends(get_current_auth)],
+    db: Annotated[Session, Depends(get_db)],
+    version_id: str | None = None,
+    lifecycle_status: str | None = None,
+    business_domain: str | None = None,
+    search: str | None = None,
+    duplicates_only: bool = False,
+    sort_by: str = "external_case_key",
+    sort_dir: str = "asc",
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=1000),
+) -> TestCasePageResponse:
+    user, _ = auth
+    ds = _get_owned_dataset(db, dataset_id, user)
+    target_ver_id = version_id or ds.current_draft_version_id or ds.latest_published_version_id
+    if not target_ver_id:
+        raise AppError(
+            status_code=404,
+            code="DATASET_VERSION_NOT_FOUND",
+            message="Dataset has no available version.",
+        )
+    dv = db.get(DatasetVersion, target_ver_id)
+    if dv is None or dv.dataset_id != ds.id:
+        raise AppError(
+            status_code=404,
+            code="DATASET_VERSION_NOT_FOUND",
+            message="Dataset version not found for this dataset.",
+        )
+
+    dup_fps = _get_duplicate_fingerprints(db, dv.id)
+    stmt = select(TestCase).where(TestCase.dataset_version_id == dv.id)
+
+    if lifecycle_status and lifecycle_status != "all":
+        stmt = stmt.where(TestCase.lifecycle_status == lifecycle_status)
+    if business_domain:
+        stmt = stmt.where(TestCase.business_domain == business_domain)
+    if search and search.strip():
+        like = f"%{search.strip()}%"
+        stmt = stmt.where(
+            or_(
+                TestCase.external_case_key.ilike(like),
+                TestCase.title.ilike(like),
+                TestCase.business_domain.ilike(like),
+            )
+        )
+    if duplicates_only:
+        if dup_fps:
+            stmt = stmt.where(TestCase.input_fingerprint.in_(dup_fps))
+        else:
+            return TestCasePageResponse(
+                items=[],
+                total=0,
+                page=page,
+                page_size=page_size,
+                dataset_version_id=dv.id,
+                draft_revision=dv.draft_revision,
+                is_immutable=dv.is_immutable,
+            )
+
+    total = db.execute(select(func.count()).select_from(stmt.subquery())).scalar() or 0
+
+    sort_col_map = {
+        "external_case_key": TestCase.external_case_key,
+        "title": TestCase.title,
+        "lifecycle_status": TestCase.lifecycle_status,
+        "business_domain": TestCase.business_domain,
+        "updated_at": TestCase.updated_at,
+    }
+    sort_col = sort_col_map.get(sort_by, TestCase.external_case_key)
+    order_expr = sort_col.desc() if sort_dir.lower() == "desc" else sort_col.asc()
+
+    rows = (
+        db.execute(stmt.order_by(order_expr).offset((page - 1) * page_size).limit(page_size))
+        .scalars()
+        .all()
+    )
+    return TestCasePageResponse(
+        items=_cases_to_responses(db, list(rows), duplicate_fingerprints=dup_fps),
+        total=int(total),
+        page=page,
+        page_size=page_size,
+        dataset_version_id=dv.id,
+        draft_revision=dv.draft_revision,
+        is_immutable=dv.is_immutable,
+    )
+
+
+@router.post("/datasets/{dataset_id}/cases", response_model=TestCaseResponse, status_code=201)
+def create_test_case(
+    dataset_id: str,
+    payload: TestCaseCreateRequest,
+    auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
+    db: Annotated[Session, Depends(get_db)],
+) -> TestCaseResponse:
+    user, _ = auth
+    ds = _get_owned_dataset(db, dataset_id, user)
+    if not ds.current_draft_version_id:
+        raise AppError(
+            status_code=409,
+            code="DATASET_VERSION_IMMUTABLE",
+            message="Dataset has no active draft; create a new draft before adding cases.",
+        )
+    dv = db.get(DatasetVersion, ds.current_draft_version_id)
+    assert dv is not None
+    _bump_draft_revision_occ(db, dv, expected_revision=payload.expected_draft_revision)
+
+    seen_turn_indices: set[int] = set()
+    all_rule_ids = list(payload.rule_version_ids)
+    for t in payload.turns:
+        if t.turn_index in seen_turn_indices:
+            raise AppError(
+                status_code=400,
+                code="DUPLICATE_TURN_INDEX",
+                message=f"Duplicate turn_index {t.turn_index}.",
+            )
+        seen_turn_indices.add(t.turn_index)
+        all_rule_ids.extend(t.rule_version_ids)
+
+    _validate_case_references(
+        db,
+        project_id=ds.project_id,
+        persona_id=payload.persona_id,
+        fixture_id=payload.fixture_id,
+        rule_version_ids=all_rule_ids,
+    )
+
+    ordered_turns = sorted(payload.turns, key=lambda item: item.turn_index)
+    fp = compute_case_input_fingerprint([t.model_dump() for t in ordered_turns])
+    case = TestCase(
+        dataset_version_id=dv.id,
+        external_case_key=payload.external_case_key.strip(),
+        title=payload.title.strip(),
+        lifecycle_status=payload.lifecycle_status,
+        business_domain=payload.business_domain.strip(),
+        persona_id=payload.persona_id,
+        fixture_id=payload.fixture_id,
+        variables_json=json.dumps(payload.variables, sort_keys=True, ensure_ascii=False),
+        case_expected_json=json.dumps(payload.case_expected, sort_keys=True, ensure_ascii=False),
+        input_fingerprint=fp,
+    )
+    db.add(case)
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise AppError(
+            status_code=409,
+            code="DUPLICATE_CASE_KEY",
+            message="A test case with this external_case_key already exists in the draft.",
+        ) from exc
+
+    for t in ordered_turns:
+        db.add(
+            TestTurn(
+                test_case_id=case.id,
+                turn_index=t.turn_index,
+                input_type=t.input_type,
+                input_payload_json=json.dumps(t.input_payload, sort_keys=True, ensure_ascii=False),
+                expected_behavior=t.expected_behavior,
+                expected_output_json=(
+                    json.dumps(t.expected_output, sort_keys=True, ensure_ascii=False)
+                    if t.expected_output is not None
+                    else None
+                ),
+                structured_assertions_json=json.dumps(
+                    t.structured_assertions, sort_keys=True, ensure_ascii=False
+                ),
+                preconditions_json=json.dumps(t.preconditions, sort_keys=True, ensure_ascii=False),
+                rule_version_ids_json=json.dumps(list(dict.fromkeys(t.rule_version_ids))),
+            )
+        )
+    for rid in dict.fromkeys(payload.rule_version_ids):
+        db.add(TestCaseRuleLink(test_case_id=case.id, rule_version_id=rid))
+
+    record_audit_event(
+        db,
+        actor_user_id=user.id,
+        project_id=ds.project_id,
+        entity_type="test_case",
+        entity_id=case.id,
+        action="create",
+        summary={
+            "dataset_id": ds.id,
+            "external_case_key": case.external_case_key,
+            "turn_count": len(ordered_turns),
+        },
+    )
+    db.commit()
+    dup_fps = _get_duplicate_fingerprints(db, dv.id)
+    return _cases_to_responses(db, [case], duplicate_fingerprints=dup_fps)[0]
+
+
+@router.get("/datasets/{dataset_id}/cases/{case_id}", response_model=TestCaseResponse)
+def get_test_case(
+    dataset_id: str,
+    case_id: str,
+    auth: Annotated[tuple[User, UserSession], Depends(get_current_auth)],
+    db: Annotated[Session, Depends(get_db)],
+) -> TestCaseResponse:
+    user, _ = auth
+    ds = _get_owned_dataset(db, dataset_id, user)
+    case = db.get(TestCase, case_id)
+    if case is None:
+        raise AppError(status_code=404, code="TEST_CASE_NOT_FOUND", message="Test case not found.")
+    dv = db.get(DatasetVersion, case.dataset_version_id)
+    if dv is None or dv.dataset_id != ds.id:
+        raise AppError(status_code=404, code="TEST_CASE_NOT_FOUND", message="Test case not found.")
+    dup_fps = _get_duplicate_fingerprints(db, dv.id)
+    return _cases_to_responses(db, [case], duplicate_fingerprints=dup_fps)[0]
+
+
+@router.patch("/datasets/{dataset_id}/cases/{case_id}", response_model=TestCaseResponse)
+def update_test_case(
+    dataset_id: str,
+    case_id: str,
+    payload: TestCaseUpdateRequest,
+    auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
+    db: Annotated[Session, Depends(get_db)],
+) -> TestCaseResponse:
+    user, _ = auth
+    ds = _get_owned_dataset(db, dataset_id, user)
+    case = db.get(TestCase, case_id)
+    if case is None:
+        raise AppError(status_code=404, code="TEST_CASE_NOT_FOUND", message="Test case not found.")
+    dv = db.get(DatasetVersion, case.dataset_version_id)
+    if dv is None or dv.dataset_id != ds.id:
+        raise AppError(status_code=404, code="TEST_CASE_NOT_FOUND", message="Test case not found.")
+
+    _bump_draft_revision_occ(db, dv, expected_revision=payload.expected_draft_revision)
+
+    next_persona = None if payload.clear_persona else (payload.persona_id or case.persona_id)
+    next_fixture = None if payload.clear_fixture else (payload.fixture_id or case.fixture_id)
+    _validate_case_references(
+        db,
+        project_id=ds.project_id,
+        persona_id=payload.persona_id if not payload.clear_persona else None,
+        fixture_id=payload.fixture_id if not payload.clear_fixture else None,
+        rule_version_ids=payload.rule_version_ids or [],
+    )
+
+    if payload.external_case_key is not None:
+        case.external_case_key = payload.external_case_key.strip()
+    if payload.title is not None:
+        case.title = payload.title.strip()
+    if payload.lifecycle_status is not None:
+        if payload.lifecycle_status == "ready":
+            t_count = (
+                db.execute(
+                    select(func.count(TestTurn.id)).where(TestTurn.test_case_id == case.id)
+                ).scalar()
+                or 0
+            )
+            if t_count < 1:
+                raise AppError(
+                    status_code=400,
+                    code="READY_CASE_REQUIRES_TURN",
+                    message="A test case must have at least one turn before marking Ready.",
+                )
+        case.lifecycle_status = payload.lifecycle_status
+    if payload.business_domain is not None:
+        case.business_domain = payload.business_domain.strip()
+    if payload.clear_persona or payload.persona_id is not None:
+        case.persona_id = next_persona
+    if payload.clear_fixture or payload.fixture_id is not None:
+        case.fixture_id = next_fixture
+    if payload.variables is not None:
+        case.variables_json = json.dumps(payload.variables, sort_keys=True, ensure_ascii=False)
+    if payload.case_expected is not None:
+        case.case_expected_json = json.dumps(
+            payload.case_expected, sort_keys=True, ensure_ascii=False
+        )
+    if payload.rule_version_ids is not None:
+        existing_links = (
+            db.execute(select(TestCaseRuleLink).where(TestCaseRuleLink.test_case_id == case.id))
+            .scalars()
+            .all()
+        )
+        for lk in existing_links:
+            db.delete(lk)
+        db.flush()
+        for rid in dict.fromkeys(payload.rule_version_ids):
+            db.add(TestCaseRuleLink(test_case_id=case.id, rule_version_id=rid))
+
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise AppError(
+            status_code=409,
+            code="DUPLICATE_CASE_KEY",
+            message="external_case_key already exists in this draft.",
+        ) from exc
+
+    record_audit_event(
+        db,
+        actor_user_id=user.id,
+        project_id=ds.project_id,
+        entity_type="test_case",
+        entity_id=case.id,
+        action="update",
+        summary={
+            "external_case_key": case.external_case_key,
+            "lifecycle_status": case.lifecycle_status,
+        },
+    )
+    db.commit()
+    dup_fps = _get_duplicate_fingerprints(db, dv.id)
+    return _cases_to_responses(db, [case], duplicate_fingerprints=dup_fps)[0]
+
+
+@router.delete("/datasets/{dataset_id}/cases/{case_id}", response_model=TestCaseResponse)
+def archive_test_case(
+    dataset_id: str,
+    case_id: str,
+    auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
+    db: Annotated[Session, Depends(get_db)],
+) -> TestCaseResponse:
+    user, _ = auth
+    ds = _get_owned_dataset(db, dataset_id, user)
+    case = db.get(TestCase, case_id)
+    if case is None:
+        raise AppError(status_code=404, code="TEST_CASE_NOT_FOUND", message="Test case not found.")
+    dv = db.get(DatasetVersion, case.dataset_version_id)
+    if dv is None or dv.dataset_id != ds.id:
+        raise AppError(status_code=404, code="TEST_CASE_NOT_FOUND", message="Test case not found.")
+
+    _bump_draft_revision_occ(db, dv)
+    case.lifecycle_status = "archived"
+    record_audit_event(
+        db,
+        actor_user_id=user.id,
+        project_id=ds.project_id,
+        entity_type="test_case",
+        entity_id=case.id,
+        action="archive",
+        summary={"external_case_key": case.external_case_key},
+    )
+    db.commit()
+    dup_fps = _get_duplicate_fingerprints(db, dv.id)
+    return _cases_to_responses(db, [case], duplicate_fingerprints=dup_fps)[0]
+
+
+# --- Test Turns CRUD (P3.03-04) ---
+
+
+def _get_owned_case_and_version(
+    db: Session, case_id: str, user: User
+) -> tuple[Dataset, DatasetVersion, TestCase]:
+    case = db.get(TestCase, case_id)
+    if case is None:
+        raise AppError(status_code=404, code="TEST_CASE_NOT_FOUND", message="Test case not found.")
+    ds, dv = _get_owned_dataset_version(db, case.dataset_version_id, user)
+    return ds, dv, case
+
+
+@router.get("/cases/{case_id}/turns", response_model=list[TestTurnResponse])
+def list_case_turns(
+    case_id: str,
+    auth: Annotated[tuple[User, UserSession], Depends(get_current_auth)],
+    db: Annotated[Session, Depends(get_db)],
+) -> list[TestTurnResponse]:
+    user, _ = auth
+    _, _, case = _get_owned_case_and_version(db, case_id, user)
+    turns = (
+        db.execute(
+            select(TestTurn)
+            .where(TestTurn.test_case_id == case.id)
+            .order_by(TestTurn.turn_index.asc())
+        )
+        .scalars()
+        .all()
+    )
+    return [_turn_to_response(t) for t in turns]
+
+
+@router.post("/cases/{case_id}/turns", response_model=TestTurnResponse, status_code=201)
+def create_case_turn(
+    case_id: str,
+    payload: TestTurnInput,
+    auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
+    db: Annotated[Session, Depends(get_db)],
+) -> TestTurnResponse:
+    user, _ = auth
+    ds, dv, case = _get_owned_case_and_version(db, case_id, user)
+    _bump_draft_revision_occ(db, dv)
+    _validate_case_references(
+        db,
+        project_id=ds.project_id,
+        persona_id=None,
+        fixture_id=None,
+        rule_version_ids=payload.rule_version_ids,
+    )
+    turn = TestTurn(
+        test_case_id=case.id,
+        turn_index=payload.turn_index,
+        input_type=payload.input_type,
+        input_payload_json=json.dumps(payload.input_payload, sort_keys=True, ensure_ascii=False),
+        expected_behavior=payload.expected_behavior,
+        expected_output_json=(
+            json.dumps(payload.expected_output, sort_keys=True, ensure_ascii=False)
+            if payload.expected_output is not None
+            else None
+        ),
+        structured_assertions_json=json.dumps(
+            payload.structured_assertions, sort_keys=True, ensure_ascii=False
+        ),
+        preconditions_json=json.dumps(payload.preconditions, sort_keys=True, ensure_ascii=False),
+        rule_version_ids_json=json.dumps(list(dict.fromkeys(payload.rule_version_ids))),
+    )
+    db.add(turn)
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise AppError(
+            status_code=409,
+            code="DUPLICATE_TURN_INDEX",
+            message=f"turn_index {payload.turn_index} already exists on this case.",
+        ) from exc
+
+    _recompute_case_fingerprint(db, case)
+    record_audit_event(
+        db,
+        actor_user_id=user.id,
+        project_id=ds.project_id,
+        entity_type="test_turn",
+        entity_id=turn.id,
+        action="create",
+        summary={"case_id": case.id, "turn_index": turn.turn_index},
+    )
+    db.commit()
+    db.refresh(turn)
+    return _turn_to_response(turn)
+
+
+@router.patch("/cases/{case_id}/turns/{turn_id}", response_model=TestTurnResponse)
+def update_case_turn(
+    case_id: str,
+    turn_id: str,
+    payload: TestTurnUpdateRequest,
+    auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
+    db: Annotated[Session, Depends(get_db)],
+) -> TestTurnResponse:
+    user, _ = auth
+    ds, dv, case = _get_owned_case_and_version(db, case_id, user)
+    turn = db.get(TestTurn, turn_id)
+    if turn is None or turn.test_case_id != case.id:
+        raise AppError(status_code=404, code="TEST_TURN_NOT_FOUND", message="Test turn not found.")
+
+    _bump_draft_revision_occ(db, dv, expected_revision=payload.expected_draft_revision)
+    if payload.rule_version_ids is not None:
+        _validate_case_references(
+            db,
+            project_id=ds.project_id,
+            persona_id=None,
+            fixture_id=None,
+            rule_version_ids=payload.rule_version_ids,
+        )
+        turn.rule_version_ids_json = json.dumps(list(dict.fromkeys(payload.rule_version_ids)))
+    if payload.turn_index is not None:
+        turn.turn_index = payload.turn_index
+    if payload.input_type is not None:
+        turn.input_type = payload.input_type
+    if payload.input_payload is not None:
+        turn.input_payload_json = json.dumps(
+            payload.input_payload, sort_keys=True, ensure_ascii=False
+        )
+    if payload.expected_behavior is not None:
+        turn.expected_behavior = payload.expected_behavior
+    if payload.expected_output is not None:
+        turn.expected_output_json = json.dumps(
+            payload.expected_output, sort_keys=True, ensure_ascii=False
+        )
+    if payload.structured_assertions is not None:
+        turn.structured_assertions_json = json.dumps(
+            payload.structured_assertions, sort_keys=True, ensure_ascii=False
+        )
+    if payload.preconditions is not None:
+        turn.preconditions_json = json.dumps(
+            payload.preconditions, sort_keys=True, ensure_ascii=False
+        )
+
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise AppError(
+            status_code=409,
+            code="DUPLICATE_TURN_INDEX",
+            message="turn_index conflicts with an existing turn.",
+        ) from exc
+
+    _recompute_case_fingerprint(db, case)
+    record_audit_event(
+        db,
+        actor_user_id=user.id,
+        project_id=ds.project_id,
+        entity_type="test_turn",
+        entity_id=turn.id,
+        action="update",
+        summary={"case_id": case.id, "turn_index": turn.turn_index},
+    )
+    db.commit()
+    db.refresh(turn)
+    return _turn_to_response(turn)
+
+
+@router.delete("/cases/{case_id}/turns/{turn_id}", status_code=204)
+def delete_case_turn(
+    case_id: str,
+    turn_id: str,
+    auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
+    db: Annotated[Session, Depends(get_db)],
+) -> Response:
+    user, _ = auth
+    ds, dv, case = _get_owned_case_and_version(db, case_id, user)
+    turn = db.get(TestTurn, turn_id)
+    if turn is None or turn.test_case_id != case.id:
+        raise AppError(status_code=404, code="TEST_TURN_NOT_FOUND", message="Test turn not found.")
+
+    _bump_draft_revision_occ(db, dv)
+    remaining = (
+        db.execute(select(func.count(TestTurn.id)).where(TestTurn.test_case_id == case.id)).scalar()
+        or 0
+    )
+    if remaining <= 1:
+        raise AppError(
+            status_code=400,
+            code="CASE_REQUIRES_AT_LEAST_ONE_TURN",
+            message="A test case must retain at least one turn.",
+        )
+
+    db.delete(turn)
+    db.flush()
+    _recompute_case_fingerprint(db, case)
+    record_audit_event(
+        db,
+        actor_user_id=user.id,
+        project_id=ds.project_id,
+        entity_type="test_turn",
+        entity_id=turn_id,
+        action="delete",
+        summary={"case_id": case.id},
+    )
+    db.commit()
+    return Response(status_code=204)
+
+
+# --- Exact Duplicates Detection (P3.11, DT14) ---
+
+
+@router.get(
+    "/dataset-versions/{ver_id}/duplicates",
+    response_model=list[ExactDuplicateGroupResponse],
+)
+def list_exact_duplicates(
+    ver_id: str,
+    auth: Annotated[tuple[User, UserSession], Depends(get_current_auth)],
+    db: Annotated[Session, Depends(get_db)],
+) -> list[ExactDuplicateGroupResponse]:
+    user, _ = auth
+    _, dv = _get_owned_dataset_version(db, ver_id, user)
+    dup_fps = _get_duplicate_fingerprints(db, dv.id)
+    if not dup_fps:
+        return []
+    cases = (
+        db.execute(
+            select(TestCase)
+            .where(
+                TestCase.dataset_version_id == dv.id,
+                TestCase.input_fingerprint.in_(dup_fps),
+            )
+            .order_by(TestCase.input_fingerprint.asc(), TestCase.external_case_key.asc())
+        )
+        .scalars()
+        .all()
+    )
+    groups: dict[str, list[TestCase]] = {}
+    for c in cases:
+        groups.setdefault(c.input_fingerprint, []).append(c)
+    return [
+        ExactDuplicateGroupResponse(
+            input_fingerprint=fp,
+            case_ids=[c.id for c in items],
+            external_case_keys=[c.external_case_key for c in items],
+            count=len(items),
+        )
+        for fp, items in groups.items()
+    ]
+
+
+# --- Import Template, Preview (Scoped Expiring Token), Commit (Atomic) & Export (P3.05-06) ---
+
+
+@router.get("/datasets/import/template")
+def download_import_template(
+    auth: Annotated[tuple[User, UserSession], Depends(get_current_auth)],
+    format: ImportFormatLiteral = "xlsx",
+) -> Response:
+    _ = auth
+    raw_bytes, content_type, filename = generate_import_template(format)
+    return Response(
+        content=raw_bytes,
+        media_type=content_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post("/datasets/{dataset_id}/import/preview", response_model=ImportPreviewResponse)
+def preview_dataset_import(
+    dataset_id: str,
+    payload: ImportPreviewRequest,
+    auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
+    db: Annotated[Session, Depends(get_db)],
+) -> ImportPreviewResponse:
+    user, _ = auth
+    ds = _get_owned_dataset(db, dataset_id, user)
+    if not ds.current_draft_version_id:
+        raise AppError(
+            status_code=409,
+            code="DATASET_VERSION_IMMUTABLE",
+            message="Dataset has no active draft to import into.",
+        )
+    dv = db.get(DatasetVersion, ds.current_draft_version_id)
+    assert dv is not None
+    _ensure_mutable_draft(dv)
+
+    try:
+        raw_bytes = base64.b64decode(payload.content_base64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise AppError(
+            status_code=400,
+            code="IMPORT_INVALID_BASE64",
+            message="Uploaded import payload is not valid base64.",
+        ) from exc
+
+    existing_fps = {
+        str(r[0])
+        for r in db.execute(
+            select(TestCase.input_fingerprint).where(
+                TestCase.dataset_version_id == dv.id,
+                TestCase.input_fingerprint != "",
+            )
+        ).all()
+    }
+
+    try:
+        preview = parse_and_validate_import(
+            raw_bytes=raw_bytes,
+            fmt=payload.format,
+            column_mapping=payload.column_mapping,
+            existing_fingerprints=existing_fps,
+            max_bytes=MAX_IMPORT_BYTES,
+        )
+    except DatasetImportError as exc:
+        raise AppError(status_code=400, code=exc.code, message=exc.message) from exc
+
+    preview_token: str | None = None
+    expires_at: datetime | None = None
+    if preview.valid_cases:
+        raw_token = f"imp_{secrets.token_urlsafe(32)}"
+        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        mapping_hash = hashlib.sha256(
+            json.dumps(preview.applied_mapping, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        expires_at = _utcnow() + timedelta(minutes=_PREVIEW_TOKEN_TTL_MINUTES)
+
+        token_row = DatasetImportPreview(
+            token_hash=token_hash,
+            user_id=user.id,
+            project_id=ds.project_id,
+            dataset_id=ds.id,
+            dataset_version_id=dv.id,
+            expected_draft_revision=dv.draft_revision,
+            format=payload.format,
+            mapping_hash=mapping_hash,
+            payload_sha256=preview.payload_sha256,
+            valid_cases_json=json.dumps(
+                [c.model_dump() for c in preview.valid_cases], ensure_ascii=False
+            ),
+            summary_json=json.dumps(
+                {
+                    "total_rows": preview.total_rows,
+                    "valid_case_count": preview.valid_case_count,
+                    "invalid_row_count": preview.invalid_row_count,
+                    "duplicate_count": preview.duplicate_count,
+                }
+            ),
+            expires_at=expires_at,
+        )
+        db.add(token_row)
+        db.commit()
+        preview_token = raw_token
+
+    return ImportPreviewResponse(
+        preview_token=preview_token,
+        expires_at=expires_at,
+        dataset_version_id=dv.id,
+        expected_draft_revision=dv.draft_revision,
+        format=preview.format,
+        payload_sha256=preview.payload_sha256,
+        total_rows=preview.total_rows,
+        valid_case_count=preview.valid_case_count,
+        invalid_row_count=preview.invalid_row_count,
+        duplicate_count=preview.duplicate_count,
+        detected_columns=preview.detected_columns,
+        applied_mapping=preview.applied_mapping,
+        valid_cases=[
+            ImportPreviewCaseSummary(
+                external_case_key=c.external_case_key,
+                title=c.title,
+                lifecycle_status=c.lifecycle_status,
+                business_domain=c.business_domain,
+                turn_count=len(c.turns),
+                input_fingerprint=c.input_fingerprint,
+                is_duplicate_in_file=c.is_duplicate_in_file,
+                is_duplicate_in_dataset=c.is_duplicate_in_dataset,
+            )
+            for c in preview.valid_cases
+        ],
+        row_errors=[
+            ImportRowErrorResponse(
+                row_number=e.row_number,
+                case_key=e.case_key,
+                field=e.field,
+                code=e.code,
+                message=e.message,
+            )
+            for e in preview.row_errors
+        ],
+    )
+
+
+@router.post("/datasets/{dataset_id}/import/commit", response_model=ImportCommitResponse)
+def commit_dataset_import(
+    dataset_id: str,
+    payload: ImportCommitRequest,
+    auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
+    db: Annotated[Session, Depends(get_db)],
+) -> ImportCommitResponse:
+    user, _ = auth
+    ds = _get_owned_dataset(db, dataset_id, user)
+
+    token_hash = hashlib.sha256(payload.preview_token.encode("utf-8")).hexdigest()
+    preview_row = (
+        db.execute(
+            select(DatasetImportPreview).where(DatasetImportPreview.token_hash == token_hash)
+        )
+        .scalars()
+        .first()
+    )
+    if preview_row is None:
+        raise AppError(
+            status_code=400,
+            code="IMPORT_TOKEN_INVALID",
+            message="Import preview token is invalid or tampered.",
+        )
+    if (
+        preview_row.user_id != user.id
+        or preview_row.project_id != ds.project_id
+        or preview_row.dataset_id != ds.id
+    ):
+        raise AppError(
+            status_code=403,
+            code="IMPORT_TOKEN_SCOPE_MISMATCH",
+            message="Import preview token does not match the current user, project, or dataset.",
+        )
+    if preview_row.consumed_at is not None:
+        raise AppError(
+            status_code=409,
+            code="IMPORT_TOKEN_REPLAYED",
+            message="Import preview token has already been consumed.",
+        )
+
+    now = _utcnow()
+    exp = preview_row.expires_at
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=UTC)
+    if exp < now:
+        raise AppError(
+            status_code=410,
+            code="IMPORT_TOKEN_EXPIRED",
+            message="Import preview token has expired; please run preview again.",
+        )
+
+    dv = db.get(DatasetVersion, preview_row.dataset_version_id)
+    if dv is None or dv.dataset_id != ds.id:
+        raise AppError(
+            status_code=404,
+            code="DATASET_VERSION_NOT_FOUND",
+            message="Target draft version no longer exists.",
+        )
+
+    # Atomic single-use claim on token + OCC bump on draft_revision
+    consume_res = db.execute(
+        update(DatasetImportPreview)
+        .where(
+            DatasetImportPreview.id == preview_row.id,
+            DatasetImportPreview.consumed_at.is_(None),
+        )
+        .values(consumed_at=now)
+    )
+    if consume_res.rowcount != 1:  # type: ignore[attr-defined]
+        db.rollback()
+        raise AppError(
+            status_code=409,
+            code="IMPORT_TOKEN_REPLAYED",
+            message="Import preview token has already been consumed.",
+        )
+
+    new_rev = _bump_draft_revision_occ(
+        db, dv, expected_revision=preview_row.expected_draft_revision
+    )
+
+    # Map active rule_codes in project to latest active RuleVersion ID
+    active_rules = (
+        db.execute(
+            select(RuleVersion)
+            .where(RuleVersion.project_id == ds.project_id, RuleVersion.is_active.is_(True))
+            .order_by(RuleVersion.version_number.desc())
+        )
+        .scalars()
+        .all()
+    )
+    rule_code_to_id: dict[str, str] = {}
+    for rv in active_rules:
+        rule_code_to_id.setdefault(rv.rule_code, rv.id)
+
+    existing_keys = {
+        str(r[0])
+        for r in db.execute(
+            select(TestCase.external_case_key).where(TestCase.dataset_version_id == dv.id)
+        ).all()
+    }
+    valid_cases = json.loads(preview_row.valid_cases_json)
+    imported_ids: list[str] = []
+    skipped_dups = 0
+
+    try:
+        for item in valid_cases:
+            if payload.skip_duplicates and (
+                item.get("is_duplicate_in_file") or item.get("is_duplicate_in_dataset")
+            ):
+                skipped_dups += 1
+                continue
+            ext_key = str(item["external_case_key"]).strip()
+            if ext_key in existing_keys:
+                # Ensure unique key within version without overwriting silently
+                suffix = 1
+                while f"{ext_key}__{suffix}" in existing_keys:
+                    suffix += 1
+                ext_key = f"{ext_key}__{suffix}"
+            existing_keys.add(ext_key)
+
+            case = TestCase(
+                dataset_version_id=dv.id,
+                external_case_key=ext_key,
+                title=str(item["title"]).strip(),
+                lifecycle_status=str(item.get("lifecycle_status", "draft")),
+                business_domain=str(item.get("business_domain", "")),
+                variables_json=json.dumps(
+                    item.get("variables") or {}, sort_keys=True, ensure_ascii=False
+                ),
+                case_expected_json=json.dumps(
+                    item.get("case_expected") or {}, sort_keys=True, ensure_ascii=False
+                ),
+                input_fingerprint=str(item.get("input_fingerprint", "")),
+            )
+            db.add(case)
+            db.flush()
+            imported_ids.append(case.id)
+
+            case_rule_ids = [
+                rule_code_to_id[rc]
+                for rc in (item.get("rule_codes") or [])
+                if rc in rule_code_to_id
+            ]
+            for rid in dict.fromkeys(case_rule_ids):
+                db.add(TestCaseRuleLink(test_case_id=case.id, rule_version_id=rid))
+
+            for t in item.get("turns") or []:
+                turn_rule_ids = [
+                    rule_code_to_id[rc]
+                    for rc in (t.get("rule_codes") or [])
+                    if rc in rule_code_to_id
+                ]
+                db.add(
+                    TestTurn(
+                        test_case_id=case.id,
+                        turn_index=int(t["turn_index"]),
+                        input_type=str(t.get("input_type", "text")),
+                        input_payload_json=json.dumps(
+                            t.get("input_payload") or {}, sort_keys=True, ensure_ascii=False
+                        ),
+                        expected_behavior=str(t.get("expected_behavior") or ""),
+                        expected_output_json=(
+                            json.dumps(t["expected_output"], sort_keys=True, ensure_ascii=False)
+                            if t.get("expected_output") is not None
+                            else None
+                        ),
+                        structured_assertions_json=json.dumps(
+                            t.get("structured_assertions") or [], sort_keys=True, ensure_ascii=False
+                        ),
+                        preconditions_json=json.dumps(
+                            t.get("preconditions") or {}, sort_keys=True, ensure_ascii=False
+                        ),
+                        rule_version_ids_json=json.dumps(list(dict.fromkeys(turn_rule_ids))),
+                    )
+                )
+
+        record_audit_event(
+            db,
+            actor_user_id=user.id,
+            project_id=ds.project_id,
+            entity_type="dataset_version",
+            entity_id=dv.id,
+            action="import_commit",
+            summary={
+                "format": preview_row.format,
+                "payload_sha256": preview_row.payload_sha256,
+                "imported_case_count": len(imported_ids),
+                "skipped_duplicate_count": skipped_dups,
+                "new_draft_revision": new_rev,
+            },
+        )
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        if isinstance(exc, AppError):
+            raise
+        raise AppError(
+            status_code=500,
+            code="IMPORT_COMMIT_FAILED",
+            message="Atomic import commit failed; no cases were written.",
+        ) from exc
+
+    return ImportCommitResponse(
+        dataset_id=ds.id,
+        dataset_version_id=dv.id,
+        new_draft_revision=new_rev,
+        imported_case_count=len(imported_ids),
+        skipped_duplicate_count=skipped_dups,
+        imported_case_ids=imported_ids,
+    )
+
+
+@router.get("/dataset-versions/{ver_id}/export")
+def export_dataset_version(
+    ver_id: str,
+    auth: Annotated[tuple[User, UserSession], Depends(get_current_auth)],
+    db: Annotated[Session, Depends(get_db)],
+    format: ImportFormatLiteral = "json",
+) -> Response:
+    user, _ = auth
+    ds, dv = _get_owned_dataset_version(db, ver_id, user)
+    cases = (
+        db.execute(
+            select(TestCase)
+            .where(TestCase.dataset_version_id == dv.id)
+            .order_by(TestCase.external_case_key.asc())
+        )
+        .scalars()
+        .all()
+    )
+    case_responses = _cases_to_responses(db, list(cases))
+
+    # Resolve rule_codes for portable export round-trip
+    all_rids: set[str] = set()
+    for cr in case_responses:
+        all_rids.update(cr.rule_version_ids)
+        for tr in cr.turns:
+            all_rids.update(tr.rule_version_ids)
+    rid_to_code: dict[str, str] = {}
+    if all_rids:
+        if dv.is_immutable and dv.frozen_refs_json:
+            frozen = _json_loads_dict(dv.frozen_refs_json)
+            for rid, rinfo in (frozen.get("rules") or {}).items():
+                if isinstance(rinfo, dict) and rinfo.get("rule_code"):
+                    rid_to_code[str(rid)] = str(rinfo["rule_code"])
+        else:
+            for rv in (
+                db.execute(select(RuleVersion).where(RuleVersion.id.in_(all_rids))).scalars().all()
+            ):
+                rid_to_code[rv.id] = rv.rule_code
+
+    export_payload = [
+        {
+            "external_case_key": cr.external_case_key,
+            "title": cr.title,
+            "lifecycle_status": cr.lifecycle_status,
+            "business_domain": cr.business_domain,
+            "variables": cr.variables,
+            "case_expected": cr.case_expected,
+            "rule_codes": [rid_to_code[r] for r in cr.rule_version_ids if r in rid_to_code],
+            "turns": [
+                {
+                    "turn_index": tr.turn_index,
+                    "input_type": tr.input_type,
+                    "input_payload": tr.input_payload,
+                    "expected_behavior": tr.expected_behavior,
+                    "expected_output": tr.expected_output,
+                    "structured_assertions": tr.structured_assertions,
+                    "preconditions": tr.preconditions,
+                    "rule_codes": [rid_to_code[r] for r in tr.rule_version_ids if r in rid_to_code],
+                }
+                for tr in cr.turns
+            ],
+        }
+        for cr in case_responses
+    ]
+
+    safe_prefix = f"dataset_v{dv.version_number}_{ds.id[:8]}"
+    raw_bytes, content_type, filename = export_dataset_cases(
+        export_payload, fmt=format, filename_prefix=safe_prefix
+    )
+    return Response(
+        content=raw_bytes,
+        media_type=content_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+# --- Deterministic Variable / Persona / Fixture Preview (P3.07-09) ---
+
+
+@router.post("/dataset-versions/{ver_id}/preview-variables", response_model=VariablePreviewResponse)
+def preview_dataset_variables(
+    ver_id: str,
+    payload: VariablePreviewRequest,
+    auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
+    db: Annotated[Session, Depends(get_db)],
+) -> VariablePreviewResponse:
+    user, _ = auth
+    _, dv = _get_owned_dataset_version(db, ver_id, user)
+
+    stmt = select(TestCase).where(TestCase.dataset_version_id == dv.id)
+    if payload.case_id:
+        stmt = stmt.where(TestCase.id == payload.case_id)
+    cases = db.execute(stmt.order_by(TestCase.external_case_key.asc())).scalars().all()
+    if payload.case_id and not cases:
+        raise AppError(
+            status_code=404,
+            code="TEST_CASE_NOT_FOUND",
+            message="Test case not found in this dataset version.",
+        )
+
+    case_responses = _cases_to_responses(db, list(cases))
+    ds_vars = _json_loads_dict(dv.variables_json)
+    ds_vars.update(payload.override_variables)
+
+    frozen_refs = _json_loads_dict(dv.frozen_refs_json) if dv.is_immutable else {}
+    raw_fp = frozen_refs.get("personas")
+    frozen_personas: dict[str, Any] = raw_fp if isinstance(raw_fp, dict) else {}
+    raw_ff = frozen_refs.get("fixtures")
+    frozen_fixtures: dict[str, Any] = raw_ff if isinstance(raw_ff, dict) else {}
+
+    live_personas: dict[str, Persona] = {}
+    live_fixtures: dict[str, Fixture] = {}
+    if not dv.is_immutable:
+        pids = {c.persona_id for c in cases if c.persona_id}
+        fids = {c.fixture_id for c in cases if c.fixture_id}
+        if pids:
+            live_personas = {
+                p.id: p
+                for p in db.execute(select(Persona).where(Persona.id.in_(pids))).scalars().all()
+            }
+        if fids:
+            live_fixtures = {
+                f.id: f
+                for f in db.execute(select(Fixture).where(Fixture.id.in_(fids))).scalars().all()
+            }
+
+    preview_cases: list[ResolvedCasePreview] = []
+    all_valid = True
+
+    for cr in case_responses:
+        persona_attrs: dict[str, Any] = {}
+        fixture_ctx: dict[str, Any] = {}
+        fixture_caps: dict[str, Any] | None = None
+        fixture_manual_req = False
+
+        if cr.persona_id:
+            if dv.is_immutable and cr.persona_id in frozen_personas:
+                persona_attrs = dict(frozen_personas[cr.persona_id].get("attributes") or {})
+            elif cr.persona_id in live_personas:
+                persona_attrs = _json_loads_dict(live_personas[cr.persona_id].attributes_json)
+
+        if cr.fixture_id:
+            if dv.is_immutable and cr.fixture_id in frozen_fixtures:
+                fx = frozen_fixtures[cr.fixture_id]
+                fixture_ctx = dict(fx.get("setup_spec") or {})
+                fixture_caps = dict(fx.get("capabilities") or {})
+                fixture_manual_req = bool(fixture_caps.get("manual_required", False))
+            elif cr.fixture_id in live_fixtures:
+                fx_obj = live_fixtures[cr.fixture_id]
+                fixture_ctx = _json_loads_dict(fx_obj.setup_spec_json)
+                fixture_caps = _json_loads_dict(fx_obj.capabilities_json)
+                fixture_manual_req = bool(fixture_caps.get("manual_required", False))
+
+        resolved_turns: list[ResolvedTurnPreview] = []
+        case_valid = True
+        for tr in cr.turns:
+            res = resolve_placeholders(
+                tr.input_payload,
+                dataset_variables=ds_vars,
+                case_variables=cr.variables,
+                persona_attributes=persona_attrs,
+                fixture_context=fixture_ctx,
+                expected_types=payload.expected_types or None,
+            )
+            if not res.is_valid:
+                case_valid = False
+                all_valid = False
+            resolved_turns.append(
+                ResolvedTurnPreview(
+                    turn_index=tr.turn_index,
+                    input_type=tr.input_type,
+                    resolved_input=(
+                        res.resolved_payload
+                        if isinstance(res.resolved_payload, dict)
+                        else {"value": res.resolved_payload}
+                    ),
+                    missing_variables=res.missing_variables,
+                    type_errors=res.type_errors,
+                    cycle_errors=res.cycle_errors,
+                    used_variables=res.used_variables,
+                )
+            )
+        preview_cases.append(
+            ResolvedCasePreview(
+                case_id=cr.id,
+                external_case_key=cr.external_case_key,
+                title=cr.title,
+                is_valid=case_valid,
+                fixture_manual_required=fixture_manual_req,
+                fixture_capabilities=fixture_caps,
+                turns=resolved_turns,
+            )
+        )
+
+    return VariablePreviewResponse(
+        dataset_version_id=dv.id,
+        is_immutable=dv.is_immutable,
+        all_valid=all_valid,
+        cases=preview_cases,
+    )

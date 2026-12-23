@@ -15,6 +15,8 @@ from vieval_backend.errors import register_exception_handlers
 from vieval_backend.routers import (
     artifacts,
     auth,
+    dataset_resources,
+    datasets,
     health,
     mock_jobs,
     providers,
@@ -87,5 +89,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(secrets.router, prefix=api_prefix)
     app.include_router(artifacts.router, prefix=api_prefix)
     app.include_router(mock_jobs.router, prefix=api_prefix)
+    app.include_router(datasets.router, prefix=api_prefix)
+    app.include_router(dataset_resources.router, prefix=api_prefix)
 
     return app

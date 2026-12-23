@@ -1,6 +1,6 @@
 # ViEvals — API Contract Specification (`/api/v1`)
 
-> **Phiên bản:** 1.2 (Phase 2 Remediation — đồng bộ endpoints thực tế Phase 1 + Phase 2; giữ nguyên hợp đồng Phase 3+ cho các phase sau)  
+> **Phiên bản:** 1.3 (Phase 3 — đồng bộ endpoints thực tế Phase 1 + Phase 2 + Phase 3 Datasets/Cases/Turns/Import-Export/Variables/Resources/Suites; giữ nguyên hợp đồng Phase 4+)  
 > **Tham chiếu quyết định:** `AR15–AR17`, `SEC01–SEC08`, `FIN01–FIN08`, `EX08–EX15`, `EV01–EV15`, `HV01–HV06`, `MET09–MET12`.
 
 ---
@@ -70,21 +70,25 @@
 | `POST` | `/api/v1/providers/{provider_id}/select-model` | Chọn model chỉ từ catalog tươi và đủ điều kiện `judge_eligible` bằng atomic conditional OCC gắn `state_generation`, `data_classification` và `catalog_refreshed_at` (`409 PROVIDER_REVISION_CHANGED` nếu trạng thái đổi đồng thời); revalidate allowlist & `data_classification` khi gắn `project_id` (`403 MODEL_NOT_ALLOWLISTED_FOR_PROJECT` nếu ngoài danh sách cho phép) (`M05`, `FH02`, `OC01`). |
 | `POST / GET` | `/api/v1/providers/{provider_id}/health-check` & `/health-checks` | Chạy & xem lịch sử health check (`connect_only` / `model_list` / `minimal_probe`) với atomic conditional OCC gắn `state_generation`, `selected_model_id`, `credential_revision` và catalog state (`409 PROVIDER_REVISION_CHANGED` với mọi xung đột kể cả đổi model `A→B`, ABA `A→B→A`, hoặc `disable→re-enable`). `minimal_probe` yêu cầu `fee_warning_acknowledged=true`, model đã chọn, bị chặn live cloud dưới `$0`, xác thực chặt phản hồi inference cho cả 5 provider (`FH01`), và mọi probe/health check thất bại đều vô hiệu hóa usable catalog cache trong khi lịch sử vẫn ghi trung thực trạng thái discovery vs inference (`M01`, `FH02`, `OC01`). |
 
-### 2.4. Datasets, Test Cases, Turns, Rules, Fixtures, Personas & Suites (`DT01–DT14`, `R09`)
+### 2.4. Datasets, Test Cases, Turns, Rules, Fixtures, Personas & Suites (`DT01–DT14`, `R09`, `P3.02–P3.13`)
 | Method | Endpoint | Mô tả |
 | :--- | :--- | :--- |
-| `GET / POST` | `/api/v1/projects/{project_id}/datasets` | Liệt kê / tạo dataset (bắt đầu ở bản Draft). |
-| `GET / PATCH / DELETE` | `/api/v1/datasets/{dataset_id}` | Xem chi tiết / cập nhật metadata / xóa mềm dataset. |
-| `GET` | `/api/v1/datasets/{dataset_id}/versions` | Liệt kê lịch sử các `DatasetVersion` (Draft & Published). |
-| `GET / POST` | `/api/v1/datasets/{dataset_id}/cases` | Liệt kê (có filter/search/pagination cho Data Grid) / tạo `TestCase` trong bản Draft hiện tại. |
-| `GET / PATCH / DELETE` | `/api/v1/datasets/{dataset_id}/cases/{case_id}` | Xem / sửa inline (chỉ trên Draft, cấm sửa version đã publish) / lưu trữ (`Archived`). |
-| `GET / POST / PATCH / DELETE` | `/api/v1/cases/{case_id}/turns` & `/{turn_id}` | Quản lý CRUD từng `TestTurn` (`turn_index`, `input_payload`, `expected`, `preconditions`) trên Draft. |
-| `POST` | `/api/v1/datasets/{dataset_id}/import/preview` | Upload `.xlsx`/`.csv`/`.json`/`.jsonl` + column mapping → parse & validate **toàn bộ dòng**, trả danh sách hợp lệ, lỗi từng dòng và exact duplicates (`DT05`, `DT14`). |
-| `POST` | `/api/v1/datasets/{dataset_id}/import/commit` | Ghi các dòng hợp lệ sau khi QC xác nhận (`preview_token` + `confirm_valid_rows_only: true`). |
-| `POST` | `/api/v1/datasets/{dataset_id}/publish` | Đóng băng Draft thành `DatasetVersion` bất biến (`DT06`). |
-| `GET` | `/api/v1/dataset-versions/{ver_id}/export` | Xuất `.xlsx`/`.csv`/`.json`/`.jsonl` (`DT03`). |
-| `POST` | `/api/v1/dataset-versions/{ver_id}/preview-variables` | Preview giá trị input sau khi resolve placeholder/persona/fixture (`DT07`). |
-| `CRUD` | `/api/v1/projects/{project_id}/{documents,rules,personas,fixtures,suites}` | Quản lý Document/Rule versions, Personas (versioned), Fixtures (versioned), Suites. |
+| `GET / POST` | `/api/v1/projects/{project_id}/datasets` | Liệt kê (`?include_archived=false`) / tạo dataset (tự khởi tạo Draft v1, `draft_revision=1`). |
+| `GET / PATCH / DELETE` | `/api/v1/datasets/{dataset_id}` | Xem chi tiết / cập nhật metadata / soft-archive dataset. |
+| `GET` | `/api/v1/datasets/{dataset_id}/versions` | Liệt kê lịch sử các `DatasetVersion` (Draft & Published kèm `content_hash`). |
+| `PATCH` | `/api/v1/datasets/{dataset_id}/draft/variables` | Cập nhật dataset variables trên Draft bằng atomic OCC (`expected_draft_revision`). |
+| `POST` | `/api/v1/datasets/{dataset_id}/publish` | Đóng băng Draft thành `DatasetVersion` bất biến (`is_immutable=true`, `frozen_refs_json`, canonical SHA-256 `content_hash` — `DT06`). |
+| `POST` | `/api/v1/datasets/{dataset_id}/drafts` | Tạo Draft mới bằng copy-on-write từ phiên bản đã publish (`409 DRAFT_ALREADY_EXISTS` nếu đã có Draft). |
+| `GET / POST` | `/api/v1/datasets/{dataset_id}/cases` | Liệt kê có filter (`version_id`, `lifecycle_status`, `business_domain`, `search`, `duplicates_only`, `sort_by`, `sort_dir`, `page`, `page_size`) / tạo `TestCase` kèm 1..n ordered turns trong Draft. |
+| `GET / PATCH / DELETE` | `/api/v1/datasets/{dataset_id}/cases/{case_id}` | Xem / sửa inline (OCC trên Draft, `409 DATASET_VERSION_IMMUTABLE` trên Published) / soft-archive (`archived`). |
+| `GET / POST / PATCH / DELETE` | `/api/v1/cases/{case_id}/turns` & `/{turn_id}` | CRUD từng `TestTurn` (`turn_index` duy nhất, `text`/`json`, expected/assertions/rule_refs) trên Draft (`409` trên Published). |
+| `GET` | `/api/v1/dataset-versions/{ver_id}/duplicates` | Nhóm các exact duplicate theo canonical normalized turns SHA-256 (`DT14`, không dùng AI near-duplicate). |
+| `GET` | `/api/v1/datasets/import/template?format=xlsx\|csv\|json\|jsonl` | Tải template chuẩn cả 4 định dạng (đa lượt + JSON turn, header tải an toàn). |
+| `POST` | `/api/v1/datasets/{dataset_id}/import/preview` | Upload `.xlsx`/`.csv`/`.json`/`.jsonl` (base64, bounded size/zip, chặn formula) + optional `column_mapping` → parse & validate **toàn bộ dòng** không ghi DB, cấp expiring scoped `preview_token` (TTL 15 phút). |
+| `POST` | `/api/v1/datasets/{dataset_id}/import/commit` | Commit atomic các dòng hợp lệ (`preview_token` + `confirm_valid_rows_only: true`, tùy chọn `skip_duplicates`); chặn token stale/foreign/replayed/expired/tampered. |
+| `GET` | `/api/v1/dataset-versions/{ver_id}/export?format=xlsx\|csv\|json\|jsonl` | Xuất đúng snapshot phiên bản (round-trip 4 định dạng, trung hòa formula spreadsheet). |
+| `POST` | `/api/v1/dataset-versions/{ver_id}/preview-variables` | Preview deterministic placeholder resolution (không `eval`), precedence rõ ràng, kiểm tra missing/type/cycle và cờ `fixture_manual_required`. |
+| `CRUD` | `/api/v1/projects/{project_id}/{documents,rules,personas,fixtures,suites}` + `/suites/{suite_id}/resolve` | Quản lý Document/DocumentVersion (artifact authz + checksum + revoke), RuleVersion, Persona (versioned), Fixture (versioned, không chạy hook ở P3), Suite (safe typed filter DSL + explicit membership). |
 
 ### 2.5. Runs, Preflight (TTL/Fingerprint), Execution Query, Control & Durable SSE (`EX01–EX15`, `AR15`, `R08`, `R09`)
 | Method | Endpoint | Mô tả |

@@ -31,7 +31,7 @@ test("Phase 2.1 UI Kit: /dev/ui-kit availability matches build mode and makes ze
     await expect(page.getByTestId("dev-ui-kit-gallery")).toBeVisible();
     await expect(page.getByText(/Inter \+ IBM Plex Mono/)).toBeVisible();
 
-    const themeSelect = page.getByLabel("Giao diện");
+    const themeSelect = page.getByLabel("Giao diện", { exact: true });
     const options = await themeSelect.locator("option").evaluateAll((els) =>
       els.map((el) => (el as HTMLOptionElement).value),
     );
@@ -100,7 +100,7 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await page.goto("/");
   await expect(page.getByText("Đăng nhập vào workspace")).toBeVisible();
 
-  const themeSelect = page.getByLabel("Giao diện");
+  const themeSelect = page.getByLabel("Giao diện", { exact: true });
   const options = await themeSelect.locator("option").evaluateAll((els) =>
     els.map((el) => (el as HTMLOptionElement).value),
   );
@@ -329,6 +329,44 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await page.getByRole("button", { name: "Remove" }).click();
   await expect(page.getByText("No providers allowlisted for this project yet.")).toBeVisible();
   await page.keyboard.press("Escape");
+
+  // 8b) Phase 3 Datasets E2E: Create dataset, multi-turn case, expand, inline edit, publish immutable v1, COW draft v2 (P3-AC15)
+  await page.getByTestId("nav-datasets").click();
+  await page.getByTestId("open-create-dataset").click();
+  await page.fill('input[name="dataset_name"]', "E2E FoodGo Dataset");
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByText("E2E FoodGo Dataset").first()).toBeVisible();
+
+  await page.getByTestId("open-create-case").click();
+  await page.fill('input[name="case_key"]', "TC-E2E-1");
+  await page.fill('input[name="case_title"]', "Multi-turn cancel check");
+  await page.fill('textarea[name="turn_1_text"]', "Cancel my synthetic order please");
+  await page.fill('textarea[name="turn_2_text"]', "Yes confirm cancellation");
+  await page.fill('input[name="expected_behavior"]', "Confirm order cancelled");
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByTestId("case-row-TC-E2E-1")).toBeVisible();
+
+  // Expand multi-turn conversation row via keyboard-accessible toggle
+  await page.getByRole("button", { name: "Expand turns for TC-E2E-1" }).click();
+  await expect(page.getByText("Turn #1 (text)")).toBeVisible();
+  await expect(page.getByText("Turn #2 (text)")).toBeVisible();
+
+  // Inline edit title on Draft
+  await page.getByRole("button", { name: "Multi-turn cancel check" }).click();
+  const inlineInput = page.getByLabel("Inline edit title for TC-E2E-1");
+  await inlineInput.fill("Multi-turn cancel edited");
+  await inlineInput.press("Enter");
+  await expect(page.getByRole("button", { name: "Multi-turn cancel edited" })).toBeVisible();
+
+  // Publish immutable snapshot v1 and verify Copy-on-Write draft v2
+  await page.getByTestId("open-publish-dataset").click();
+  await page.getByTestId("confirm-publish-dataset").click();
+  await expect(page.getByText(/Immutable ·/)).toBeVisible();
+  await page.getByTestId("create-cow-draft").click();
+  await expect(page.getByText("v2 (draft)")).toBeVisible();
+
+  // Return to Projects tab for archive verification
+  await page.getByTestId("nav-projects").click();
 
   // 9) Project Archive confirmation modal: cancel preserves project, confirm soft-archives (FH05/IA01)
   await page.getByRole("button", { name: "Actions for E2E FoodGo Edited" }).click();

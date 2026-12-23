@@ -1,6 +1,6 @@
 # ViEvals — Data Model & ERD
 
-> **Phiên bản:** 1.2 (Phase 2 Remediation — đồng bộ schema thực tế Phase 1 + Phase 2; bảo toàn baseline Phase 0 cho các bảng Phase 3+)  
+> **Phiên bản:** 1.3 (Phase 3 — đồng bộ schema thực tế Phase 1 + Phase 2 + Phase 3 migration `0004_phase3_datasets`; bảo toàn baseline Phase 0 cho các bảng Phase 4+)  
 > **Cơ sở dữ liệu:** PostgreSQL (`AR08`) + SQLAlchemy & Alembic (`AR09`) + Artifact Storage cho payload lớn (`AR20`).  
 > **Nguyên tắc bất biến (`RES11`):** DatasetVersion, TargetVersion, RuleVersion, RunSnapshot, Raw Response, AI Verdict và HumanReview đều là các bản ghi bất biến (append-only/versioned); không bao giờ ghi đè lịch sử.
 
@@ -72,17 +72,18 @@ erDiagram
 - **`targets`**: `id`, `project_id (FK projects)`, `name`, `description`, `target_type ('chatbot' | 'agent' | 'rag' | 'workflow')`, `adapter_type ('rest' | 'langflow')`, `environment ('test' | 'staging' | 'production')`, `allow_production_run (bool, default false)`, `status ('active' | 'archived')`, `created_by`, `created_at`, `updated_at`.
 - **`target_versions`** *(bất biến ngay khi tạo — `P2-AC09`, `M04`)*: `id`, `target_id (FK targets)`, `version_number (UNIQUE per target_id)`, `config_json (chỉ chứa secret_ref_id, cấm plaintext credentials)`, `config_hash (SHA-256)`, `capabilities_json`, `secret_ref_id (FK encrypted_secrets, nullable, scoped theo project_id)`, `created_by`, `created_at`.
 
-### 2.3. Datasets, Documents, Rules, Personas, Fixtures & Suites (`DT01–DT14`, `R05`)
-- **`documents`** & **`document_versions`**: `id`, `project_id`, `title`, `version_label`, `artifact_uri`, `checksum`, `created_at`.
-- **`rule_versions`**: `id`, `document_version_id`, `rule_code`, `title`, `description`, `severity ('critical' | 'major' | 'minor')`, `is_active`.
-- **`personas`**: `id`, `project_id`, `name`, `version_number`, `attributes (JSONB)` *(versioned để freeze vào RunSnapshot — `R05`)*.
-- **`fixtures`**: `id`, `project_id`, `name`, `version_number`, `setup_spec (JSONB)`, `teardown_spec (JSONB)`, `manual_instructions (TEXT)` *(versioned để freeze vào RunSnapshot — `R05`)*.
-- **`datasets`**: `id`, `project_id`, `name`, `description`, `current_draft_id`, `created_at`.
-- **`dataset_versions`**: `id`, `dataset_id`, `version_number`, `status ('draft' | 'published')`, `is_immutable (bool)`, `published_at`, `content_hash`.
-- **`test_cases`**: `id`, `dataset_version_id`, `external_case_key`, `title`, `lifecycle_status ('draft' | 'ready' | 'archived')`, `business_domain`, `persona_id (nullable)`, `fixture_id (nullable)`, `variables (JSONB)`, `case_expected (JSONB)`, `input_fingerprint (cho exact duplicate DT14)`.
-- **`test_turns`**: `id`, `test_case_id`, `turn_index (1..n)`, `input_type ('text' | 'json')`, `input_payload (JSONB)`, `expected_behavior (TEXT)`, `expected_output (JSONB)`, `structured_assertions (JSONB)`, `preconditions (JSONB)`.
+### 2.3. Datasets, Documents, Rules, Personas, Fixtures, Import Previews & Suites (`DT01–DT14`, `R05`, Migration `0004_phase3_datasets`)
+- **`documents`** & **`document_versions`**: `id`, `project_id (FK projects)`, `title`, `description`, `status ('active' | 'archived')`; `document_versions` gồm `document_id`, `version_number (UNIQUE per document_id)`, `version_label`, `artifact_ref_id (FK artifact_refs, nullable, scoped theo project_id)`, `content_text`, `checksum (SHA-256)`, `status ('active' | 'revoked')`, `created_by`, `created_at`.
+- **`rule_versions`**: `id`, `project_id`, `document_version_id (FK document_versions)`, `rule_code`, `version_number (UNIQUE per project_id, rule_code)`, `title`, `description`, `severity ('critical' | 'major' | 'minor')`, `is_active`, `created_by`, `created_at`.
+- **`personas`**: `id`, `project_id`, `persona_key`, `name`, `version_number (UNIQUE per project_id, persona_key)`, `attributes_json`, `status ('active' | 'archived')`, `created_by`, `created_at` *(versioned và đóng băng vào `frozen_refs_json` khi publish — `R05`)*.
+- **`fixtures`**: `id`, `project_id`, `fixture_key`, `name`, `version_number (UNIQUE per project_id, fixture_key)`, `setup_spec_json`, `teardown_spec_json`, `manual_instructions`, `capabilities_json` *(cờ `supports_automated_setup`, `manual_required`, `hook_execution_phase: "phase4_deferred"` — không thực thi hook ở Phase 3)*, `status ('active' | 'archived')`, `created_by`, `created_at`.
+- **`datasets`**: `id`, `project_id`, `name`, `description`, `status ('active' | 'archived')`, `current_draft_version_id`, `latest_published_version_id`, `created_by`, `created_at`, `updated_at`.
+- **`dataset_versions`**: `id`, `dataset_id`, `version_number (UNIQUE per dataset_id)`, `status ('draft' | 'published')`, `is_immutable (bool)`, `draft_revision (INT — OCC cho mọi mutation trên Draft)`, `variables_json`, `frozen_refs_json (nullable — đóng băng persona/fixture/rule khi publish)`, `content_hash (SHA-256 canonical)`, `parent_version_id`, `published_at`, `created_by`, `created_at`, `updated_at`.
+- **`test_cases`**: `id`, `dataset_version_id`, `external_case_key (UNIQUE per dataset_version_id)`, `title`, `lifecycle_status ('draft' | 'ready' | 'archived')`, `business_domain`, `persona_id (FK personas, nullable)`, `fixture_id (FK fixtures, nullable)`, `variables_json`, `case_expected_json`, `input_fingerprint (SHA-256 canonical normalized turns cho exact duplicate DT14)`.
+- **`test_turns`**: `id`, `test_case_id`, `turn_index (1..n, UNIQUE per test_case_id)`, `input_type ('text' | 'json')`, `input_payload_json`, `expected_behavior`, `expected_output_json`, `structured_assertions_json`, `preconditions_json`, `rule_version_ids_json`.
 - **`test_case_rule_links`**: `test_case_id`, `rule_version_id` (nhiều-nhiều — `DT11`).
-- **`suites`**: `id`, `project_id`, `name`, `suite_type ('business' | 'smoke' | 'regression' | 'guardrail' | 'custom')`, `filter_query (JSONB)`.
+- **`dataset_import_previews`**: `id`, `token_hash (SHA-256 unique)`, `user_id`, `project_id`, `dataset_id`, `dataset_version_id`, `expected_draft_revision`, `format`, `mapping_hash`, `payload_sha256`, `valid_cases_json`, `summary_json`, `expires_at (TTL 15 phút)`, `consumed_at (nullable — single-use atomic claim)`, `created_at`.
+- **`suites`**: `id`, `project_id`, `name`, `description`, `suite_type ('business' | 'smoke' | 'regression' | 'guardrail' | 'custom')`, `filter_query_json (typed safe DSL)`, `explicit_case_ids_json`, `status ('active' | 'archived')`, `created_by`, `created_at`, `updated_at`.
 
 ### 2.4. Preflight, Runs, Snapshots, Budget Ledger, Outbox & Events (`EX01–EX15`, `AR13`, `AR20–21`, `R02`, `R03`, `R05`, `R08`, `R09`)
 - **`preflight_tokens`** *(R08)*: `id`, `project_id`, `config_fingerprint (SHA-256 của exact config + approvals)`, `preflight_result (JSONB)`, `judge_health_check_id (nullable)`, `expires_at (TTL ngắn, mặc định 10 phút)`, `consumed_by_run_id (nullable)`, `created_by`, `created_at`.
