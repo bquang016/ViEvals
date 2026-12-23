@@ -4406,7 +4406,7 @@
           "integration-prep"
         ],
         "summary": "Dry Preview Payload Mapping",
-        "description": "Zero-network deterministic target payload dry preview (P40-AC16, P40-AC17).",
+        "description": "Zero-network deterministic target payload dry preview (P40-AC16, P40-AC17, IA402-03).",
         "operationId": "dry_preview_payload_mapping_api_v1_projects__project_id__payload_mappings_dry_preview_post",
         "parameters": [
           {
@@ -4459,7 +4459,7 @@
           "integration-prep"
         ],
         "summary": "Preview Dataset Workbook",
-        "description": "Compile multi-sheet workbook with profile & metadata schema without writing DB.",
+        "description": "Compile multi-sheet workbook with profile, metadata & payload validation (0 network).",
         "operationId": "preview_dataset_workbook_api_v1_datasets__dataset_id__workbook_preview_post",
         "parameters": [
           {
@@ -6375,6 +6375,18 @@
           },
           "session_boundary_policy": {
             "$ref": "#/components/schemas/SessionBoundaryPolicy"
+          },
+          "inline_precondition_defs": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Inline Precondition Defs"
+          },
+          "inline_traceability_links": {
+            "items": {
+              "$ref": "#/components/schemas/TraceabilityLinkSpec"
+            },
+            "type": "array",
+            "title": "Inline Traceability Links"
           }
         },
         "additionalProperties": false,
@@ -10483,6 +10495,28 @@
       },
       "TraceabilityLinkSpec": {
         "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "row",
+              "conversation",
+              "flow",
+              "global"
+            ],
+            "title": "Scope",
+            "default": "row"
+          },
+          "target_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Key"
+          },
           "rule_id": {
             "anyOf": [
               {
@@ -10562,7 +10596,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "TraceabilityLinkSpec",
-        "description": "Many-to-many versioned traceability link (CP07, PD05, P40-AC15).\n\nExplicitly keeps expected_flow separate from observed_trace_flow."
+        "description": "Many-to-many versioned traceability link (CP07, PD05, P40-AC15).\n\nExplicitly keeps expected_flow separate from observed_trace_flow, and enforces\nstrict scope boundaries (row | conversation | flow | global) with zero implicit leakage."
       },
       "UserProfileResponse": {
         "properties": {
@@ -10764,6 +10798,27 @@
               }
             ]
           },
+          "payload_mapping_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payload Mapping Id"
+          },
+          "payload_mapping_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetPayloadMappingConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "sheet_name": {
             "anyOf": [
               {
@@ -10787,17 +10842,6 @@
               }
             ],
             "title": "Header Row"
-          },
-          "payload_mapping_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Payload Mapping Id"
           },
           "replace_existing_cases": {
             "type": "boolean",
@@ -10955,6 +10999,18 @@
             },
             "type": "array",
             "title": "Row Issues"
+          },
+          "payload_validation_summary": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payload Validation Summary"
           }
         },
         "additionalProperties": false,
@@ -11079,6 +11135,27 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/MetadataSchemaConfig-Input"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "payload_mapping_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payload Mapping Id"
+          },
+          "payload_mapping_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetPayloadMappingConfig"
               },
               {
                 "type": "null"

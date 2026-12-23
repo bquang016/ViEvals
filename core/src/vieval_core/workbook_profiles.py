@@ -103,6 +103,8 @@ class ImportProfileConfig(BaseModel):
         default_factory=_default_transforms
     )
     session_boundary_policy: SessionBoundaryPolicy = Field(default_factory=SessionBoundaryPolicy)
+    inline_precondition_defs: dict[str, Any] = Field(default_factory=dict)
+    inline_traceability_links: list[TraceabilityLinkSpec] = Field(default_factory=list)
 
 
 class WorkbookRowIssue(BaseModel):
@@ -192,6 +194,7 @@ class WorkbookCompilationPreview(BaseModel):
     compiled_conversations: list[CompiledConversation] = Field(default_factory=list)
     raw_rows: list[RawWorkbookRow] = Field(default_factory=list)
     row_issues: list[WorkbookRowIssue] = Field(default_factory=list)
+    payload_validation_summary: dict[str, Any] | None = None
 
 
 def build_company_six_field_template_profile() -> ImportProfileConfig:
@@ -350,19 +353,58 @@ def _read_sheet_table(
     *,
     header_row: int,
     sheet_name: str,
-) -> tuple[list[str], list[tuple[int, dict[str, Any]]]]:
-    headers: list[str] = []
+) -> tuple[list[str], list[tuple[int, dict[str, Any]]], list[WorkbookRowIssue]]:
+    """Read a sheet table losslessly; detect duplicate/ambiguous headers & unheaded data."""
+    raw_headers: list[str] = []
+    col_keys: list[str] = []
+    detected_headers: list[str] = []
     records: list[tuple[int, dict[str, Any]]] = []
+    issues: list[WorkbookRowIssue] = []
+
     for r_idx, r_vals in enumerate(ws.iter_rows(values_only=True), start=1):
         if r_idx < header_row:
             continue
         if r_idx == header_row:
-            headers = [str(c).strip() if c is not None else "" for c in (r_vals or ())]
-            if not any(headers):
+            raw_headers = [str(c).strip() if c is not None else "" for c in (r_vals or ())]
+            if not any(raw_headers):
                 raise DatasetImportError(
                     "IMPORT_MISSING_HEADERS",
                     f"Header row {header_row} in sheet '{sheet_name}' is empty.",
                 )
+            seen_norm: dict[str, tuple[int, str]] = {}
+            for col_idx, col_name in enumerate(raw_headers):
+                if not col_name:
+                    col_keys.append(f"__unheaded_col_{col_idx + 1}")
+                    continue
+                norm = col_name.lower()
+                if norm in seen_norm:
+                    first_col_idx, first_name = seen_norm[norm]
+                    pos_key = f"{col_name}__col_{col_idx + 1}"
+                    col_keys.append(pos_key)
+                    detected_headers.append(pos_key)
+                    issues.append(
+                        WorkbookRowIssue(
+                            row_number=header_row,
+                            sheet_name=sheet_name,
+                            field=col_name,
+                            code="DUPLICATE_HEADER",
+                            severity="blocking",
+                            message=(
+                                f"Duplicate/ambiguous header '{col_name}' at column {col_idx + 1} "
+                                f"(conflicts with '{first_name}' at column {first_col_idx + 1})."
+                            ),
+                            raw_value={
+                                "header": col_name,
+                                "column_index": col_idx + 1,
+                                "first_header": first_name,
+                                "first_column_index": first_col_idx + 1,
+                            },
+                        )
+                    )
+                else:
+                    seen_norm[norm] = (col_idx, col_name)
+                    col_keys.append(col_name)
+                    detected_headers.append(col_name)
             continue
         if len(records) >= MAX_IMPORT_ROWS:
             raise DatasetImportError(
@@ -372,24 +414,43 @@ def _read_sheet_table(
         if r_vals is None or all(v is None or str(v).strip() == "" for v in r_vals):
             continue
         row_dict: dict[str, Any] = {}
-        for col_idx, col_name in enumerate(headers):
-            if not col_name:
-                continue
-            row_dict[col_name] = r_vals[col_idx] if col_idx < len(r_vals) else None
+        max_len = max(len(raw_headers), len(r_vals))
+        for col_idx in range(max_len):
+            val = r_vals[col_idx] if col_idx < len(r_vals) else None
+            has_val = val is not None and str(val).strip() != ""
+            if col_idx < len(raw_headers) and raw_headers[col_idx]:
+                row_dict[col_keys[col_idx]] = val
+            elif has_val:
+                unheaded_key = f"__unheaded_col_{col_idx + 1}"
+                row_dict[unheaded_key] = val
+                issues.append(
+                    WorkbookRowIssue(
+                        row_number=r_idx,
+                        sheet_name=sheet_name,
+                        field=unheaded_key,
+                        code="UNHEADED_COLUMN_DATA",
+                        severity="blocking",
+                        message=(
+                            f"Non-empty value in unheaded column {col_idx + 1} at row {r_idx} "
+                            f"of sheet '{sheet_name}' (preserved raw, blocks publish)."
+                        ),
+                        raw_value=val,
+                    )
+                )
         records.append((r_idx, row_dict))
-    if not headers:
+    if not raw_headers:
         raise DatasetImportError(
             "IMPORT_EMPTY_FILE",
             f"Sheet '{sheet_name}' has no header row at index {header_row}.",
         )
-    return [h for h in headers if h], records
+    return detected_headers, records, issues
 
 
 def _extract_preconditions_sheet_refs(
     ws: Any,
     sheet_name: str,
 ) -> tuple[dict[str, Any], dict[str, str], list[WorkbookRowIssue]]:
-    """Extract key -> JSON value lookup from a configurable PRECONDITIONS sheet (CP06, P40-AC29)."""
+    """Extract key -> JSON value lookup from a configurable PRECONDITIONS sheet (CP06, IA402-01)."""
     resolved: dict[str, Any] = {}
     raw_map: dict[str, str] = {}
     issues: list[WorkbookRowIssue] = []
@@ -399,26 +460,106 @@ def _extract_preconditions_sheet_refs(
         return resolved, raw_map, issues
 
     # Detect whether row 1 is a header row (e.g. key/name + value/json/payload)
-    first_cells = [str(c).strip().lower() if c is not None else "" for c in rows_list[0]]
+    first_raw = [str(c).strip() if c is not None else "" for c in (rows_list[0] or ())]
+    first_cells = [c.lower() for c in first_raw]
     start_idx = 0
     key_col = 0
     val_col = 1
     if any(h in {"key", "name", "ref", "ref_key", "precondition_key", "id"} for h in first_cells):
         start_idx = 1
+        seen_hdrs: dict[str, int] = {}
         for i, h in enumerate(first_cells):
+            if h:
+                if h in seen_hdrs:
+                    issues.append(
+                        WorkbookRowIssue(
+                            row_number=1,
+                            sheet_name=sheet_name,
+                            field=first_raw[i],
+                            code="DUPLICATE_HEADER",
+                            severity="blocking",
+                            message=(
+                                f"Duplicate header '{first_raw[i]}' in preconditions sheet "
+                                f"'{sheet_name}' (columns {seen_hdrs[h] + 1} and {i + 1})."
+                            ),
+                            raw_value=first_raw[i],
+                        )
+                    )
+                else:
+                    seen_hdrs[h] = i
             if h in {"key", "name", "ref", "ref_key", "precondition_key", "id"}:
                 key_col = i
             elif h in {"value", "json", "payload", "metadata_json", "definition", "content"}:
                 val_col = i
 
+    seen_ref_norm: dict[str, tuple[int, str]] = {}
     for offset, row_vals in enumerate(rows_list[start_idx:], start=start_idx + 1):
-        if row_vals is None or len(row_vals) <= key_col:
+        if row_vals is None or all(v is None or str(v).strip() == "" for v in row_vals):
             continue
-        raw_key = row_vals[key_col]
-        if raw_key is None or str(raw_key).strip() == "":
-            continue
-        ref_key = str(unescape_spreadsheet_cell(raw_key)).strip()
+        raw_key = row_vals[key_col] if len(row_vals) > key_col else None
         raw_val = row_vals[val_col] if len(row_vals) > val_col else None
+        # Check for unheaded/extra populated columns beyond key/value
+        for col_i, cell_v in enumerate(row_vals):
+            if col_i in (key_col, val_col):
+                continue
+            if cell_v is not None and str(cell_v).strip() != "":
+                hdr_missing = start_idx == 1 and (col_i >= len(first_raw) or not first_raw[col_i])
+                if hdr_missing:
+                    issues.append(
+                        WorkbookRowIssue(
+                            row_number=offset,
+                            sheet_name=sheet_name,
+                            field=f"__unheaded_col_{col_i + 1}",
+                            code="UNHEADED_COLUMN_DATA",
+                            severity="blocking",
+                            message=(
+                                f"Non-empty value in unheaded column {col_i + 1} at row {offset} "
+                                f"of preconditions sheet '{sheet_name}'."
+                            ),
+                            raw_value=cell_v,
+                        )
+                    )
+
+        if raw_key is None or str(raw_key).strip() == "":
+            if raw_val is not None and str(raw_val).strip() != "":
+                issues.append(
+                    WorkbookRowIssue(
+                        row_number=offset,
+                        sheet_name=sheet_name,
+                        field="key",
+                        code="PRECONDITION_MISSING_KEY",
+                        severity="blocking",
+                        message=(
+                            f"Row {offset} in preconditions sheet '{sheet_name}' has a value "
+                            "without a precondition key."
+                        ),
+                        raw_value=raw_val,
+                    )
+                )
+            continue
+
+        ref_key = str(unescape_spreadsheet_cell(raw_key)).strip()
+        ref_norm = ref_key.lower()
+        if ref_norm in seen_ref_norm:
+            prev_row, prev_key = seen_ref_norm[ref_norm]
+            issues.append(
+                WorkbookRowIssue(
+                    row_number=offset,
+                    sheet_name=sheet_name,
+                    field=ref_key,
+                    code="DUPLICATE_PRECONDITION_REF",
+                    severity="blocking",
+                    message=(
+                        f"Duplicate precondition reference '{ref_key}' in '{sheet_name}' "
+                        f"at row {offset} (conflicts with '{prev_key}' at row {prev_row}). "
+                        "First definition preserved; resolve duplicate before publish."
+                    ),
+                    raw_value=raw_val,
+                )
+            )
+            continue
+        seen_ref_norm[ref_norm] = (offset, ref_key)
+
         if _is_dangerous_formula_string(raw_val):
             issues.append(
                 WorkbookRowIssue(
@@ -474,16 +615,32 @@ def _extract_preconditions_sheet_refs(
     return resolved, raw_map, issues
 
 
+_VALID_TRACE_SCOPES = {"row", "conversation", "flow", "global"}
+
+
 def _extract_traceability_sheet_links(
     ws: Any,
     sheet_name: str,
-) -> dict[str, list[TraceabilityLinkSpec]]:
-    """Extract optional configurable traceability links keyed by flow / row key / rule id."""
-    by_key: dict[str, list[TraceabilityLinkSpec]] = {}
+) -> tuple[list[TraceabilityLinkSpec], list[WorkbookRowIssue]]:
+    """Extract strictly-scoped traceability links without silent skip or implicit broadening."""
+    links: list[TraceabilityLinkSpec] = []
+    issues: list[WorkbookRowIssue] = []
     try:
-        headers, records = _read_sheet_table(ws, header_row=1, sheet_name=sheet_name)
-    except DatasetImportError:
-        return by_key
+        headers, records, table_issues = _read_sheet_table(ws, header_row=1, sheet_name=sheet_name)
+    except DatasetImportError as exc:
+        issues.append(
+            WorkbookRowIssue(
+                row_number=1,
+                sheet_name=sheet_name,
+                field=None,
+                code="MALFORMED_TRACEABILITY_SHEET",
+                severity="blocking",
+                message=f"Malformed traceability sheet '{sheet_name}': {exc.message}",
+            )
+        )
+        return links, issues
+
+    issues.extend(table_issues)
     header_lower = {h.lower(): h for h in headers}
 
     def _pick(row: Mapping[str, Any], candidates: tuple[str, ...]) -> str | None:
@@ -500,19 +657,161 @@ def _extract_traceability_sheet_links(
         exp_beh = _pick(row, ("expected_behavior", "expected_behavior_ref", "behavior"))
         src_ver = _pick(row, ("version", "source_version", "rule_version")) or "v1"
         row_key = _pick(row, ("case_id", "id", "raw_row_key", "external_case_key"))
-        link = TraceabilityLinkSpec(
-            rule_id=rule_id,
-            requirement_id=req_id,
-            expected_flow=exp_flow,
-            expected_behavior_ref=exp_beh,
-            source_sheet=sheet_name,
-            source_version=src_ver,
-            provenance={"source_row_number": row_no, "source_sheet": sheet_name},
+        conv_key = _pick(row, ("conversation_key", "conversation_id", "conv_key"))
+        raw_scope = _pick(row, ("scope", "link_scope", "target_scope"))
+
+        if not any((rule_id, req_id, exp_beh)):
+            issues.append(
+                WorkbookRowIssue(
+                    row_number=row_no,
+                    sheet_name=sheet_name,
+                    field="rule_id",
+                    code="TRACEABILITY_EMPTY_RULE_REF",
+                    severity="blocking",
+                    message=(
+                        f"Traceability row {row_no} in '{sheet_name}' must specify at least one "
+                        "of rule_id, requirement_id, or expected_behavior."
+                    ),
+                )
+            )
+            continue
+
+        scope: Literal["row", "conversation", "flow", "global"]
+        target_key: str | None = None
+        if raw_scope is not None:
+            norm_scope = raw_scope.lower()
+            if norm_scope not in _VALID_TRACE_SCOPES:
+                issues.append(
+                    WorkbookRowIssue(
+                        row_number=row_no,
+                        sheet_name=sheet_name,
+                        field="scope",
+                        code="INVALID_TRACEABILITY_SCOPE",
+                        severity="blocking",
+                        message=(
+                            f"Invalid traceability scope '{raw_scope}' at row {row_no} in "
+                            f"'{sheet_name}'. Allowed: row, conversation, flow, global."
+                        ),
+                        raw_value=raw_scope,
+                    )
+                )
+                continue
+            scope = norm_scope  # type: ignore[assignment]
+            if scope == "row":
+                if not row_key:
+                    issues.append(
+                        WorkbookRowIssue(
+                            row_number=row_no,
+                            sheet_name=sheet_name,
+                            field="case_id",
+                            code="TRACEABILITY_MISSING_TARGET_KEY",
+                            severity="blocking",
+                            message=(
+                                f"Row-scoped traceability entry at row {row_no} requires case_id."
+                            ),
+                        )
+                    )
+                    continue
+                target_key = row_key
+            elif scope == "conversation":
+                if not conv_key:
+                    issues.append(
+                        WorkbookRowIssue(
+                            row_number=row_no,
+                            sheet_name=sheet_name,
+                            field="conversation_key",
+                            code="TRACEABILITY_MISSING_TARGET_KEY",
+                            severity="blocking",
+                            message=(
+                                f"Conversation-scoped traceability entry at row {row_no} "
+                                "requires conversation_key."
+                            ),
+                        )
+                    )
+                    continue
+                target_key = conv_key
+            elif scope == "flow":
+                if row_key:
+                    issues.append(
+                        WorkbookRowIssue(
+                            row_number=row_no,
+                            sheet_name=sheet_name,
+                            field="scope",
+                            code="AMBIGUOUS_TRACEABILITY_SCOPE",
+                            severity="blocking",
+                            message=(
+                                f"Traceability row {row_no} declares scope='flow' but also sets "
+                                f"case_id='{row_key}'. Clear case_id for flow-wide links or use "
+                                "scope='row'."
+                            ),
+                            raw_value={"scope": raw_scope, "case_id": row_key, "flow": exp_flow},
+                        )
+                    )
+                    continue
+                if not exp_flow:
+                    issues.append(
+                        WorkbookRowIssue(
+                            row_number=row_no,
+                            sheet_name=sheet_name,
+                            field="expected_flow",
+                            code="TRACEABILITY_MISSING_TARGET_KEY",
+                            severity="blocking",
+                            message=(
+                                f"Flow-scoped traceability entry at row {row_no} requires "
+                                "expected_flow."
+                            ),
+                        )
+                    )
+                    continue
+                target_key = exp_flow
+            else:
+                target_key = "*"
+        else:
+            # No explicit scope column: bind strictly to most specific key ONLY (no implicit leak)
+            if row_key:
+                scope = "row"
+                target_key = row_key
+            elif conv_key:
+                scope = "conversation"
+                target_key = conv_key
+            elif exp_flow:
+                scope = "flow"
+                target_key = exp_flow
+            else:
+                issues.append(
+                    WorkbookRowIssue(
+                        row_number=row_no,
+                        sheet_name=sheet_name,
+                        field="case_id",
+                        code="TRACEABILITY_MISSING_TARGET_KEY",
+                        severity="blocking",
+                        message=(
+                            f"Traceability row {row_no} in '{sheet_name}' has no target key "
+                            "(case_id, conversation_key, or expected_flow)."
+                        ),
+                    )
+                )
+                continue
+
+        links.append(
+            TraceabilityLinkSpec(
+                scope=scope,
+                target_key=target_key,
+                rule_id=rule_id,
+                requirement_id=req_id,
+                expected_flow=exp_flow,
+                expected_behavior_ref=exp_beh,
+                source_sheet=sheet_name,
+                source_version=src_ver,
+                provenance={
+                    "source_row_number": row_no,
+                    "source_sheet": sheet_name,
+                    "scope": scope,
+                    "target_key": target_key,
+                },
+            )
         )
-        for index_key in (row_key, exp_flow):
-            if index_key:
-                by_key.setdefault(index_key, []).append(link)
-    return by_key
+    return links, issues
 
 
 def _apply_transforms(value: Any, transforms: list[Literal["trim", "normalize_newlines"]]) -> Any:
@@ -588,15 +887,15 @@ def parse_workbook_with_profile(
                 )
 
         eff_header_row = header_row if header_row is not None else profile.header_row
-        detected_cols, raw_records = _read_sheet_table(
+        detected_cols, raw_records, table_issues = _read_sheet_table(
             wb[selected_sheet],
             header_row=eff_header_row,
             sheet_name=selected_sheet,
         )
 
-        row_issues: list[WorkbookRowIssue] = []
+        row_issues: list[WorkbookRowIssue] = list(table_issues)
 
-        # Resolve optional PRECONDITIONS sheet (configurable alias)
+        # Resolve optional PRECONDITIONS sheet (configurable alias) + inline profile preconditions
         precond_sheet = _find_matching_sheet(available_sheets, profile.preconditions_sheet_aliases)
         precond_refs: dict[str, Any] = dict(known_precondition_refs or {})
         if precond_sheet and precond_sheet != selected_sheet:
@@ -605,12 +904,54 @@ def parse_workbook_with_profile(
             )
             precond_refs.update(sheet_refs)
             row_issues.extend(precond_issues)
+        for inline_k, inline_v in (profile.inline_precondition_defs or {}).items():
+            if inline_k in precond_refs and not json_semantic_equal(
+                precond_refs[inline_k], inline_v
+            ):
+                row_issues.append(
+                    WorkbookRowIssue(
+                        row_number=eff_header_row,
+                        sheet_name=selected_sheet,
+                        field=inline_k,
+                        code="DUPLICATE_PRECONDITION_REF",
+                        severity="blocking",
+                        message=(
+                            f"Inline precondition '{inline_k}' conflicts with definition in "
+                            f"preconditions sheet '{precond_sheet}'."
+                        ),
+                        raw_value=inline_v,
+                    )
+                )
+            else:
+                precond_refs[inline_k] = inline_v
 
-        # Resolve optional Traceability sheet (configurable alias)
+        # Resolve optional Traceability sheet (configurable alias) + inline profile traceability
         trace_sheet = _find_matching_sheet(available_sheets, profile.traceability_sheet_aliases)
-        trace_links_by_key: dict[str, list[TraceabilityLinkSpec]] = {}
+        all_trace_specs: list[TraceabilityLinkSpec] = []
         if trace_sheet and trace_sheet != selected_sheet:
-            trace_links_by_key = _extract_traceability_sheet_links(wb[trace_sheet], trace_sheet)
+            sheet_trace_links, trace_issues = _extract_traceability_sheet_links(
+                wb[trace_sheet], trace_sheet
+            )
+            all_trace_specs.extend(sheet_trace_links)
+            row_issues.extend(trace_issues)
+        for inline_lnk in profile.inline_traceability_links or []:
+            all_trace_specs.append(inline_lnk)
+
+        trace_by_row: dict[str, list[tuple[int, TraceabilityLinkSpec]]] = {}
+        trace_by_conv: dict[str, list[tuple[int, TraceabilityLinkSpec]]] = {}
+        trace_by_flow: dict[str, list[tuple[int, TraceabilityLinkSpec]]] = {}
+        trace_global: list[tuple[int, TraceabilityLinkSpec]] = []
+        for idx_t, tlink in enumerate(all_trace_specs):
+            if tlink.scope == "row" and tlink.target_key:
+                trace_by_row.setdefault(tlink.target_key, []).append((idx_t, tlink))
+            elif tlink.scope == "conversation" and tlink.target_key:
+                trace_by_conv.setdefault(tlink.target_key, []).append((idx_t, tlink))
+            elif tlink.scope == "flow" and (tlink.target_key or tlink.expected_flow):
+                fkey = tlink.target_key or tlink.expected_flow or ""
+                trace_by_flow.setdefault(fkey, []).append((idx_t, tlink))
+            elif tlink.scope == "global":
+                trace_global.append((idx_t, tlink))
+        matched_trace_indices: set[int] = set()
 
         # CP04: Resolve column mappings & detect alias conflicts!
         detected_lower = {c.lower(): c for c in detected_cols}
@@ -752,7 +1093,7 @@ def parse_workbook_with_profile(
                     seen_raw_row_keys.add(raw_row_key)
 
             unmapped_fields = {
-                col: cleaned_row.get(col) for col in unmapped_columns if col in cleaned_row
+                col: cleaned_row.get(col) for col in cleaned_row if col not in mapped_source_cols
             }
 
             section_name = str(_get_field("section_name") or "").strip()
@@ -1041,27 +1382,40 @@ def parse_workbook_with_profile(
             assert current_conv is not None
             turn_idx = len(current_conv.turns) + 1
             turn_trace_links: list[TraceabilityLinkSpec] = []
-            seen_trace_sigs: set[tuple[str | None, str | None, str | None, Any]] = set()
-            for lookup_k in (raw_row_key, expected_flow):
-                if lookup_k and lookup_k in trace_links_by_key:
-                    for base_link in trace_links_by_key[lookup_k]:
-                        sig = (
-                            base_link.rule_id,
-                            base_link.requirement_id,
-                            base_link.expected_flow,
-                            base_link.provenance.get("source_row_number"),
-                        )
-                        if sig in seen_trace_sigs:
-                            continue
-                        seen_trace_sigs.add(sig)
-                        turn_trace_links.append(
-                            base_link.model_copy(
-                                update={
-                                    "conversation_key": current_conv.conversation_key,
-                                    "turn_index": turn_idx,
-                                }
-                            )
-                        )
+            seen_trace_sigs: set[
+                tuple[str, str | None, str | None, str | None, str | None, Any]
+            ] = set()
+            candidate_links: list[tuple[int, TraceabilityLinkSpec]] = []
+            if raw_row_key and raw_row_key in trace_by_row:
+                candidate_links.extend(trace_by_row[raw_row_key])
+            if current_conv.conversation_key in trace_by_conv:
+                candidate_links.extend(trace_by_conv[current_conv.conversation_key])
+            if expected_flow and expected_flow in trace_by_flow:
+                candidate_links.extend(trace_by_flow[expected_flow])
+            if trace_global:
+                candidate_links.extend(trace_global)
+
+            for idx_t, base_link in candidate_links:
+                matched_trace_indices.add(idx_t)
+                sig = (
+                    base_link.scope,
+                    base_link.target_key,
+                    base_link.rule_id,
+                    base_link.requirement_id,
+                    base_link.expected_flow,
+                    base_link.provenance.get("source_row_number"),
+                )
+                if sig in seen_trace_sigs:
+                    continue
+                seen_trace_sigs.add(sig)
+                turn_trace_links.append(
+                    base_link.model_copy(
+                        update={
+                            "conversation_key": current_conv.conversation_key,
+                            "turn_index": turn_idx,
+                        }
+                    )
+                )
 
             compiled_turn = CompiledTurn(
                 turn_index=turn_idx,
@@ -1096,6 +1450,25 @@ def parse_workbook_with_profile(
                     is_valid=not row_has_blocking,
                 )
             )
+
+        # H02: Surface unresolved traceability references (never silently skip dangling refs)
+        for idx_t, tlink in enumerate(all_trace_specs):
+            if idx_t not in matched_trace_indices and tlink.scope != "global":
+                row_issues.append(
+                    WorkbookRowIssue(
+                        row_number=int(tlink.provenance.get("source_row_number") or eff_header_row),
+                        sheet_name=tlink.source_sheet or trace_sheet or selected_sheet,
+                        field="traceability",
+                        code="UNRESOLVED_TRACEABILITY_REF",
+                        severity="blocking",
+                        message=(
+                            f"Traceability {tlink.scope}-scoped reference '{tlink.target_key}' "
+                            f"(rule={tlink.rule_id or tlink.requirement_id}) matched zero rows "
+                            f"in sheet '{selected_sheet}'."
+                        ),
+                        raw_value={"scope": tlink.scope, "target_key": tlink.target_key},
+                    )
+                )
 
         # Compute deterministic fingerprints per conversation
         for conv in compiled_conversations:

@@ -1274,7 +1274,7 @@ export interface paths {
         put?: never;
         /**
          * Dry Preview Payload Mapping
-         * @description Zero-network deterministic target payload dry preview (P40-AC16, P40-AC17).
+         * @description Zero-network deterministic target payload dry preview (P40-AC16, P40-AC17, IA402-03).
          */
         post: operations["dry_preview_payload_mapping_api_v1_projects__project_id__payload_mappings_dry_preview_post"];
         delete?: never;
@@ -1294,7 +1294,7 @@ export interface paths {
         put?: never;
         /**
          * Preview Dataset Workbook
-         * @description Compile multi-sheet workbook with profile & metadata schema without writing DB.
+         * @description Compile multi-sheet workbook with profile, metadata & payload validation (0 network).
          */
         post: operations["preview_dataset_workbook_api_v1_datasets__dataset_id__workbook_preview_post"];
         delete?: never;
@@ -2105,6 +2105,12 @@ export interface components {
             /** Transforms */
             transforms?: ("trim" | "normalize_newlines")[];
             session_boundary_policy?: components["schemas"]["SessionBoundaryPolicy"];
+            /** Inline Precondition Defs */
+            inline_precondition_defs?: {
+                [key: string]: unknown;
+            };
+            /** Inline Traceability Links */
+            inline_traceability_links?: components["schemas"]["TraceabilityLinkSpec"][];
         };
         /** ImportProfileCreateRequest */
         ImportProfileCreateRequest: {
@@ -3773,9 +3779,18 @@ export interface components {
          * TraceabilityLinkSpec
          * @description Many-to-many versioned traceability link (CP07, PD05, P40-AC15).
          *
-         *     Explicitly keeps expected_flow separate from observed_trace_flow.
+         *     Explicitly keeps expected_flow separate from observed_trace_flow, and enforces
+         *     strict scope boundaries (row | conversation | flow | global) with zero implicit leakage.
          */
         TraceabilityLinkSpec: {
+            /**
+             * Scope
+             * @default row
+             * @enum {string}
+             */
+            scope: "row" | "conversation" | "flow" | "global";
+            /** Target Key */
+            target_key?: string | null;
             /** Rule Id */
             rule_id?: string | null;
             /** Requirement Id */
@@ -3873,12 +3888,13 @@ export interface components {
             /** Metadata Schema Id */
             metadata_schema_id?: string | null;
             metadata_schema_config?: components["schemas"]["MetadataSchemaConfig-Input"] | null;
+            /** Payload Mapping Id */
+            payload_mapping_id?: string | null;
+            payload_mapping_config?: components["schemas"]["TargetPayloadMappingConfig"] | null;
             /** Sheet Name */
             sheet_name?: string | null;
             /** Header Row */
             header_row?: number | null;
-            /** Payload Mapping Id */
-            payload_mapping_id?: string | null;
             /**
              * Replace Existing Cases
              * @default false
@@ -3963,6 +3979,10 @@ export interface components {
             raw_rows?: components["schemas"]["RawWorkbookRow"][];
             /** Row Issues */
             row_issues?: components["schemas"]["WorkbookRowIssue"][];
+            /** Payload Validation Summary */
+            payload_validation_summary?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** WorkbookInspectRequest */
         WorkbookInspectRequest: {
@@ -4003,6 +4023,9 @@ export interface components {
             /** Metadata Schema Id */
             metadata_schema_id?: string | null;
             metadata_schema_config?: components["schemas"]["MetadataSchemaConfig-Input"] | null;
+            /** Payload Mapping Id */
+            payload_mapping_id?: string | null;
+            payload_mapping_config?: components["schemas"]["TargetPayloadMappingConfig"] | null;
             /** Sheet Name */
             sheet_name?: string | null;
             /** Header Row */

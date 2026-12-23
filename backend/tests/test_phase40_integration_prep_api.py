@@ -276,3 +276,456 @@ def test_p40_full_api_workflow_profiles_metadata_payload_blocking_and_immutable_
     hd_pub = client.post(f"/api/v1/datasets/{hd_dataset_id}/publish", json={}, headers=hdrs)
     assert hd_pub.status_code == 200
     assert hd_pub.json()["is_immutable"] is True
+
+
+# --- Hotfix H03, H04, H05 Backend Negative & Regression Tests ---
+
+
+def test_h03_cross_project_and_inline_conflict_integration_ids_rejected_atomically(
+    client: TestClient,
+) -> None:
+    """IA402-03: cross-project IDs and inline+ID conflicts rejected before DB/artifact write."""
+    client.app.state.artifact_store._max_bytes = 5 * 1024 * 1024  # type: ignore[attr-defined]
+    seed_user(
+        client,
+        username="h03_user_a",
+        email="h03_a@synthetic.local",
+        password="H03SyntheticPass!123",
+    )
+    csrf = _login(client, "h03_user_a", "H03SyntheticPass!123")
+    hdrs = _headers(csrf)
+
+    proj_a = client.post(
+        "/api/v1/projects",
+        json={"name": "H03 Project A", "slug": "h03-proj-a"},
+        headers=hdrs,
+    ).json()["id"]
+    proj_b = client.post(
+        "/api/v1/projects",
+        json={"name": "H03 Project B", "slug": "h03-proj-b"},
+        headers=hdrs,
+    ).json()["id"]
+
+    ds_a = client.post(
+        f"/api/v1/projects/{proj_a}/datasets",
+        json={"name": "H03 Dataset A", "description": ""},
+        headers=hdrs,
+    ).json()
+    ds_a_id = ds_a["id"]
+    ver_a_id = ds_a["current_draft_version_id"]
+
+    prof_a_cfg = build_company_six_field_template_profile().model_dump()
+    prof_b_id = client.post(
+        f"/api/v1/projects/{proj_b}/import-profiles",
+        json={"config": prof_a_cfg},
+        headers=hdrs,
+    ).json()["id"]
+    prof_a_id = client.post(
+        f"/api/v1/projects/{proj_a}/import-profiles",
+        json={"config": prof_a_cfg},
+        headers=hdrs,
+    ).json()["id"]
+
+    schema_b_id = client.post(
+        f"/api/v1/projects/{proj_b}/metadata-schemas",
+        json={"schema_config": build_foodgo_synthetic_metadata_schema().model_dump()},
+        headers=hdrs,
+    ).json()["id"]
+    pm_b_id = client.post(
+        f"/api/v1/projects/{proj_b}/payload-mappings",
+        json={"mapping_config": build_foodgo_synthetic_payload_mapping().model_dump()},
+        headers=hdrs,
+    ).json()["id"]
+
+    fg_b64 = base64.b64encode(build_synthetic_foodgo_workbook_bytes()).decode("ascii")
+
+    # 1. Cross-project import_profile_id + inline profile_config on preview & commit-draft -> 404
+    r_prev_x = client.post(
+        f"/api/v1/datasets/{ds_a_id}/workbook/preview",
+        json={
+            "filename": "fg.xlsx",
+            "content_base64": fg_b64,
+            "import_profile_id": prof_b_id,
+            "profile_config": prof_a_cfg,
+            "sheet_name": "Test data",
+        },
+        headers=hdrs,
+    )
+    assert r_prev_x.status_code == 404
+
+    r_commit_x_prof = client.post(
+        f"/api/v1/datasets/{ds_a_id}/workbook/commit-draft",
+        json={
+            "filename": "fg.xlsx",
+            "content_base64": fg_b64,
+            "import_profile_id": prof_b_id,
+            "profile_config": prof_a_cfg,
+            "sheet_name": "Test data",
+        },
+        headers=hdrs,
+    )
+    assert r_commit_x_prof.status_code == 404
+
+    # 2. Cross-project metadata_schema_id + inline schema -> 404
+    r_commit_x_schema = client.post(
+        f"/api/v1/datasets/{ds_a_id}/workbook/commit-draft",
+        json={
+            "filename": "fg.xlsx",
+            "content_base64": fg_b64,
+            "import_profile_id": prof_a_id,
+            "metadata_schema_id": schema_b_id,
+            "metadata_schema_config": build_foodgo_synthetic_metadata_schema().model_dump(),
+            "sheet_name": "Test data",
+        },
+        headers=hdrs,
+    )
+    assert r_commit_x_schema.status_code == 404
+
+    # 3. Cross-project payload_mapping_id on commit-draft AND dry-preview (inline+ID) -> 404
+    r_commit_x_pm = client.post(
+        f"/api/v1/datasets/{ds_a_id}/workbook/commit-draft",
+        json={
+            "filename": "fg.xlsx",
+            "content_base64": fg_b64,
+            "import_profile_id": prof_a_id,
+            "payload_mapping_id": pm_b_id,
+            "sheet_name": "Test data",
+        },
+        headers=hdrs,
+    )
+    assert r_commit_x_pm.status_code == 404
+
+    r_dry_x = client.post(
+        f"/api/v1/projects/{proj_a}/payload-mappings/dry-preview",
+        json={
+            "mapping_id": pm_b_id,
+            "mapping_config": build_foodgo_synthetic_payload_mapping().model_dump(),
+            "turn_input": {"text": "hi"},
+        },
+        headers=hdrs,
+    )
+    assert r_dry_x.status_code == 404
+
+    # 4. Same-project valid import_profile_id + conflicting inline profile_config -> 409
+    mutated_prof = dict(prof_a_cfg)
+    mutated_prof["name"] = "Conflicting Inline Name"
+    r_conflict = client.post(
+        f"/api/v1/datasets/{ds_a_id}/workbook/commit-draft",
+        json={
+            "filename": "fg.xlsx",
+            "content_base64": fg_b64,
+            "import_profile_id": prof_a_id,
+            "profile_config": mutated_prof,
+            "sheet_name": "Test data",
+        },
+        headers=hdrs,
+    )
+    assert r_conflict.status_code == 409
+    assert r_conflict.json()["error"]["code"] == "IMPORT_PROFILE_CONFLICT"
+
+    # 4b. Different owner's project import_profile_id -> 404 sanitized
+    seed_user(
+        client,
+        username="h03_other_owner",
+        email="h03_other@synthetic.local",
+        password="H03OtherPass!123",
+    )
+    csrf_other = _login(client, "h03_other_owner", "H03OtherPass!123")
+    hdrs_other = _headers(csrf_other)
+    proj_c = client.post(
+        "/api/v1/projects",
+        json={"name": "H03 Other Owner Proj", "slug": "h03-proj-c"},
+        headers=hdrs_other,
+    ).json()["id"]
+    prof_c_id = client.post(
+        f"/api/v1/projects/{proj_c}/import-profiles",
+        json={"config": prof_a_cfg},
+        headers=hdrs_other,
+    ).json()["id"]
+    # Log back in as h03_user_a and try referencing prof_c_id
+    csrf = _login(client, "h03_user_a", "H03SyntheticPass!123")
+    hdrs = _headers(csrf)
+    r_other_owner = client.post(
+        f"/api/v1/datasets/{ds_a_id}/workbook/preview",
+        json={
+            "filename": "fg.xlsx",
+            "content_base64": fg_b64,
+            "import_profile_id": prof_c_id,
+            "sheet_name": "Test data",
+        },
+        headers=hdrs,
+    )
+    assert r_other_owner.status_code == 404
+
+    # Atomic unchanged state: no DatasetIntegrationConfig created on any rejected call!
+    cfg_after = client.get(f"/api/v1/dataset-versions/{ver_a_id}/integration-config")
+    assert cfg_after.status_code == 200
+    assert cfg_after.json() is None
+
+
+def test_h04_cow_clones_integration_config_and_republish_preserves_parent_immutability(
+    client: TestClient,
+) -> None:
+    """IA402-04: COW retains integration config/provenance while keeping parent v1 immutable."""
+    client.app.state.artifact_store._max_bytes = 5 * 1024 * 1024  # type: ignore[attr-defined]
+    seed_user(
+        client,
+        username="h04_user",
+        email="h04@synthetic.local",
+        password="H04SyntheticPass!123",
+    )
+    csrf = _login(client, "h04_user", "H04SyntheticPass!123")
+    hdrs = _headers(csrf)
+
+    proj_id = client.post(
+        "/api/v1/projects",
+        json={"name": "H04 COW Proj", "slug": "h04-cow-proj"},
+        headers=hdrs,
+    ).json()["id"]
+    ds_id = client.post(
+        f"/api/v1/projects/{proj_id}/datasets",
+        json={"name": "H04 Dataset", "description": ""},
+        headers=hdrs,
+    ).json()["id"]
+
+    prof_id = client.post(
+        f"/api/v1/projects/{proj_id}/import-profiles",
+        json={"config": build_company_six_field_template_profile().model_dump()},
+        headers=hdrs,
+    ).json()["id"]
+    schema_id = client.post(
+        f"/api/v1/projects/{proj_id}/metadata-schemas",
+        json={"schema_config": build_foodgo_synthetic_metadata_schema().model_dump()},
+        headers=hdrs,
+    ).json()["id"]
+    pm_id = client.post(
+        f"/api/v1/projects/{proj_id}/payload-mappings",
+        json={"mapping_config": build_foodgo_synthetic_payload_mapping().model_dump()},
+        headers=hdrs,
+    ).json()["id"]
+
+    fg_b64 = base64.b64encode(build_synthetic_foodgo_workbook_bytes()).decode("ascii")
+    commit1 = client.post(
+        f"/api/v1/datasets/{ds_id}/workbook/commit-draft",
+        json={
+            "filename": "synthetic_foodgo.xlsx",
+            "content_base64": fg_b64,
+            "import_profile_id": prof_id,
+            "metadata_schema_id": schema_id,
+            "payload_mapping_id": pm_id,
+            "sheet_name": "Test data",
+        },
+        headers=hdrs,
+    )
+    assert commit1.status_code == 200
+    v1_pub = client.post(f"/api/v1/datasets/{ds_id}/publish", json={}, headers=hdrs)
+    assert v1_pub.status_code == 200
+    v1_id = v1_pub.json()["id"]
+    v1_hash = v1_pub.json()["content_hash"]
+    v1_cfg_before = client.get(f"/api/v1/dataset-versions/{v1_id}/integration-config").json()
+
+    # Create v2 draft via COW
+    v2_draft = client.post(f"/api/v1/datasets/{ds_id}/drafts", json={}, headers=hdrs)
+    assert v2_draft.status_code == 201
+    v2_id = v2_draft.json()["id"]
+
+    v2_cfg = client.get(f"/api/v1/dataset-versions/{v2_id}/integration-config").json()
+    assert v2_cfg is not None
+    assert v2_cfg["id"] != v1_cfg_before["id"]
+    assert v2_cfg["is_immutable"] is False
+    assert v2_cfg["frozen_snapshot"] is None
+    assert v2_cfg["import_profile_id"] == prof_id
+    assert v2_cfg["metadata_schema_id"] == schema_id
+    assert v2_cfg["payload_mapping_id"] == pm_id
+    assert v2_cfg["source_checksum_sha256"] == v1_cfg_before["source_checksum_sha256"]
+
+    # Edit a case in v2 draft & republish v2
+    v2_cases = client.get(f"/api/v1/datasets/{ds_id}/cases?version_id={v2_id}").json()["items"]
+    first_case = v2_cases[0]
+    clean_turns = [
+        {k: v for k, v in t.items() if k not in {"id", "test_case_id", "created_at", "updated_at"}}
+        for t in first_case["turns"]
+    ]
+    upd = client.patch(
+        f"/api/v1/datasets/{ds_id}/cases/{first_case['id']}",
+        json={
+            "title": "Edited Title in v2 COW Draft",
+            "turns": clean_turns,
+        },
+        headers=hdrs,
+    )
+    assert upd.status_code == 200
+
+    v2_pub = client.post(f"/api/v1/datasets/{ds_id}/publish", json={}, headers=hdrs)
+    assert v2_pub.status_code == 200
+    assert v2_pub.json()["content_hash"] != v1_hash
+
+    # Parent v1 snapshot & hash remain 100% immutable and unchanged
+    v1_cfg_after = client.get(f"/api/v1/dataset-versions/{v1_id}/integration-config").json()
+    assert v1_cfg_after["is_immutable"] is True
+    assert v1_cfg_after["frozen_snapshot"] == v1_cfg_before["frozen_snapshot"]
+    v2_cfg_pub = client.get(f"/api/v1/dataset-versions/{v2_id}/integration-config").json()
+    assert v2_cfg_pub["is_immutable"] is True
+    assert v2_cfg_pub["frozen_snapshot"]["import_profile"]["id"] == prof_id
+
+    # Legacy non-integration dataset COW -> edit -> republish remains unaffected
+    leg_ds_id = client.post(
+        f"/api/v1/projects/{proj_id}/datasets",
+        json={"name": "Legacy Manual Dataset", "description": ""},
+        headers=hdrs,
+    ).json()["id"]
+    c_res = client.post(
+        f"/api/v1/datasets/{leg_ds_id}/cases",
+        json={
+            "external_case_key": "LEG-1",
+            "title": "Legacy Case",
+            "turns": [{"turn_index": 1, "input_type": "text", "input_payload": {"text": "Hi"}}],
+        },
+        headers=hdrs,
+    )
+    assert c_res.status_code == 201
+    leg_v1 = client.post(f"/api/v1/datasets/{leg_ds_id}/publish", json={}, headers=hdrs)
+    assert leg_v1.status_code == 200
+    leg_v2 = client.post(f"/api/v1/datasets/{leg_ds_id}/drafts", json={}, headers=hdrs)
+    assert leg_v2.status_code == 201
+    assert (
+        client.get(f"/api/v1/dataset-versions/{leg_v2.json()['id']}/integration-config").json()
+        is None
+    )
+    leg_v2_pub = client.post(f"/api/v1/datasets/{leg_ds_id}/publish", json={}, headers=hdrs)
+    assert leg_v2_pub.status_code == 200
+
+
+def test_h05_per_turn_payload_validation_stale_draft_edit_and_inline_config_freeze(
+    client: TestClient,
+) -> None:
+    """IA402-05: bad turn 2 blocks publish, edited draft cannot bypass, inline config frozen."""
+    client.app.state.artifact_store._max_bytes = 5 * 1024 * 1024  # type: ignore[attr-defined]
+    seed_user(
+        client,
+        username="h05_user",
+        email="h05@synthetic.local",
+        password="H05SyntheticPass!123",
+    )
+    csrf = _login(client, "h05_user", "H05SyntheticPass!123")
+    hdrs = _headers(csrf)
+
+    proj_id = client.post(
+        "/api/v1/projects",
+        json={"name": "H05 Val Proj", "slug": "h05-val-proj"},
+        headers=hdrs,
+    ).json()["id"]
+    ds_id = client.post(
+        f"/api/v1/projects/{proj_id}/datasets",
+        json={"name": "H05 Dataset", "description": ""},
+        headers=hdrs,
+    ).json()["id"]
+
+    # 1. Workbook with valid Turn 1 and invalid Turn 2 (missing required current_location)
+    wb_bad_t2 = openpyxl.Workbook()
+    ws_pre = wb_bad_t2.active
+    assert ws_pre is not None
+    ws_pre.title = "PRECONDITIONS"
+    ws_pre.append(["key", "json"])
+    ws_pre.append(
+        [
+            "_USER_METADATA_GOOD",
+            '{"external_user_id":"u1","current_location":{"lat":10.7,"long":106.7,"title":"D1"}}',
+        ]
+    )
+    ws_pre.append(["_USER_METADATA_NO_LOC", '{"external_user_id":"u1"}'])
+    ws_data = wb_bad_t2.create_sheet("Test data")
+    ws_data.append(["id", "section_name", "custom_preconds", "custom_nlp_sample"])
+    ws_data.append(["T1", "Sec", "$RESET _USER_METADATA_GOOD", "First valid turn"])
+    ws_data.append(["T2", "Sec", "_USER_METADATA_NO_LOC", "Second turn missing location"])
+    buf_t2 = io.BytesIO()
+    wb_bad_t2.save(buf_t2)
+    b64_t2 = base64.b64encode(buf_t2.getvalue()).decode("ascii")
+
+    # Commit with inline configs ONLY (no saved IDs) + payload mapping
+    prof_inline = build_company_six_field_template_profile().model_dump()
+    pm_inline = build_foodgo_synthetic_payload_mapping().model_dump()
+    commit_bad_t2 = client.post(
+        f"/api/v1/datasets/{ds_id}/workbook/commit-draft",
+        json={
+            "filename": "bad_t2.xlsx",
+            "content_base64": b64_t2,
+            "profile_config": prof_inline,
+            "payload_mapping_config": pm_inline,
+            "sheet_name": "Test data",
+            "replace_existing_cases": True,
+        },
+        headers=hdrs,
+    )
+    assert commit_bad_t2.status_code == 200
+    assert commit_bad_t2.json()["can_publish"] is False
+    assert commit_bad_t2.json()["blocking_issue_count"] >= 1
+
+    pub_fail_t2 = client.post(f"/api/v1/datasets/{ds_id}/publish", json={}, headers=hdrs)
+    assert pub_fail_t2.status_code == 409
+
+    # 2. Commit clean FoodGo workbook using INLINE-ONLY configs (no saved IDs)
+    fg_b64 = base64.b64encode(build_synthetic_foodgo_workbook_bytes()).decode("ascii")
+    schema_inline = build_foodgo_synthetic_metadata_schema().model_dump()
+    commit_inline_ok = client.post(
+        f"/api/v1/datasets/{ds_id}/workbook/commit-draft",
+        json={
+            "filename": "synthetic_foodgo.xlsx",
+            "content_base64": fg_b64,
+            "profile_config": prof_inline,
+            "metadata_schema_config": schema_inline,
+            "payload_mapping_config": pm_inline,
+            "sheet_name": "Test data",
+            "replace_existing_cases": True,
+        },
+        headers=hdrs,
+    )
+    assert commit_inline_ok.status_code == 200
+    assert commit_inline_ok.json()["can_publish"] is True
+
+    # 3. Edit Turn 2 AFTER commit to corrupt resolved_metadata -> publish MUST block!
+    cases_now = client.get(f"/api/v1/datasets/{ds_id}/cases").json()["items"]
+    conv1_case = next(c for c in cases_now if len(c["turns"]) == 2)
+    orig_clean_turns = [
+        {k: v for k, v in t.items() if k not in {"id", "test_case_id", "created_at", "updated_at"}}
+        for t in conv1_case["turns"]
+    ]
+    broken_turns = [dict(t) for t in orig_clean_turns]
+    broken_turns[1]["preconditions"] = {
+        "raw": "",
+        "entries": [],
+        "resolved_metadata": {"external_user_id": 12345},  # wrong type + missing current_location
+    }
+    upd_bad = client.patch(
+        f"/api/v1/datasets/{ds_id}/cases/{conv1_case['id']}",
+        json={"title": conv1_case["title"], "turns": broken_turns},
+        headers=hdrs,
+    )
+    assert upd_bad.status_code == 200
+
+    pub_blocked_stale = client.post(f"/api/v1/datasets/{ds_id}/publish", json={}, headers=hdrs)
+    assert pub_blocked_stale.status_code == 409
+    assert pub_blocked_stale.json()["error"]["code"] in (
+        "DATASET_PAYLOAD_VALIDATION_FAILED",
+        "DATASET_BLOCKING_ISSUES_PRESENT",
+    )
+
+    # 4. Restore valid Turn 2 and publish -> inline configs MUST be frozen (not null-dropped!)
+    upd_fix = client.patch(
+        f"/api/v1/datasets/{ds_id}/cases/{conv1_case['id']}",
+        json={"title": conv1_case["title"], "turns": orig_clean_turns},
+        headers=hdrs,
+    )
+    assert upd_fix.status_code == 200
+
+    pub_inline = client.post(f"/api/v1/datasets/{ds_id}/publish", json={}, headers=hdrs)
+    assert pub_inline.status_code == 200
+    pub_ver_id = pub_inline.json()["id"]
+    snap = client.get(f"/api/v1/dataset-versions/{pub_ver_id}/integration-config").json()
+    assert snap["is_immutable"] is True
+    assert snap["frozen_snapshot"]["import_profile"] is not None
+    assert snap["frozen_snapshot"]["import_profile"]["source"] == "inline"
+    assert snap["frozen_snapshot"]["metadata_schema"] is not None
+    assert snap["frozen_snapshot"]["metadata_schema"]["source"] == "inline"
+    assert snap["frozen_snapshot"]["payload_mapping"] is not None
+    assert snap["frozen_snapshot"]["payload_mapping"]["source"] == "inline"

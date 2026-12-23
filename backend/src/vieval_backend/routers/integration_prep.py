@@ -50,6 +50,7 @@ from vieval_core.metadata_schema import (
     metadata_schema_to_json_schema,
     render_target_payload_dry_preview,
     resolve_layered_metadata,
+    validate_all_turns_payload_mapping,
 )
 from vieval_core.synthetic_fixtures import (
     P7_REPORT_13_COLUMNS,
@@ -62,6 +63,7 @@ from vieval_core.workbook_profiles import (
     ImportProfileConfig,
     WorkbookCompilationPreview,
     WorkbookInspectionResult,
+    WorkbookRowIssue,
     inspect_xlsx_sheets,
     parse_workbook_with_profile,
 )
@@ -209,12 +211,13 @@ class WorkbookPreviewRequest(BaseModel):
     profile_config: ImportProfileConfig | None = None
     metadata_schema_id: str | None = None
     metadata_schema_config: MetadataSchemaConfig | None = None
+    payload_mapping_id: str | None = None
+    payload_mapping_config: TargetPayloadMappingConfig | None = None
     sheet_name: str | None = None
     header_row: int | None = Field(default=None, ge=1, le=50)
 
 
 class WorkbookCommitDraftRequest(WorkbookPreviewRequest):
-    payload_mapping_id: str | None = None
     replace_existing_cases: bool = False
 
 
@@ -647,25 +650,17 @@ def dry_preview_payload_mapping(
     auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
     db: Annotated[Session, Depends(get_db)],
 ) -> PayloadDryPreviewResult:
-    """Zero-network deterministic target payload dry preview (P40-AC16, P40-AC17)."""
+    """Zero-network deterministic target payload dry preview (P40-AC16, P40-AC17, IA402-03)."""
     user, _ = auth
     get_owned_project(project_id, db, user)
-    mc = payload.mapping_config
-    if mc is None and payload.mapping_id:
-        rec = db.get(TargetPayloadMapping, payload.mapping_id)
-        if rec is None or rec.project_id != project_id:
-            raise AppError(
-                status_code=404,
-                code="PAYLOAD_MAPPING_NOT_FOUND",
-                message="Target payload mapping not found in project.",
-            )
-        mc = TargetPayloadMappingConfig.model_validate_json(rec.mapping_json)
-    if mc is None:
-        raise AppError(
-            status_code=400,
-            code="PAYLOAD_MAPPING_REQUIRED",
-            message="Either mapping_id or mapping_config must be provided.",
-        )
+    mc = _resolve_payload_mapping_strict(
+        db,
+        project_id,
+        mapping_id=payload.mapping_id,
+        mapping_config=payload.mapping_config,
+        required=True,
+    )
+    assert mc is not None
     return render_target_payload_dry_preview(
         mc,
         turn_input=payload.turn_input,
@@ -677,13 +672,65 @@ def dry_preview_payload_mapping(
     )
 
 
+def _resolve_payload_mapping_strict(
+    db: Session,
+    project_id: str,
+    *,
+    mapping_id: str | None,
+    mapping_config: TargetPayloadMappingConfig | None,
+    required: bool = False,
+) -> TargetPayloadMappingConfig | None:
+    persisted_cfg: TargetPayloadMappingConfig | None = None
+    if mapping_id:
+        rec = db.get(TargetPayloadMapping, mapping_id)
+        if rec is None or rec.project_id != project_id:
+            raise AppError(
+                status_code=404,
+                code="PAYLOAD_MAPPING_NOT_FOUND",
+                message="Target payload mapping not found in project.",
+            )
+        if rec.target_id:
+            tgt = db.get(Target, rec.target_id)
+            if tgt is None or tgt.project_id != project_id:
+                raise AppError(
+                    status_code=404,
+                    code="TARGET_NOT_FOUND",
+                    message="Referenced target not found in project.",
+                )
+        persisted_cfg = TargetPayloadMappingConfig.model_validate_json(rec.mapping_json)
+        if mapping_config is not None and persisted_cfg.model_dump() != mapping_config.model_dump():
+            raise AppError(
+                status_code=409,
+                code="PAYLOAD_MAPPING_CONFLICT",
+                message=(
+                    "Inline payload_mapping_config conflicts with persisted payload_mapping_id; "
+                    "omit payload_mapping_id or save a new mapping version."
+                ),
+            )
+        return persisted_cfg
+    if mapping_config is not None:
+        return mapping_config
+    if required:
+        raise AppError(
+            status_code=400,
+            code="PAYLOAD_MAPPING_REQUIRED",
+            message="Either mapping_id or mapping_config must be provided.",
+        )
+    return None
+
+
 def _resolve_profile_and_schema(
     db: Session,
     project_id: str,
     payload: WorkbookPreviewRequest,
-) -> tuple[ImportProfileConfig, MetadataSchemaConfig | None]:
-    profile_cfg = payload.profile_config
-    if profile_cfg is None and payload.import_profile_id:
+) -> tuple[
+    ImportProfileConfig,
+    MetadataSchemaConfig | None,
+    TargetPayloadMappingConfig | None,
+]:
+    """Strictly validate ownership & inline/ID equivalence for all integration refs (IA402-03)."""
+    profile_cfg: ImportProfileConfig | None = None
+    if payload.import_profile_id:
         rec = db.get(ImportProfile, payload.import_profile_id)
         if rec is None or rec.project_id != project_id:
             raise AppError(
@@ -691,7 +738,23 @@ def _resolve_profile_and_schema(
                 code="IMPORT_PROFILE_NOT_FOUND",
                 message="Import profile not found in project.",
             )
-        profile_cfg = ImportProfileConfig.model_validate_json(rec.config_json)
+        persisted_prof = ImportProfileConfig.model_validate_json(rec.config_json)
+        if (
+            payload.profile_config is not None
+            and persisted_prof.model_dump() != payload.profile_config.model_dump()
+        ):
+            raise AppError(
+                status_code=409,
+                code="IMPORT_PROFILE_CONFLICT",
+                message=(
+                    "Inline profile_config conflicts with persisted import_profile_id; "
+                    "omit import_profile_id or save a new profile version."
+                ),
+            )
+        profile_cfg = persisted_prof
+    elif payload.profile_config is not None:
+        profile_cfg = payload.profile_config
+
     if profile_cfg is None:
         raise AppError(
             status_code=400,
@@ -699,8 +762,8 @@ def _resolve_profile_and_schema(
             message="Either import_profile_id or profile_config must be provided.",
         )
 
-    schema_cfg = payload.metadata_schema_config
-    if schema_cfg is None and payload.metadata_schema_id:
+    schema_cfg: MetadataSchemaConfig | None = None
+    if payload.metadata_schema_id:
         srec = db.get(MetadataSchemaProfile, payload.metadata_schema_id)
         if srec is None or srec.project_id != project_id:
             raise AppError(
@@ -708,8 +771,83 @@ def _resolve_profile_and_schema(
                 code="METADATA_SCHEMA_NOT_FOUND",
                 message="Metadata schema profile not found in project.",
             )
-        schema_cfg = MetadataSchemaConfig.model_validate_json(srec.schema_json)
-    return profile_cfg, schema_cfg
+        persisted_schema = MetadataSchemaConfig.model_validate_json(srec.schema_json)
+        if (
+            payload.metadata_schema_config is not None
+            and persisted_schema.model_dump() != payload.metadata_schema_config.model_dump()
+        ):
+            raise AppError(
+                status_code=409,
+                code="METADATA_SCHEMA_CONFLICT",
+                message=(
+                    "Inline metadata_schema_config conflicts with persisted metadata_schema_id; "
+                    "omit metadata_schema_id or save a new schema version."
+                ),
+            )
+        schema_cfg = persisted_schema
+    elif payload.metadata_schema_config is not None:
+        schema_cfg = payload.metadata_schema_config
+
+    payload_cfg = _resolve_payload_mapping_strict(
+        db,
+        project_id,
+        mapping_id=payload.payload_mapping_id,
+        mapping_config=payload.payload_mapping_config,
+        required=False,
+    )
+    return profile_cfg, schema_cfg, payload_cfg
+
+
+def _attach_per_turn_payload_validation(
+    preview: WorkbookCompilationPreview,
+    payload_mapping_cfg: TargetPayloadMappingConfig | None,
+) -> WorkbookCompilationPreview:
+    """Validate target payload mapping across EVERY compiled conversation & turn (IA402-05)."""
+    if payload_mapping_cfg is None:
+        return preview
+    turns_input: list[dict[str, Any]] = []
+    for conv in preview.compiled_conversations:
+        for trn in conv.turns:
+            turns_input.append(
+                {
+                    "conversation_key": conv.conversation_key,
+                    "turn_index": trn.turn_index,
+                    "source_row_number": trn.source_row_number,
+                    "session_policy": (
+                        conv.session_policy if trn.turn_index == 1 else "continue_session"
+                    ),
+                    "turn_input": trn.input_payload,
+                    "resolved_metadata": trn.resolved_metadata,
+                    "variables": {},
+                }
+            )
+    batch_res = validate_all_turns_payload_mapping(payload_mapping_cfg, turns=turns_input)
+    preview.payload_validation_summary = batch_res.model_dump()
+    if not batch_res.is_valid:
+        failed_rows: set[int] = set()
+        for piss in batch_res.issues:
+            preview.row_issues.append(
+                WorkbookRowIssue(
+                    row_number=piss.source_row_number,
+                    sheet_name=preview.selected_sheet,
+                    field=f"payload.{piss.target_path}",
+                    code=piss.code,
+                    severity="blocking",
+                    message=(f"[{piss.conversation_key} T{piss.turn_index}] {piss.message}"),
+                )
+            )
+            if piss.source_row_number > 0:
+                failed_rows.add(piss.source_row_number)
+        for rr in preview.raw_rows:
+            if rr.source_row_number in failed_rows:
+                rr.is_valid = False
+        preview.blocking_issue_count = sum(
+            1 for i in preview.row_issues if i.severity == "blocking"
+        )
+        preview.invalid_row_count = sum(1 for rr in preview.raw_rows if not rr.is_valid)
+        preview.valid_row_count = preview.total_rows - preview.invalid_row_count
+        preview.can_publish = preview.blocking_issue_count == 0 and preview.total_rows > 0
+    return preview
 
 
 @router.post(
@@ -722,13 +860,13 @@ def preview_dataset_workbook(
     auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
     db: Annotated[Session, Depends(get_db)],
 ) -> WorkbookCompilationPreview:
-    """Compile multi-sheet workbook with profile & metadata schema without writing DB."""
+    """Compile multi-sheet workbook with profile, metadata & payload validation (0 network)."""
     user, _ = auth
     ds = _get_owned_dataset_for_prep(db, dataset_id, user)
     raw = _decode_b64_xlsx(payload.content_base64)
-    profile_cfg, schema_cfg = _resolve_profile_and_schema(db, ds.project_id, payload)
+    profile_cfg, schema_cfg, payload_cfg = _resolve_profile_and_schema(db, ds.project_id, payload)
     try:
-        return parse_workbook_with_profile(
+        preview = parse_workbook_with_profile(
             raw_bytes=raw,
             filename=payload.filename,
             profile=profile_cfg,
@@ -738,6 +876,7 @@ def preview_dataset_workbook(
         )
     except DatasetImportError as exc:
         raise AppError(status_code=400, code=exc.code, message=exc.message) from exc
+    return _attach_per_turn_payload_validation(preview, payload_cfg)
 
 
 @router.post(
@@ -769,7 +908,8 @@ def commit_dataset_workbook_draft(
         )
 
     raw = _decode_b64_xlsx(payload.content_base64)
-    profile_cfg, schema_cfg = _resolve_profile_and_schema(db, ds.project_id, payload)
+    # IA402-03: Validate ALL integration IDs & inline equivalence BEFORE any artifact/DB write!
+    profile_cfg, schema_cfg, payload_cfg = _resolve_profile_and_schema(db, ds.project_id, payload)
     try:
         preview = parse_workbook_with_profile(
             raw_bytes=raw,
@@ -781,6 +921,7 @@ def commit_dataset_workbook_draft(
         )
     except DatasetImportError as exc:
         raise AppError(status_code=400, code=exc.code, message=exc.message) from exc
+    preview = _attach_per_turn_payload_validation(preview, payload_cfg)
 
     # PD06: Persist local synthetic workbook source + SHA-256 checksum via ArtifactStore
     artifact_store = request.app.state.artifact_store
@@ -908,7 +1049,43 @@ def commit_dataset_workbook_draft(
     existing_cfg.selected_sheet = preview.selected_sheet
     existing_cfg.header_row = preview.header_row
     existing_cfg.blocking_issue_count = preview.blocking_issue_count
-    existing_cfg.compiled_preview_json = preview.model_dump_json()
+
+    # IA402-05: Persist exact effective inline/saved configs so publish never null-drops them
+    preview_payload = preview.model_dump()
+    preview_payload["_effective_configs"] = {
+        "import_profile": {
+            "source": "persisted" if payload.import_profile_id else "inline",
+            "id": payload.import_profile_id,
+            "profile_key": profile_cfg.profile_key,
+            "version_number": profile_cfg.version_number,
+            "config": profile_cfg.model_dump(),
+        },
+        "metadata_schema": (
+            {
+                "source": "persisted" if payload.metadata_schema_id else "inline",
+                "id": payload.metadata_schema_id,
+                "schema_key": schema_cfg.schema_key,
+                "version_number": schema_cfg.version_number,
+                "schema": schema_cfg.model_dump(),
+            }
+            if schema_cfg is not None
+            else None
+        ),
+        "payload_mapping": (
+            {
+                "source": "persisted" if payload.payload_mapping_id else "inline",
+                "id": payload.payload_mapping_id,
+                "mapping_key": payload_cfg.mapping_key,
+                "version_number": payload_cfg.version_number,
+                "mapping": payload_cfg.model_dump(),
+            }
+            if payload_cfg is not None
+            else None
+        ),
+    }
+    existing_cfg.compiled_preview_json = json.dumps(
+        preview_payload, sort_keys=True, ensure_ascii=False
+    )
     existing_cfg.updated_at = _utcnow()
     dv.draft_revision += 1
     dv.updated_at = _utcnow()

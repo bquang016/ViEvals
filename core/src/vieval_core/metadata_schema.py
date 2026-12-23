@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -481,11 +481,14 @@ class PreconditionEntry(BaseModel):
 class TraceabilityLinkSpec(BaseModel):
     """Many-to-many versioned traceability link (CP07, PD05, P40-AC15).
 
-    Explicitly keeps expected_flow separate from observed_trace_flow.
+    Explicitly keeps expected_flow separate from observed_trace_flow, and enforces
+    strict scope boundaries (row | conversation | flow | global) with zero implicit leakage.
     """
 
     model_config = ConfigDict(extra="forbid")
 
+    scope: Literal["row", "conversation", "flow", "global"] = "row"
+    target_key: str | None = None
     rule_id: str | None = None
     requirement_id: str | None = None
     expected_flow: str | None = None
@@ -582,6 +585,49 @@ def _set_nested(target: dict[str, Any], dot_path: str, value: Any) -> None:
     cur[parts[-1]] = value
 
 
+def _detect_payload_target_path_collisions(
+    field_mappings: list[PayloadFieldMapping],
+) -> list[PayloadDryPreviewIssue]:
+    """Detect duplicate target_path or parent/child path collisions (IA402-05)."""
+    issues: list[PayloadDryPreviewIssue] = []
+    seen_parts: list[tuple[str, list[str]]] = []
+    for fm in field_mappings:
+        parts = [p for p in fm.target_path.split(".") if p]
+        if not parts:
+            issues.append(
+                PayloadDryPreviewIssue(
+                    target_path=fm.target_path,
+                    code="PAYLOAD_TARGET_PATH_INVALID",
+                    message=f"Invalid empty target_path '{fm.target_path}'.",
+                )
+            )
+            continue
+        for prev_path, prev_parts in seen_parts:
+            if parts == prev_parts:
+                issues.append(
+                    PayloadDryPreviewIssue(
+                        target_path=fm.target_path,
+                        code="PAYLOAD_TARGET_PATH_COLLISION",
+                        message=f"Duplicate payload target_path '{fm.target_path}'.",
+                    )
+                )
+            else:
+                shorter = min(len(parts), len(prev_parts))
+                if parts[:shorter] == prev_parts[:shorter]:
+                    issues.append(
+                        PayloadDryPreviewIssue(
+                            target_path=fm.target_path,
+                            code="PAYLOAD_TARGET_PATH_COLLISION",
+                            message=(
+                                f"Payload target_path '{fm.target_path}' collides with "
+                                f"ancestor/descendant path '{prev_path}'."
+                            ),
+                        )
+                    )
+        seen_parts.append((fm.target_path, parts))
+    return issues
+
+
 def render_target_payload_dry_preview(
     mapping: TargetPayloadMappingConfig,
     *,
@@ -593,7 +639,9 @@ def render_target_payload_dry_preview(
     turn_index: int = 1,
 ) -> PayloadDryPreviewResult:
     """Render target request payload in-memory with zero network calls (P40-AC16, P40-AC17)."""
-    issues: list[PayloadDryPreviewIssue] = []
+    issues: list[PayloadDryPreviewIssue] = _detect_payload_target_path_collisions(
+        mapping.field_mappings
+    )
     meta = dict(resolved_metadata or {})
     vars_dict = dict(variables or {})
     session_placeholder = (
@@ -691,6 +739,75 @@ def render_target_payload_dry_preview(
         session_placeholder=session_placeholder,
         rendered_payload=rendered,
         issues=issues,
+    )
+
+
+class PayloadTurnValidationIssue(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_key: str
+    turn_index: int
+    source_row_number: int = 0
+    target_path: str
+    code: str
+    message: str
+
+
+class PayloadBatchValidationResult(BaseModel):
+    """Complete per-conversation/per-turn dry payload validation result (IA402-05)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    is_valid: bool
+    network_calls_made: int = 0
+    total_turns_checked: int = 0
+    failed_turn_count: int = 0
+    issues: list[PayloadTurnValidationIssue] = Field(default_factory=list)
+
+
+def validate_all_turns_payload_mapping(
+    mapping: TargetPayloadMappingConfig,
+    *,
+    turns: Sequence[Mapping[str, Any]],
+) -> PayloadBatchValidationResult:
+    """Validate target payload mapping across every conversation and turn (zero network)."""
+    all_issues: list[PayloadTurnValidationIssue] = []
+    failed_turns: set[tuple[str, int]] = set()
+    for item in turns:
+        conv_key = str(item.get("conversation_key") or "conv_1")
+        turn_idx = int(item.get("turn_index") or 1)
+        row_no = int(item.get("source_row_number") or 0)
+        session_pol = str(
+            item.get("session_policy") or ("new_session" if turn_idx == 1 else "continue_session")
+        )
+        res = render_target_payload_dry_preview(
+            mapping,
+            turn_input=item.get("turn_input") or {},
+            resolved_metadata=item.get("resolved_metadata") or {},
+            variables=item.get("variables") or {},
+            session_policy=session_pol,
+            conversation_key=conv_key,
+            turn_index=turn_idx,
+        )
+        if not res.is_valid:
+            failed_turns.add((conv_key, turn_idx))
+            for iss in res.issues:
+                all_issues.append(
+                    PayloadTurnValidationIssue(
+                        conversation_key=conv_key,
+                        turn_index=turn_idx,
+                        source_row_number=row_no,
+                        target_path=iss.target_path,
+                        code=iss.code,
+                        message=iss.message,
+                    )
+                )
+    return PayloadBatchValidationResult(
+        is_valid=len(all_issues) == 0,
+        network_calls_made=0,
+        total_turns_checked=len(turns),
+        failed_turn_count=len(failed_turns),
+        issues=all_issues,
     )
 
 

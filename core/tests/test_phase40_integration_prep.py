@@ -358,3 +358,245 @@ def test_p40_ac22_scale_import_and_preview_100_and_1000_rows(num_rows: int) -> N
     assert preview.total_rows == num_rows
     assert preview.conversation_count == num_rows // 2
     assert elapsed_ms < 15000.0
+
+
+# --- Hotfix H01, H02, H05 Core Negative Regression Tests ---
+
+
+def test_h01_duplicate_headers_case_ambiguity_and_unheaded_data_blocked_and_preserved() -> None:
+    """IA402-01: duplicate headers (exact/case) and unheaded non-empty cells never silently drop."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.title = "Test data"
+    # Exact independent audit reproduction: ['id', 'custom_nlp_sample', 'custom_nlp_sample', None]
+    ws.append(["id", "custom_preconds", "custom_nlp_sample", "custom_nlp_sample", None])
+    ws.append(["a", "$RESET", "first", "second", "unheaded"])
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    profile = build_company_six_field_template_profile()
+    preview = parse_workbook_with_profile(
+        raw_bytes=buf.getvalue(),
+        filename="dup_and_unheaded.xlsx",
+        profile=profile,
+        sheet_name="Test data",
+    )
+    assert preview.can_publish is False
+    codes = {i.code for i in preview.row_issues}
+    assert "DUPLICATE_HEADER" in codes
+    assert "UNHEADED_COLUMN_DATA" in codes
+    # Verify all three values ('first', 'second', 'unheaded') are preserved in raw_fields!
+    raw_vals = list(preview.raw_rows[0].raw_fields.values())
+    assert "first" in raw_vals
+    assert "second" in raw_vals
+    assert "unheaded" in raw_vals
+
+    # Case-insensitive normalized duplicate header ambiguity
+    wb2 = openpyxl.Workbook()
+    ws2 = wb2.active
+    assert ws2 is not None
+    ws2.title = "Test data"
+    ws2.append(["id", "custom_preconds", "Custom_NLP_Sample", "custom_nlp_sample"])
+    ws2.append(["b", "$RESET", "upper_val", "lower_val"])
+    buf2 = io.BytesIO()
+    wb2.save(buf2)
+    preview2 = parse_workbook_with_profile(
+        raw_bytes=buf2.getvalue(),
+        filename="case_dup.xlsx",
+        profile=profile,
+        sheet_name="Test data",
+    )
+    assert preview2.can_publish is False
+    assert "DUPLICATE_HEADER" in {i.code for i in preview2.row_issues}
+    raw_vals2 = list(preview2.raw_rows[0].raw_fields.values())
+    assert "upper_val" in raw_vals2
+    assert "lower_val" in raw_vals2
+
+
+def test_h01_preconditions_duplicate_refs_and_malformed_secondary_sheets_blocked() -> None:
+    """IA402-01: duplicate PRECONDITIONS refs & malformed Traceability sheet must block."""
+    wb = openpyxl.Workbook()
+    ws_pre = wb.active
+    assert ws_pre is not None
+    ws_pre.title = "PRECONDITIONS"
+    ws_pre.append(["key", "json"])
+    ws_pre.append(["_USER_METADATA_DUP", '{"external_user_id":"first_user"}'])
+    ws_pre.append(["_USER_METADATA_DUP", '{"external_user_id":"second_user"}'])
+    ws_pre.append(["", '{"orphan":true}'])
+
+    ws_data = wb.create_sheet("Test data")
+    ws_data.append(["id", "custom_preconds", "custom_nlp_sample"])
+    ws_data.append(["R1", "$RESET _USER_METADATA_DUP", "Hello"])
+
+    # Malformed Traceability sheet: completely empty header row (only blank row)
+    ws_trace = wb.create_sheet("Traceability")
+    ws_trace.append([None, None])
+    ws_trace.append(["R1", "RULE-X"])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    profile = build_company_six_field_template_profile()
+    preview = parse_workbook_with_profile(
+        raw_bytes=buf.getvalue(),
+        filename="secondary_malformed.xlsx",
+        profile=profile,
+        sheet_name="Test data",
+    )
+    assert preview.can_publish is False
+    codes = {i.code for i in preview.row_issues}
+    assert "DUPLICATE_PRECONDITION_REF" in codes
+    assert "PRECONDITION_MISSING_KEY" in codes
+    assert "MALFORMED_TRACEABILITY_SHEET" in codes
+    # First definition preserved (no silent last-wins overwrite)
+    assert preview.resolved_precondition_refs["_USER_METADATA_DUP"]["external_user_id"] == (
+        "first_user"
+    )
+
+
+def test_h02_traceability_row_scope_never_leaks_to_same_flow_and_explicit_scopes_work() -> None:
+    """IA402-02: row-bound traceability never leaks to same-flow rows; explicit scope works."""
+    # 1. Synthetic FoodGo workbook: FG-SYN-001 has RULE-O1 & RULE-ALLERGY; FG-SYN-002 shares flow
+    #    'recommendation_weather_o1' and MUST NOT inherit FG-SYN-001's row-bound rules!
+    raw_fg = build_synthetic_foodgo_workbook_bytes()
+    fg_prev = parse_workbook_with_profile(
+        raw_bytes=raw_fg,
+        filename="synthetic_foodgo.xlsx",
+        profile=build_company_six_field_template_profile(),
+        sheet_name="Test data",
+        metadata_schema=build_foodgo_synthetic_metadata_schema(),
+    )
+    assert fg_prev.can_publish is True
+    conv1 = fg_prev.compiled_conversations[0]
+    assert conv1.turns[0].raw_row_key == "FG-SYN-001"
+    assert {lnk.rule_id for lnk in conv1.turns[0].traceability_links} == {
+        "RULE-O1",
+        "RULE-ALLERGY",
+    }
+    assert conv1.turns[1].raw_row_key == "FG-SYN-002"
+    assert conv1.turns[1].traceability_links == []
+
+    # 2. Explicit flow-scoped rule applies to all rows with that flow, while row-scoped stays exact
+    wb = openpyxl.Workbook()
+    ws_data = wb.active
+    assert ws_data is not None
+    ws_data.title = "Test data"
+    ws_data.append(["id", "custom_preconds", "custom_nlp_sample", "flow"])
+    ws_data.append(["ROW-A", "$RESET", "Turn A", "shared_flow"])
+    ws_data.append(["ROW-B", "", "Turn B", "shared_flow"])
+    ws_data.append(["ROW-C", "$RESET", "Turn C", "other_flow"])
+
+    ws_trace = wb.create_sheet("Traceability")
+    ws_trace.append(["scope", "case_id", "rule_id", "requirement_id", "expected_flow", "version"])
+    ws_trace.append(["row", "ROW-A", "RULE-ROW-A", "REQ-A", "shared_flow", "v1"])
+    ws_trace.append(["flow", "", "RULE-FLOW-SHARED", "REQ-F", "shared_flow", "v2"])
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    prev = parse_workbook_with_profile(
+        raw_bytes=buf.getvalue(),
+        filename="explicit_scopes.xlsx",
+        profile=build_company_six_field_template_profile(),
+        sheet_name="Test data",
+    )
+    assert prev.can_publish is True
+    turn_a, turn_b = prev.compiled_conversations[0].turns
+    turn_c = prev.compiled_conversations[1].turns[0]
+    assert {lnk.rule_id for lnk in turn_a.traceability_links} == {"RULE-ROW-A", "RULE-FLOW-SHARED"}
+    assert {lnk.rule_id for lnk in turn_b.traceability_links} == {"RULE-FLOW-SHARED"}
+    assert turn_c.traceability_links == []
+
+    # 3. Invalid scope, ambiguous flow+case_id, and unresolved ref all produce blocking issues
+    wb_bad = openpyxl.Workbook()
+    ws_d2 = wb_bad.active
+    assert ws_d2 is not None
+    ws_d2.title = "Test data"
+    ws_d2.append(["id", "custom_preconds", "custom_nlp_sample", "flow"])
+    ws_d2.append(["ROW-1", "$RESET", "Prompt", "flow_1"])
+
+    ws_t2 = wb_bad.create_sheet("Traceability")
+    ws_t2.append(["scope", "case_id", "rule_id", "expected_flow", "version"])
+    ws_t2.append(["bogus_scope", "ROW-1", "R-BAD-SCOPE", "flow_1", "v1"])
+    ws_t2.append(["flow", "ROW-1", "R-AMBIG", "flow_1", "v1"])
+    ws_t2.append(["row", "ROW-MISSING", "R-UNRES", "flow_1", "v1"])
+    buf_bad = io.BytesIO()
+    wb_bad.save(buf_bad)
+
+    prev_bad = parse_workbook_with_profile(
+        raw_bytes=buf_bad.getvalue(),
+        filename="bad_trace.xlsx",
+        profile=build_company_six_field_template_profile(),
+        sheet_name="Test data",
+    )
+    assert prev_bad.can_publish is False
+    bad_codes = {i.code for i in prev_bad.row_issues}
+    assert "INVALID_TRACEABILITY_SCOPE" in bad_codes
+    assert "AMBIGUOUS_TRACEABILITY_SCOPE" in bad_codes
+    assert "UNRESOLVED_TRACEABILITY_REF" in bad_codes
+
+
+def test_h05_per_turn_payload_validation_blocks_bad_later_turn_and_path_collision() -> None:
+    """IA402-05: invalid turn 2 fails full validation (zero network); path collisions blocked."""
+    from vieval_core.metadata_schema import (
+        PayloadFieldMapping,
+        TargetPayloadMappingConfig,
+        validate_all_turns_payload_mapping,
+    )
+
+    mapping = build_foodgo_synthetic_payload_mapping()
+    turns_payload = [
+        {
+            "conversation_key": "conv_1",
+            "turn_index": 1,
+            "source_row_number": 2,
+            "session_policy": "new_session",
+            "turn_input": {"text": "Valid first turn"},
+            "resolved_metadata": {
+                "external_user_id": "syn_u1",
+                "current_location": {"lat": 10.7, "long": 106.7, "title": "D1"},
+            },
+            "variables": {},
+        },
+        {
+            "conversation_key": "conv_1",
+            "turn_index": 2,
+            "source_row_number": 3,
+            "session_policy": "continue_session",
+            "turn_input": {"text": "Second turn missing required current_location"},
+            "resolved_metadata": {
+                "external_user_id": "syn_u1",
+            },
+            "variables": {},
+        },
+    ]
+    res = validate_all_turns_payload_mapping(mapping, turns=turns_payload)
+    assert res.is_valid is False
+    assert res.network_calls_made == 0
+    assert res.total_turns_checked == 2
+    assert res.failed_turn_count == 1
+    assert res.issues[0].turn_index == 2
+    assert res.issues[0].code == "PAYLOAD_REQUIRED_FIELD_MISSING"
+
+    # Nested target path collision (metadata scalar + metadata.language nested)
+    colliding = TargetPayloadMappingConfig(
+        mapping_key="collide_v1",
+        name="Colliding Map",
+        field_mappings=[
+            PayloadFieldMapping(
+                target_path="metadata",
+                source_kind="static",
+                value_type="string",
+                default_value="scalar",
+            ),
+            PayloadFieldMapping(
+                target_path="metadata.language",
+                source_kind="static",
+                value_type="string",
+                default_value="vi",
+            ),
+        ],
+    )
+    res_col = validate_all_turns_payload_mapping(colliding, turns=[turns_payload[0]])
+    assert res_col.is_valid is False
+    assert any(i.code == "PAYLOAD_TARGET_PATH_COLLISION" for i in res_col.issues)

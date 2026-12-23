@@ -36,9 +36,15 @@ type MetadataSchemaConfig = components["schemas"]["MetadataSchemaConfig-Input"];
 type MetadataFieldSpec = components["schemas"]["MetadataFieldSpec-Input"];
 type TargetPayloadMappingConfig = components["schemas"]["TargetPayloadMappingConfig"];
 type PayloadFieldMapping = components["schemas"]["PayloadFieldMapping"];
+type TraceabilityLinkSpec = components["schemas"]["TraceabilityLinkSpec"];
 type WorkbookInspectionResult = components["schemas"]["WorkbookInspectionResult"];
 type WorkbookCompilationPreview = components["schemas"]["WorkbookCompilationPreview"];
 type PayloadDryPreviewResult = components["schemas"]["PayloadDryPreviewResult"];
+
+interface NamedPreconditionDraft {
+  key: string;
+  jsonText: string;
+}
 
 interface IntegrationPrepPanelProps {
   projectId: string;
@@ -122,10 +128,13 @@ export function IntegrationPrepPanel({
   const [selectedSheet, setSelectedSheet] = useState("");
   const [headerRow, setHeaderRow] = useState(1);
 
-  // Import Profile & Custom Column Mapping state
+  // Import Profile, Secondary Sheets, Preconditions, Traceability & Custom Column Mapping state
   const [selectedProfileId, setSelectedProfileId] = useState<string>("");
+  const [profileDirty, setProfileDirty] = useState(false);
   const [profileKey, setProfileKey] = useState("company_qa_six_field_v1");
   const [profileName, setProfileName] = useState("QA/QC 6-Field Workbook Template");
+  const [precondSheetsText, setPrecondSheetsText] = useState("PRECONDITIONS, _PRECONDITIONS");
+  const [traceSheetsText, setTraceSheetsText] = useState("Traceability");
   const [resetMarkersText, setResetMarkersText] = useState("$RESET");
   const [metadataPrefixText, setMetadataPrefixText] = useState("_USER_METADATA_");
   const [missingBoundaryPolicy, setMissingBoundaryPolicy] = useState<
@@ -139,13 +148,18 @@ export function IntegrationPrepPanel({
     expected_behavior: ["custom_nlp_expected_dialog"],
     expected_flow: ["flow"],
   });
+  const [namedPreconditions, setNamedPreconditions] = useState<NamedPreconditionDraft[]>([]);
+  const [inlineTraceLinks, setInlineTraceLinks] = useState<TraceabilityLinkSpec[]>([]);
   const [showColumnMapper, setShowColumnMapper] = useState(false);
+  const [showPrecondBuilder, setShowPrecondBuilder] = useState(false);
+  const [showTraceBuilder, setShowTraceBuilder] = useState(false);
   const [workingProfileConfig, setWorkingProfileConfig] = useState<ImportProfileConfig | null>(
     null,
   );
 
   // Metadata Schema state (No-code with nested objects/arrays + optional JSON Schema toggle)
   const [selectedSchemaId, setSelectedSchemaId] = useState<string>("");
+  const [schemaDirty, setSchemaDirty] = useState(false);
   const [schemaKey, setSchemaKey] = useState("foodgo_user_metadata_v1");
   const [schemaName, setSchemaName] = useState("User Metadata Schema");
   const [schemaFields, setSchemaFields] = useState<MetadataFieldSpec[]>([
@@ -157,6 +171,7 @@ export function IntegrationPrepPanel({
 
   // Payload Mapping state (No-code visual field mapper + zero-network dry preview)
   const [selectedPayloadId, setSelectedPayloadId] = useState<string>("");
+  const [payloadDirty, setPayloadDirty] = useState(false);
   const [workingPayloadConfig, setWorkingPayloadConfig] =
     useState<TargetPayloadMappingConfig | null>(null);
   const [showPayloadMapper, setShowPayloadMapper] = useState(false);
@@ -249,6 +264,14 @@ export function IntegrationPrepPanel({
     onError: (e: unknown) => setErrorMsg(normalizeApiError(e).message),
   });
 
+  const markProfileEdited = () => {
+    setProfileDirty(true);
+  };
+
+  const markSchemaEdited = () => {
+    setSchemaDirty(true);
+  };
+
   const buildCurrentProfileConfig = (): ImportProfileConfig => {
     const base = workingProfileConfig;
     const markers = resetMarkersText
@@ -259,6 +282,20 @@ export function IntegrationPrepPanel({
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
+    const precondSheets = precondSheetsText
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const traceSheets = traceSheetsText
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const inlineDefs: Record<string, unknown> = {};
+    for (const item of namedPreconditions) {
+      const k = item.key.trim();
+      if (!k) continue;
+      inlineDefs[k] = JSON.parse(item.jsonText || "{}");
+    }
     return {
       profile_key: profileKey.trim() || "custom_profile",
       name: profileName.trim() || "Custom Import Profile",
@@ -267,11 +304,8 @@ export function IntegrationPrepPanel({
       source_sheet_aliases: selectedSheet
         ? [selectedSheet]
         : (base?.source_sheet_aliases ?? ["Test data"]),
-      preconditions_sheet_aliases: base?.preconditions_sheet_aliases ?? [
-        "PRECONDITIONS",
-        "_PRECONDITIONS",
-      ],
-      traceability_sheet_aliases: base?.traceability_sheet_aliases ?? ["Traceability"],
+      preconditions_sheet_aliases: precondSheets,
+      traceability_sheet_aliases: traceSheets,
       header_row: headerRow,
       column_mappings: columnMappings,
       required_fields: base?.required_fields ?? ["input_payload"],
@@ -286,6 +320,10 @@ export function IntegrationPrepPanel({
         metadata_ref_prefixes: prefixes,
         unknown_marker_policy: "preserve_and_block_publish",
       },
+      inline_precondition_defs: inlineDefs,
+      inline_traceability_links: inlineTraceLinks.filter(
+        (lnk) => Boolean(lnk.rule_id || lnk.requirement_id || lnk.expected_behavior_ref),
+      ),
     };
   };
 
@@ -313,6 +351,7 @@ export function IntegrationPrepPanel({
     },
     onSuccess: (created) => {
       setSelectedProfileId(created.id);
+      setProfileDirty(false);
       setWorkingProfileConfig(created.config);
       void queryClient.invalidateQueries({
         queryKey: ["integration-prep", "profiles", projectId],
@@ -340,6 +379,7 @@ export function IntegrationPrepPanel({
     },
     onSuccess: (created) => {
       setSelectedSchemaId(created.id);
+      setSchemaDirty(false);
       setJsonSchemaText(JSON.stringify(created.json_schema, null, 2));
       void queryClient.invalidateQueries({
         queryKey: ["integration-prep", "metadata-schemas", projectId],
@@ -392,6 +432,7 @@ export function IntegrationPrepPanel({
     },
     onSuccess: (created) => {
       setSelectedPayloadId(created.id);
+      setPayloadDirty(false);
       setWorkingPayloadConfig(created.mapping_config);
       void queryClient.invalidateQueries({
         queryKey: ["integration-prep", "payload-mappings", projectId],
@@ -434,6 +475,9 @@ export function IntegrationPrepPanel({
   const compilePreviewMutation = useMutation({
     mutationFn: async () => {
       setErrorMsg(null);
+      const useSavedProfile = Boolean(selectedProfileId && !profileDirty);
+      const useSavedSchema = Boolean(selectedSchemaId && !schemaDirty);
+      const useSavedPayload = Boolean(selectedPayloadId && !payloadDirty);
       const { data, error } = await apiClient.POST(
         "/api/v1/datasets/{dataset_id}/workbook/preview",
         {
@@ -441,10 +485,14 @@ export function IntegrationPrepPanel({
           body: {
             filename: filename || "workbook.xlsx",
             content_base64: contentB64,
-            import_profile_id: selectedProfileId || undefined,
-            profile_config: selectedProfileId ? undefined : buildCurrentProfileConfig(),
-            metadata_schema_id: selectedSchemaId || undefined,
-            metadata_schema_config: selectedSchemaId ? undefined : buildCurrentMetadataSchema(),
+            import_profile_id: useSavedProfile ? selectedProfileId : undefined,
+            profile_config: useSavedProfile ? undefined : buildCurrentProfileConfig(),
+            metadata_schema_id: useSavedSchema ? selectedSchemaId : undefined,
+            metadata_schema_config: useSavedSchema ? undefined : buildCurrentMetadataSchema(),
+            payload_mapping_id: useSavedPayload ? selectedPayloadId : undefined,
+            payload_mapping_config: useSavedPayload
+              ? undefined
+              : (workingPayloadConfig ?? undefined),
             sheet_name: selectedSheet || undefined,
             header_row: headerRow,
           },
@@ -460,6 +508,9 @@ export function IntegrationPrepPanel({
   const commitDraftMutation = useMutation({
     mutationFn: async () => {
       setErrorMsg(null);
+      const useSavedProfile = Boolean(selectedProfileId && !profileDirty);
+      const useSavedSchema = Boolean(selectedSchemaId && !schemaDirty);
+      const useSavedPayload = Boolean(selectedPayloadId && !payloadDirty);
       const { data, error } = await apiClient.POST(
         "/api/v1/datasets/{dataset_id}/workbook/commit-draft",
         {
@@ -467,11 +518,14 @@ export function IntegrationPrepPanel({
           body: {
             filename: filename || "workbook.xlsx",
             content_base64: contentB64,
-            import_profile_id: selectedProfileId || undefined,
-            profile_config: selectedProfileId ? undefined : buildCurrentProfileConfig(),
-            metadata_schema_id: selectedSchemaId || undefined,
-            metadata_schema_config: selectedSchemaId ? undefined : buildCurrentMetadataSchema(),
-            payload_mapping_id: selectedPayloadId || undefined,
+            import_profile_id: useSavedProfile ? selectedProfileId : undefined,
+            profile_config: useSavedProfile ? undefined : buildCurrentProfileConfig(),
+            metadata_schema_id: useSavedSchema ? selectedSchemaId : undefined,
+            metadata_schema_config: useSavedSchema ? undefined : buildCurrentMetadataSchema(),
+            payload_mapping_id: useSavedPayload ? selectedPayloadId : undefined,
+            payload_mapping_config: useSavedPayload
+              ? undefined
+              : (workingPayloadConfig ?? undefined),
             sheet_name: selectedSheet || undefined,
             header_row: headerRow,
             replace_existing_cases: true,
@@ -516,10 +570,20 @@ export function IntegrationPrepPanel({
     setFilename(fname);
     setContentB64(b64);
     setSelectedProfileId("");
+    setProfileDirty(false);
     setWorkingProfileConfig(prof);
     setProfileKey(prof.profile_key);
     setProfileName(prof.name);
+    setPrecondSheetsText((prof.preconditions_sheet_aliases ?? []).join(", "));
+    setTraceSheetsText((prof.traceability_sheet_aliases ?? []).join(", "));
     setColumnMappings(prof.column_mappings ?? {});
+    setNamedPreconditions(
+      Object.entries(prof.inline_precondition_defs ?? {}).map(([k, v]) => ({
+        key: k,
+        jsonText: JSON.stringify(v),
+      })),
+    );
+    setInlineTraceLinks(prof.inline_traceability_links ?? []);
     setResetMarkersText((prof.session_boundary_policy?.reset_markers ?? []).join(", "));
     setMetadataPrefixText((prof.session_boundary_policy?.metadata_ref_prefixes ?? []).join(", "));
     setMissingBoundaryPolicy(
@@ -527,11 +591,13 @@ export function IntegrationPrepPanel({
     );
 
     setSelectedSchemaId("");
+    setSchemaDirty(false);
     setSchemaKey(mSchema.schema_key);
     setSchemaName(mSchema.name);
     setSchemaFields(mSchema.fields ?? []);
 
     setSelectedPayloadId("");
+    setPayloadDirty(false);
     setWorkingPayloadConfig(pMap);
     setDryPreview(null);
     setCompilation(null);
@@ -550,6 +616,7 @@ export function IntegrationPrepPanel({
 
   const updatePayloadField = (idx: number, patch: Partial<PayloadFieldMapping>) => {
     if (!workingPayloadConfig) return;
+    setPayloadDirty(true);
     const next = [...(workingPayloadConfig.field_mappings ?? [])];
     next[idx] = { ...next[idx], ...patch };
     setWorkingPayloadConfig({ ...workingPayloadConfig, field_mappings: next });
@@ -699,11 +766,20 @@ export function IntegrationPrepPanel({
       <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-2">
         <Card className="min-w-0 space-y-3 overflow-hidden p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="min-w-0 font-semibold text-[var(--ve-text-primary)]">
-              {isVi
-                ? "2. Import Profile & Chính sách Session Boundary"
-                : "2. Versioned Import Profile & Session Boundary"}
-            </h3>
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <h3 className="min-w-0 font-semibold text-[var(--ve-text-primary)]">
+                {isVi
+                  ? "2. Import Profile & Chính sách Session Boundary"
+                  : "2. Versioned Import Profile & Session Boundary"}
+              </h3>
+              {profileDirty && selectedProfileId && (
+                <span data-testid="p40-profile-dirty-badge">
+                  <SemanticBadge tone="uncertain" variant="soft">
+                    {isVi ? "Đã sửa (dùng inline)" : "Unsaved edits (inline)"}
+                  </SemanticBadge>
+                </span>
+              )}
+            </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <Button
                 size="sm"
@@ -713,6 +789,24 @@ export function IntegrationPrepPanel({
               >
                 <UiIcon icon={SlidersHorizontal} size="sm" />
                 {isVi ? "Map cột" : "Column Map"}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                data-testid="p40-toggle-precond-builder"
+                onClick={() => setShowPrecondBuilder((v) => !v)}
+              >
+                <UiIcon icon={Plus} size="xs" />
+                {isVi ? "Preconditions" : "Preconditions"}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                data-testid="p40-toggle-trace-builder"
+                onClick={() => setShowTraceBuilder((v) => !v)}
+              >
+                <UiIcon icon={Link2} size="xs" />
+                {isVi ? "Traceability" : "Traceability"}
               </Button>
               <Button
                 size="sm"
@@ -737,12 +831,25 @@ export function IntegrationPrepPanel({
                   onChange={(e) => {
                     const id = e.target.value;
                     setSelectedProfileId(id);
+                    setProfileDirty(false);
                     const found = profilesQuery.data?.find((p) => p.id === id);
                     if (found) {
                       setWorkingProfileConfig(found.config);
                       setProfileKey(found.profile_key);
                       setProfileName(found.name);
+                      setPrecondSheetsText(
+                        (found.config.preconditions_sheet_aliases ?? []).join(", "),
+                      );
+                      setTraceSheetsText(
+                        (found.config.traceability_sheet_aliases ?? []).join(", "),
+                      );
                       setColumnMappings(found.config.column_mappings ?? {});
+                      setNamedPreconditions(
+                        Object.entries(found.config.inline_precondition_defs ?? {}).map(
+                          ([k, v]) => ({ key: k, jsonText: JSON.stringify(v) }),
+                        ),
+                      );
+                      setInlineTraceLinks(found.config.inline_traceability_links ?? []);
                       setResetMarkersText(
                         (found.config.session_boundary_policy?.reset_markers ?? []).join(", "),
                       );
@@ -775,7 +882,7 @@ export function IntegrationPrepPanel({
                   data-testid="p40-profile-key"
                   value={profileKey}
                   onChange={(e) => {
-                    setSelectedProfileId("");
+                    markProfileEdited();
                     setProfileKey(e.target.value);
                   }}
                 />
@@ -788,7 +895,7 @@ export function IntegrationPrepPanel({
                   data-testid="p40-reset-markers"
                   value={resetMarkersText}
                   onChange={(e) => {
-                    setSelectedProfileId("");
+                    markProfileEdited();
                     setResetMarkersText(e.target.value);
                   }}
                   placeholder="$RESET"
@@ -802,7 +909,7 @@ export function IntegrationPrepPanel({
                   data-testid="p40-metadata-prefixes"
                   value={metadataPrefixText}
                   onChange={(e) => {
-                    setSelectedProfileId("");
+                    markProfileEdited();
                     setMetadataPrefixText(e.target.value);
                   }}
                   placeholder="_USER_METADATA_"
@@ -817,7 +924,7 @@ export function IntegrationPrepPanel({
                   data-testid="p40-missing-boundary-select"
                   value={missingBoundaryPolicy}
                   onChange={(e) => {
-                    setSelectedProfileId("");
+                    markProfileEdited();
                     setMissingBoundaryPolicy(
                       e.target.value as
                         | "require_explicit_policy"
@@ -833,6 +940,34 @@ export function IntegrationPrepPanel({
                     {isVi ? "Mở hội thoại mới tường minh" : "Start new conversation explicitly"}
                   </option>
                 </Select>
+              </FormField>
+            </div>
+            <div className="min-w-0">
+              <FormField label={isVi ? "Sheet Preconditions" : "Preconditions Sheet Aliases"}>
+                <Input
+                  className="w-full min-w-0 font-mono text-[11px]"
+                  data-testid="p40-precond-sheets"
+                  value={precondSheetsText}
+                  onChange={(e) => {
+                    markProfileEdited();
+                    setPrecondSheetsText(e.target.value);
+                  }}
+                  placeholder="PRECONDITIONS, _PRECONDITIONS"
+                />
+              </FormField>
+            </div>
+            <div className="min-w-0">
+              <FormField label={isVi ? "Sheet Traceability" : "Traceability Sheet Aliases"}>
+                <Input
+                  className="w-full min-w-0 font-mono text-[11px]"
+                  data-testid="p40-trace-sheets"
+                  value={traceSheetsText}
+                  onChange={(e) => {
+                    markProfileEdited();
+                    setTraceSheetsText(e.target.value);
+                  }}
+                  placeholder="Traceability"
+                />
               </FormField>
             </div>
           </div>
@@ -857,7 +992,7 @@ export function IntegrationPrepPanel({
                         data-testid={`p40-colmap-${key}`}
                         value={(columnMappings[key] ?? []).join(", ")}
                         onChange={(e) => {
-                          setSelectedProfileId("");
+                          markProfileEdited();
                           const aliases = e.target.value
                             .split(",")
                             .map((s) => s.trim())
@@ -871,13 +1006,214 @@ export function IntegrationPrepPanel({
               </div>
             </div>
           )}
+
+          {/* No-code Named Preconditions Builder (CP06 / IA400-02) */}
+          {showPrecondBuilder && (
+            <div
+              className="space-y-2 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5"
+              data-testid="p40-precond-builder"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold text-[var(--ve-text-primary)]">
+                  {isVi
+                    ? "Khai báo Precondition đặt tên (metadata/variable)"
+                    : "Named Precondition Declarations (metadata / fixture / variable)"}
+                </p>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  data-testid="p40-add-precond-def"
+                  onClick={() => {
+                    markProfileEdited();
+                    const pref = metadataPrefixText.split(",")[0]?.trim() || "_USER_METADATA_";
+                    setNamedPreconditions((prev) => [
+                      ...prev,
+                      {
+                        key: `${pref}CUSTOM_${prev.length + 1}`,
+                        jsonText: '{"language":"vi"}',
+                      },
+                    ]);
+                  }}
+                >
+                  <UiIcon icon={Plus} size="xs" />
+                  {isVi ? "Thêm Precondition" : "Add Precondition"}
+                </Button>
+              </div>
+              {namedPreconditions.map((item, idx) => (
+                <div key={idx} className="grid grid-cols-1 gap-1.5 sm:grid-cols-12">
+                  <Input
+                    className="font-mono text-[11px] sm:col-span-5"
+                    data-testid={`p40-precond-key-${idx}`}
+                    value={item.key}
+                    placeholder="_USER_METADATA_CUSTOM"
+                    onChange={(e) => {
+                      markProfileEdited();
+                      const next = [...namedPreconditions];
+                      next[idx] = { ...item, key: e.target.value };
+                      setNamedPreconditions(next);
+                    }}
+                  />
+                  <Input
+                    className="font-mono text-[11px] sm:col-span-6"
+                    data-testid={`p40-precond-json-${idx}`}
+                    value={item.jsonText}
+                    placeholder='{"external_user_id":"syn_1"}'
+                    onChange={(e) => {
+                      markProfileEdited();
+                      const next = [...namedPreconditions];
+                      next[idx] = { ...item, jsonText: e.target.value };
+                      setNamedPreconditions(next);
+                    }}
+                  />
+                  <div className="flex justify-end sm:col-span-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Remove precondition ${item.key}`}
+                      onClick={() => {
+                        markProfileEdited();
+                        setNamedPreconditions(namedPreconditions.filter((_, i) => i !== idx));
+                      }}
+                    >
+                      <UiIcon icon={Trash2} size="xs" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* No-code Explicit Traceability Scope & Version Mapper (CP07 / IA400-02 / IA402-02) */}
+          {showTraceBuilder && (
+            <div
+              className="space-y-2 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5"
+              data-testid="p40-trace-builder"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold text-[var(--ve-text-primary)]">
+                  {isVi
+                    ? "Quy tắc Traceability tường minh (scope & version)"
+                    : "Explicit Traceability Rules (Scope & Version)"}
+                </p>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  data-testid="p40-add-trace-rule"
+                  onClick={() => {
+                    markProfileEdited();
+                    setInlineTraceLinks((prev) => [
+                      ...prev,
+                      {
+                        scope: "row",
+                        target_key: "FG-SYN-001",
+                        rule_id: `RULE-CUSTOM-${prev.length + 1}`,
+                        requirement_id: "REQ-CUSTOM",
+                        expected_flow: null,
+                        expected_behavior_ref: null,
+                        source_sheet: "ui_nocode",
+                        source_version: "v1.0",
+                        conversation_key: "",
+                        turn_index: null,
+                        provenance: { source: "ui_nocode" },
+                      },
+                    ]);
+                  }}
+                >
+                  <UiIcon icon={Plus} size="xs" />
+                  {isVi ? "Thêm Rule" : "Add Trace Rule"}
+                </Button>
+              </div>
+              {inlineTraceLinks.map((lnk, idx) => (
+                <div key={idx} className="grid grid-cols-1 gap-1.5 sm:grid-cols-12">
+                  <Select
+                    controlSize="sm"
+                    className="w-full sm:col-span-2"
+                    data-testid={`p40-trace-scope-${idx}`}
+                    value={lnk.scope ?? "row"}
+                    onChange={(e) => {
+                      markProfileEdited();
+                      const next = [...inlineTraceLinks];
+                      next[idx] = {
+                        ...lnk,
+                        scope: e.target.value as TraceabilityLinkSpec["scope"],
+                      };
+                      setInlineTraceLinks(next);
+                    }}
+                  >
+                    <option value="row">row</option>
+                    <option value="conversation">conversation</option>
+                    <option value="flow">flow</option>
+                    <option value="global">global</option>
+                  </Select>
+                  <Input
+                    className="font-mono text-[11px] sm:col-span-3"
+                    data-testid={`p40-trace-target-${idx}`}
+                    value={lnk.target_key ?? ""}
+                    placeholder="target key / flow"
+                    onChange={(e) => {
+                      markProfileEdited();
+                      const next = [...inlineTraceLinks];
+                      next[idx] = { ...lnk, target_key: e.target.value || null };
+                      setInlineTraceLinks(next);
+                    }}
+                  />
+                  <Input
+                    className="font-mono text-[11px] sm:col-span-3"
+                    data-testid={`p40-trace-rule-${idx}`}
+                    value={lnk.rule_id ?? ""}
+                    placeholder="RULE-ID"
+                    onChange={(e) => {
+                      markProfileEdited();
+                      const next = [...inlineTraceLinks];
+                      next[idx] = { ...lnk, rule_id: e.target.value || null };
+                      setInlineTraceLinks(next);
+                    }}
+                  />
+                  <Input
+                    className="font-mono text-[11px] sm:col-span-3"
+                    data-testid={`p40-trace-ver-${idx}`}
+                    value={lnk.source_version ?? "v1.0"}
+                    placeholder="v1.0"
+                    onChange={(e) => {
+                      markProfileEdited();
+                      const next = [...inlineTraceLinks];
+                      next[idx] = { ...lnk, source_version: e.target.value || "v1" };
+                      setInlineTraceLinks(next);
+                    }}
+                  />
+                  <div className="flex justify-end sm:col-span-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Remove trace rule ${lnk.rule_id ?? idx}`}
+                      onClick={() => {
+                        markProfileEdited();
+                        setInlineTraceLinks(inlineTraceLinks.filter((_, i) => i !== idx));
+                      }}
+                    >
+                      <UiIcon icon={Trash2} size="xs" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </Card>
 
         <Card className="min-w-0 space-y-3 overflow-hidden p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="min-w-0 font-semibold text-[var(--ve-text-primary)]">
-              {isVi ? "3. No-code Metadata Schema" : "3. No-code Metadata Schema"}
-            </h3>
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <h3 className="min-w-0 font-semibold text-[var(--ve-text-primary)]">
+                {isVi ? "3. No-code Metadata Schema" : "3. No-code Metadata Schema"}
+              </h3>
+              {schemaDirty && selectedSchemaId && (
+                <span data-testid="p40-schema-dirty-badge">
+                  <SemanticBadge tone="uncertain" variant="soft">
+                    {isVi ? "Đã sửa (dùng inline)" : "Unsaved edits (inline)"}
+                  </SemanticBadge>
+                </span>
+              )}
+            </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <Button
                 size="sm"
@@ -911,7 +1247,7 @@ export function IntegrationPrepPanel({
                   className="w-full min-w-0"
                   value={schemaKey}
                   onChange={(e) => {
-                    setSelectedSchemaId("");
+                    markSchemaEdited();
                     setSchemaKey(e.target.value);
                   }}
                   placeholder="schema_key"
@@ -920,7 +1256,7 @@ export function IntegrationPrepPanel({
                   className="w-full min-w-0"
                   value={schemaName}
                   onChange={(e) => {
-                    setSelectedSchemaId("");
+                    markSchemaEdited();
                     setSchemaName(e.target.value);
                   }}
                   placeholder="Schema name"
@@ -1280,7 +1616,13 @@ export function IntegrationPrepPanel({
                     placeholder="source_path"
                     onChange={(e) => updatePayloadField(idx, { source_path: e.target.value || null })}
                   />
-                  <div className="flex items-center justify-end gap-1 sm:col-span-2">
+                  <div className="flex items-center justify-end gap-1.5 sm:col-span-2">
+                    <Checkbox
+                      label="req"
+                      className="shrink-0 items-center"
+                      checked={Boolean(fm.required)}
+                      onChange={(e) => updatePayloadField(idx, { required: e.target.checked })}
+                    />
                     <Select
                       controlSize="sm"
                       className="w-full"
@@ -1301,14 +1643,15 @@ export function IntegrationPrepPanel({
                       size="sm"
                       variant="ghost"
                       aria-label={`Remove payload mapping ${fm.target_path}`}
-                      onClick={() =>
+                      onClick={() => {
+                        setPayloadDirty(true);
                         setWorkingPayloadConfig({
                           ...workingPayloadConfig,
                           field_mappings: (workingPayloadConfig.field_mappings ?? []).filter(
                             (_, i) => i !== idx,
                           ),
-                        })
-                      }
+                        });
+                      }}
                     >
                       <UiIcon icon={Trash2} size="xs" />
                     </Button>
@@ -1339,6 +1682,35 @@ export function IntegrationPrepPanel({
                 <SemanticBadge tone="uncertain" variant="outline">
                   Unmapped preserved: {compilation.unmapped_columns?.join(", ")}
                 </SemanticBadge>
+              )}
+              {compilation.payload_validation_summary && (
+                <span data-testid="p40-payload-val-badge">
+                  <SemanticBadge
+                    tone={
+                      (compilation.payload_validation_summary as Record<string, unknown>).is_valid
+                        ? "pass"
+                        : "fail"
+                    }
+                    variant="soft"
+                    className="tabular-nums"
+                  >
+                    All-turn payload check:{" "}
+                    {Number(
+                      (compilation.payload_validation_summary as Record<string, unknown>)
+                        .total_turns_checked ?? 0,
+                    ) -
+                      Number(
+                        (compilation.payload_validation_summary as Record<string, unknown>)
+                          .failed_turn_count ?? 0,
+                      )}
+                    /
+                    {Number(
+                      (compilation.payload_validation_summary as Record<string, unknown>)
+                        .total_turns_checked ?? 0,
+                    )}{" "}
+                    turns valid
+                  </SemanticBadge>
+                </span>
               )}
             </div>
 
@@ -1422,7 +1794,7 @@ export function IntegrationPrepPanel({
           >
             <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold">
-                Target Payload Dry Preview ({dryPreview.session_placeholder})
+                Sample Turn-1 Dry Preview ({dryPreview.session_placeholder})
               </span>
               <SemanticBadge tone={dryPreview.is_valid ? "pass" : "fail"} variant="soft">
                 network_calls_made: {dryPreview.network_calls_made}

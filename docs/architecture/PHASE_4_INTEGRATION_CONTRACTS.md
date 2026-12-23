@@ -11,7 +11,7 @@
 ### 1.1. Multi-sheet Excel Importer & Provenance (`CP01`)
 - Không tự động chọn `wb.active` làm mặc định ẩn. Importer phải liệt kê toàn bộ tên sheet theo thứ tự workbook, cho phép chọn sheet đích và dòng header (`header_row >= 1`), xem trước cấu trúc trước khi biên dịch.
 - Bảo toàn provenance cho từng dòng: `source_filename`, `source_checksum_sha256`, `source_sheet`, `source_row_number`, `source_columns`, `raw_row_key`, `raw_fields`, `unmapped_fields`.
-- Tên sheet công ty tham khảo: `PRECONDITIONS` (alias cấu hình được: `_PRECONDITIONS`), `Test data`, `Traceability`. Chỉ header của `Test data` được mô tả qua ảnh chụp màn hình mentor; cấu trúc thực tế của `PRECONDITIONS` và `Traceability` chưa có workbook gốc nên toàn bộ mapping là cấu hình tổng quát + synthetic fixtures.
+- **Bảo toàn header & bảng phụ không mất mát (`IA402-01`):** `_read_sheet_table()` và các parser cho `PRECONDITIONS` / `Traceability` phát hiện header trùng (exact hoặc chuẩn hóa case → `DUPLICATE_HEADER`), ô có dữ liệu ở cột không header (`UNHEADED_COLUMN_DATA`), khóa trùng hoặc thiếu khóa trong `PRECONDITIONS` (`DUPLICATE_PRECONDITION_REF`, `PRECONDITION_MISSING_KEY`), và sheet phụ lỗi cấu trúc (`MALFORMED_TRACEABILITY_SHEET`). Mọi giá trị theo vị trí cột gốc được bảo toàn raw, không âm thầm drop hay last-wins và chặn publish cho tới khi xử lý.
 
 ### 1.2. Versioned Import Profiles & Company 6-Field Template (`CP02–CP04`)
 - `ImportProfile` được lưu theo project và có phiên bản (`profile_key`, `version_number`). Cập nhật hoặc tạo phiên bản profile mới **không bao giờ làm thay đổi** `DatasetVersion` đã publish (`DT06`).
@@ -45,18 +45,22 @@
 - **Unknown markers / references (`PD02`):** Giữ nguyên raw token, đánh dấu blocking để chặn publish; tuyệt đối không thực thi session/API/fixture trong Phase 4.0.
 - **Thay đổi metadata giữa chừng trong cùng hội thoại:** Bề mặt cảnh báo/validation `MID_CONVERSATION_METADATA_CHANGE` thay vì suy đoán hợp đồng `session_id` của target.
 
-### 1.5. Traceability Mapping (`CP07`, `PD05`)
+### 1.5. Traceability Mapping (`CP07`, `PD05`, `IA402-02`)
 - Liên kết nhiều-nhiều (`many-to-many`) có phiên bản giữa `rule_id` / `requirement_id` / `expected_flow` / `expected_behavior_ref` với `conversation_key` và `turn_index`, bảo toàn `source_sheet` và `source_version`.
+- **Phân giải phạm vi chặt chẽ (`scope`):** Hỗ trợ 4 phạm vi tường minh `row` | `conversation` | `flow` | `global`. Liên kết gắn theo dòng (`row` / `case_id`) **chỉ khớp đúng dòng đó**, tuyệt đối không tự mở rộng sang dòng khác cùng `expected_flow`. Scope không hợp lệ (`INVALID_TRACEABILITY_SCOPE`), mâu thuẫn (`AMBIGUOUS_TRACEABILITY_SCOPE`), hoặc tham chiếu không khớp dòng nào (`UNRESOLVED_TRACEABILITY_REF`) tạo lỗi blocking.
 - `expected_flow` luôn tách biệt với `observed_trace_flow`.
 
-### 1.6. Target Payload Mapping & Zero-Network Dry Preview (`CP08`)
-- Dựa trên adapter config Phase 2 (`rest` / `langflow`), hỗ trợ map trường lồng nhau (dot-path), kiểm tra `required` & kiểu dữ liệu, đồng bộ No-code ↔ JSON, và chặn embedded credentials.
-- Dry preview sử dụng session placeholder (`{{DRY_RUN_SESSION_NEW:...}}` / `{{DRY_RUN_SESSION_CONTINUE:...}}`), **0 network calls**, không gọi API tạo/reset session thật.
+### 1.6. Target Payload Mapping, Per-Turn Validation & Zero-Network Dry Preview (`CP08`, `IA402-05`)
+- Dựa trên adapter config Phase 2 (`rest` / `langflow`), hỗ trợ map trường lồng nhau (dot-path), kiểm tra `required`, kiểu dữ liệu, phát hiện xung đột đường dẫn lồng nhau (`PAYLOAD_TARGET_PATH_COLLISION`), đồng bộ No-code ↔ JSON, và chặn embedded credentials.
+- Dry preview sử dụng session placeholder (`{{DRY_RUN_SESSION_NEW:...}}` cho turn 1 / `{{DRY_RUN_SESSION_CONTINUE:...}}` cho turn `>= 2`), **0 network calls**, không gọi API tạo/reset session thật.
+- **Xác thực đầy đủ mọi turn & Authoritative Publish Guard:** Cả `workbook/preview`, `workbook/commit-draft` và `datasets/{id}/publish` đều chạy `validate_all_turns_payload_mapping()` trên **toàn bộ conversation và mọi turn** của bản nháp hiện hành (không chỉ mẫu turn đầu; sửa bản nháp sau commit không thể lách bằng preview cũ).
 
-### 1.7. Lossless Draft, Blocking Publish Guard & Immutable Snapshot (`CP09`, `PD03`, `PD06`)
+### 1.7. Project Isolation, COW Preservation, Blocking Publish Guard & Immutable Snapshot (`CP09`, `PD03`, `PD06`, `IA402-03`, `IA402-04`, `IA402-05`)
+- Mọi `import_profile_id`, `metadata_schema_id`, `payload_mapping_id` được kiểm tra quyền sở hữu project và tính tương đương với inline config (nếu truyền đồng thời) **trước khi ghi DB/artifact** (`404` sanitized cho cross-project, `409 *_CONFLICT` khi inline mâu thuẫn ID).
+- **Copy-on-Write (`create_new_draft_copy_on_write`):** Khi tạo bản nháp mới từ phiên bản đã publish, `DatasetIntegrationConfig` được nhân bản độc lập sang bản nháp mới (`is_immutable = false`, `frozen_snapshot_json = null`) trong khi bản cha đã publish giữ nguyên tính bất biến.
 - Lưu draft cho phép giữ toàn bộ dòng (kể cả dòng có lỗi validation) kèm `source_checksum_sha256` và raw provenance.
-- Publish bị chặn (`409` / `can_publish = false`) nếu còn bất kỳ lỗi blocking nào (JSON lỗi, kiểu sai, xung đột alias, ref chưa phân giải, trùng external key, thiếu initial boundary policy, thiếu trường bắt buộc).
-- Khi publish thành công, `DatasetVersion` đóng băng toàn bộ snapshot bất biến (Import Profile, Metadata Schema, Preconditions, Target Payload Mapping, Traceability, thứ tự conversation/turn) và tính `content_hash` SHA-256.
+- Publish bị chặn (`409` / `can_publish = false`) nếu còn bất kỳ lỗi blocking nào (JSON lỗi, kiểu sai, header trùng/không header, xung đột alias, ref chưa phân giải, trùng external key, thiếu initial boundary policy, lỗi payload mapping ở bất kỳ turn nào).
+- Khi publish thành công, `DatasetVersion` đóng băng chính xác cấu hình hiệu lực (`source: "persisted" | "inline"`, không null-drop inline config) vào `frozen_snapshot_json` và `content_hash` SHA-256.
 - **Hợp đồng xử lý raw payload lỗi cú pháp:** Mẫu output TXT của mentor có `card_render_object` JSON bị lỗi do ký tự điều khiển (control char); hệ thống bảo toàn nguyên văn raw string + ghi nhận `parse_status = "malformed_json"` thay vì âm thầm ép `null` hoặc giả định API hỏng.
 
 ### 1.8. Dual Synthetic Mock Targets (`CP10`, `PD04`, `FIN09`)

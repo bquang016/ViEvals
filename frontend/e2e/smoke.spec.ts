@@ -630,7 +630,33 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await expect(page.getByTestId("p40-compilation-summary")).toContainText("2 conversations");
   await expect(page.getByTestId("p40-compilation-summary")).toContainText("0 blocking issues");
   await expect(page.getByTestId("p40-compilation-summary")).toContainText("extra_notes");
+  await expect(page.getByTestId("p40-payload-val-badge")).toContainText("3/3 turns valid");
+  // IA402-02: FG-SYN-001 has RULE-O1; FG-SYN-002 (same flow) MUST NOT leak row-bound RULE-O1!
   await expect(page.getByTestId("p40-trace-links-test_data_conv_0001-1")).toContainText("RULE-O1");
+  await expect(page.getByTestId("p40-trace-links-test_data_conv_0001-2")).toHaveCount(0);
+
+  // IA400-02: Real No-code interaction for Named Preconditions + Explicit Traceability Scope/Version
+  await page.getByTestId("p40-toggle-precond-builder").click();
+  await expect(page.getByTestId("p40-precond-builder")).toBeVisible();
+  await page.getByTestId("p40-add-precond-def").click();
+  await expect(page.getByTestId("p40-precond-key-0")).toBeVisible();
+  await page.getByTestId("p40-toggle-precond-builder").click();
+
+  await page.getByTestId("p40-toggle-trace-builder").click();
+  await expect(page.getByTestId("p40-trace-builder")).toBeVisible();
+  await page.getByTestId("p40-add-trace-rule").click();
+  await page.getByTestId("p40-trace-scope-0").selectOption("flow");
+  await page.getByTestId("p40-trace-target-0").fill("recommendation_weather_o1");
+  await page.getByTestId("p40-trace-rule-0").fill("RULE-UI-FLOW-01");
+  await expect(page.getByTestId("p40-profile-dirty-badge")).toBeVisible();
+  await page.getByTestId("p40-save-profile").click();
+  await page.getByTestId("p40-preview-compile").click();
+  // Explicit flow-scoped rule added in UI now compiles onto Turn 2 (FG-SYN-002)!
+  await expect(page.getByTestId("p40-trace-links-test_data_conv_0001-2")).toContainText(
+    "RULE-UI-FLOW-01",
+  );
+  await page.getByTestId("p40-toggle-trace-builder").click();
+
   await page.getByTestId("p40-dry-preview-btn").click();
   await expect(page.getByTestId("p40-dry-preview-output")).toContainText("network_calls_made: 0");
   await page.getByTestId("p40-commit-draft").click();
