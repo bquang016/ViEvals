@@ -1,0 +1,1145 @@
+"""Multi-sheet Excel Workbook Inspector, Import Profiles & Session Boundary Compiler (P4.0).
+
+Covers CP01, CP02, CP03, CP04, CP06, CP07 (sheet linkage), CP09.
+Generic Core: zero FoodGo/Langfuse/$RESET hardcoding; zero FastAPI/Starlette dependency.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import re
+from collections.abc import Mapping
+from typing import Any, Literal
+
+import openpyxl
+from pydantic import BaseModel, ConfigDict, Field
+
+from vieval_core.dataset_import import (
+    MAX_IMPORT_BYTES,
+    MAX_IMPORT_ROWS,
+    DatasetImportError,
+    _is_dangerous_formula_string,
+    _validate_xlsx_zip_bounds,
+    unescape_spreadsheet_cell,
+)
+from vieval_core.dataset_variables import compute_case_input_fingerprint, json_semantic_equal
+from vieval_core.metadata_schema import (
+    MetadataSchemaConfig,
+    PreconditionEntry,
+    TraceabilityLinkSpec,
+    validate_metadata_against_schema,
+)
+
+
+class SheetSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sheet_name: str
+    sheet_index: int
+    row_count: int
+    column_count: int
+    detected_headers: list[str] = Field(default_factory=list)
+    sample_rows: list[list[Any]] = Field(default_factory=list)
+
+
+class WorkbookInspectionResult(BaseModel):
+    """Multi-sheet workbook inspection result without defaulting to wb.active (CP01, P40-AC01)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str
+    source_checksum_sha256: str
+    sheet_names: list[str]
+    sheets: list[SheetSummary]
+
+
+class SessionBoundaryPolicy(BaseModel):
+    """Configurable session boundary & precondition grammar (CP06, P40-AC26-AC33)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["marker_in_column", "row_per_case", "explicit_conversation_id"] = (
+        "marker_in_column"
+    )
+    reset_markers: list[str] = Field(default_factory=list)
+    marker_match_mode: Literal["token", "line", "exact"] = "token"
+    missing_initial_boundary_policy: Literal[
+        "require_explicit_policy",
+        "start_new_conversation",
+        "error",
+    ] = "require_explicit_policy"
+    continuation_without_marker: Literal["continue_previous", "new_conversation"] = (
+        "continue_previous"
+    )
+    metadata_ref_prefixes: list[str] = Field(default_factory=list)
+    unknown_marker_policy: Literal["preserve_and_block_publish", "warn_only"] = (
+        "preserve_and_block_publish"
+    )
+
+
+def _default_transforms() -> list[Literal["trim", "normalize_newlines"]]:
+    return ["trim", "normalize_newlines"]
+
+
+class ImportProfileConfig(BaseModel):
+    """Reusable versioned Import Profile (CP02, CP03, CP04, P40-AC03-AC08)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    profile_key: str = Field(min_length=1, max_length=120)
+    name: str = Field(min_length=1, max_length=200)
+    version_number: int = Field(default=1, ge=1)
+    description: str = ""
+    source_sheet_aliases: list[str] = Field(default_factory=list)
+    preconditions_sheet_aliases: list[str] = Field(default_factory=list)
+    traceability_sheet_aliases: list[str] = Field(default_factory=list)
+    header_row: int = Field(default=1, ge=1, le=50)
+    column_mappings: dict[str, list[str]] = Field(default_factory=dict)
+    required_fields: list[str] = Field(default_factory=lambda: ["input_payload"])
+    unmapped_behavior: Literal["preserve_raw", "error"] = "preserve_raw"
+    transforms: list[Literal["trim", "normalize_newlines"]] = Field(
+        default_factory=_default_transforms
+    )
+    session_boundary_policy: SessionBoundaryPolicy = Field(default_factory=SessionBoundaryPolicy)
+
+
+class WorkbookRowIssue(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    row_number: int
+    sheet_name: str
+    field: str | None = None
+    code: str
+    severity: Literal["blocking", "warning"] = "blocking"
+    message: str
+    raw_value: Any = None
+
+
+class CompiledTurn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    turn_index: int
+    source_row_number: int
+    source_sheet: str
+    raw_row_key: str | None = None
+    section_name: str = ""
+    input_type: Literal["text", "json"] = "text"
+    input_payload: dict[str, Any] = Field(default_factory=dict)
+    expected_behavior: str = ""
+    expected_flow: str | None = None
+    preconditions_raw: str = ""
+    preconditions: list[PreconditionEntry] = Field(default_factory=list)
+    resolved_metadata: dict[str, Any] = Field(default_factory=dict)
+    traceability_links: list[TraceabilityLinkSpec] = Field(default_factory=list)
+    raw_fields: dict[str, Any] = Field(default_factory=dict)
+    unmapped_fields: dict[str, Any] = Field(default_factory=dict)
+
+
+class CompiledConversation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_key: str
+    title: str
+    source_sheet: str
+    external_user_id: str | None = None
+    session_policy: Literal["new_session", "implicit_initial_session"] = "new_session"
+    source_row_numbers: list[int] = Field(default_factory=list)
+    turns: list[CompiledTurn] = Field(default_factory=list)
+    resolved_metadata: dict[str, Any] = Field(default_factory=dict)
+    input_fingerprint: str = ""
+    has_blocking_issues: bool = False
+
+
+class RawWorkbookRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_row_number: int
+    source_sheet: str
+    raw_row_key: str | None = None
+    raw_fields: dict[str, Any] = Field(default_factory=dict)
+    unmapped_fields: dict[str, Any] = Field(default_factory=dict)
+    is_valid: bool = True
+
+
+class WorkbookCompilationPreview(BaseModel):
+    """Lossless row-level & conversation-level preview before draft save / publish (CP09)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_filename: str
+    source_checksum_sha256: str
+    profile_key: str
+    profile_version: int
+    available_sheets: list[str]
+    selected_sheet: str
+    preconditions_sheet_used: str | None = None
+    traceability_sheet_used: str | None = None
+    header_row: int
+    detected_columns: list[str] = Field(default_factory=list)
+    applied_mapping: dict[str, str] = Field(default_factory=dict)
+    unmapped_columns: list[str] = Field(default_factory=list)
+    total_rows: int = 0
+    valid_row_count: int = 0
+    invalid_row_count: int = 0
+    conversation_count: int = 0
+    blocking_issue_count: int = 0
+    warning_count: int = 0
+    can_publish: bool = False
+    resolved_precondition_refs: dict[str, Any] = Field(default_factory=dict)
+    unresolved_precondition_refs: list[str] = Field(default_factory=list)
+    compiled_conversations: list[CompiledConversation] = Field(default_factory=list)
+    raw_rows: list[RawWorkbookRow] = Field(default_factory=list)
+    row_issues: list[WorkbookRowIssue] = Field(default_factory=list)
+
+
+def build_company_six_field_template_profile() -> ImportProfileConfig:
+    """Configurable 6-field company workbook template (CP03, CP04, CP06 — config only)."""
+    return ImportProfileConfig(
+        profile_key="company_qa_six_field_v1",
+        name="QA/QC 6-Field Workbook Template (Configurable)",
+        version_number=1,
+        description=(
+            "Configurable template mapping id, section_name, custom_preconds/custom_precond, "
+            "custom_nlp_sample, custom_nlp_expected_dialog, and flow with $RESET boundaries."
+        ),
+        source_sheet_aliases=["Test data"],
+        preconditions_sheet_aliases=["PRECONDITIONS", "_PRECONDITIONS"],
+        traceability_sheet_aliases=["Traceability"],
+        header_row=1,
+        column_mappings={
+            "raw_row_key": ["id"],
+            "section_name": ["section_name"],
+            "preconditions_raw": ["custom_preconds", "custom_precond"],
+            "input_payload": ["custom_nlp_sample"],
+            "expected_behavior": ["custom_nlp_expected_dialog"],
+            "expected_flow": ["flow"],
+        },
+        required_fields=["input_payload"],
+        unmapped_behavior="preserve_raw",
+        transforms=["trim", "normalize_newlines"],
+        session_boundary_policy=SessionBoundaryPolicy(
+            mode="marker_in_column",
+            reset_markers=["$RESET"],
+            marker_match_mode="token",
+            missing_initial_boundary_policy="require_explicit_policy",
+            continuation_without_marker="continue_previous",
+            metadata_ref_prefixes=["_USER_METADATA_"],
+            unknown_marker_policy="preserve_and_block_publish",
+        ),
+    )
+
+
+def build_helpdesk_template_profile() -> ImportProfileConfig:
+    """Independent synthetic IT Helpdesk Assistant template (CP10, P40-AC33)."""
+    return ImportProfileConfig(
+        profile_key="it_helpdesk_assistant_v1",
+        name="IT Helpdesk Assistant Workbook Template",
+        version_number=1,
+        description=(
+            "Independent JSON target workbook template using custom #NEW_TICKET_SESSION "
+            "and _TICKET_CTX_* markers (zero FoodGo/Langfuse/$RESET dependency)."
+        ),
+        source_sheet_aliases=["Helpdesk Cases", "Test data"],
+        preconditions_sheet_aliases=["CONTEXT_PROFILES", "PRECONDITIONS"],
+        traceability_sheet_aliases=["Policy Matrix", "Traceability"],
+        header_row=1,
+        column_mappings={
+            "raw_row_key": ["case_ref", "id"],
+            "section_name": ["category", "section_name"],
+            "preconditions_raw": ["setup_markers", "preconditions"],
+            "input_payload": ["employee_query", "input"],
+            "expected_behavior": ["expected_resolution", "expected"],
+            "expected_flow": ["expected_queue", "flow"],
+        },
+        required_fields=["input_payload"],
+        unmapped_behavior="preserve_raw",
+        transforms=["trim", "normalize_newlines"],
+        session_boundary_policy=SessionBoundaryPolicy(
+            mode="marker_in_column",
+            reset_markers=["#NEW_TICKET_SESSION"],
+            marker_match_mode="token",
+            missing_initial_boundary_policy="require_explicit_policy",
+            continuation_without_marker="continue_previous",
+            metadata_ref_prefixes=["_TICKET_CTX_"],
+            unknown_marker_policy="preserve_and_block_publish",
+        ),
+    )
+
+
+def inspect_xlsx_sheets(
+    raw_bytes: bytes,
+    *,
+    filename: str = "workbook.xlsx",
+    sample_limit: int = 5,
+    max_bytes: int = MAX_IMPORT_BYTES,
+) -> WorkbookInspectionResult:
+    """List all sheets in an XLSX workbook with headers and sample rows (CP01, P40-AC01)."""
+    if not raw_bytes:
+        raise DatasetImportError("IMPORT_EMPTY_FILE", "Uploaded workbook is empty.")
+    if len(raw_bytes) > max_bytes:
+        raise DatasetImportError(
+            "IMPORT_FILE_TOO_LARGE",
+            f"Uploaded workbook exceeds maximum size of {max_bytes} bytes.",
+        )
+    _validate_xlsx_zip_bounds(raw_bytes)
+    checksum = hashlib.sha256(raw_bytes).hexdigest()
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=False)
+    except Exception as exc:
+        raise DatasetImportError("IMPORT_MALFORMED_XLSX", "Unable to parse XLSX workbook.") from exc
+
+    try:
+        sheet_names = list(wb.sheetnames)
+        if not sheet_names:
+            raise DatasetImportError("IMPORT_EMPTY_FILE", "Workbook contains no worksheets.")
+        summaries: list[SheetSummary] = []
+        for idx, sname in enumerate(sheet_names):
+            ws = wb[sname]
+            row_count = 0
+            col_count = 0
+            detected_headers: list[str] = []
+            samples: list[list[Any]] = []
+            for r_idx, r_vals in enumerate(ws.iter_rows(values_only=True), start=1):
+                if r_vals is None:
+                    continue
+                vals = [unescape_spreadsheet_cell(v) for v in r_vals]
+                if not any(v is not None and str(v).strip() != "" for v in vals):
+                    continue
+                row_count += 1
+                col_count = max(col_count, len(vals))
+                if not detected_headers:
+                    detected_headers = [str(v).strip() if v is not None else "" for v in vals]
+                elif len(samples) < sample_limit:
+                    samples.append(vals)
+                if r_idx > MAX_IMPORT_ROWS + 50:
+                    break
+            summaries.append(
+                SheetSummary(
+                    sheet_name=sname,
+                    sheet_index=idx,
+                    row_count=row_count,
+                    column_count=col_count,
+                    detected_headers=[h for h in detected_headers if h],
+                    sample_rows=samples,
+                )
+            )
+        return WorkbookInspectionResult(
+            filename=filename,
+            source_checksum_sha256=checksum,
+            sheet_names=sheet_names,
+            sheets=summaries,
+        )
+    finally:
+        wb.close()
+
+
+def _find_matching_sheet(available_sheets: list[str], aliases: list[str]) -> str | None:
+    lower_map = {s.lower(): s for s in available_sheets}
+    for alias in aliases:
+        if alias in available_sheets:
+            return alias
+        if alias.lower() in lower_map:
+            return lower_map[alias.lower()]
+    return None
+
+
+def _read_sheet_table(
+    ws: Any,
+    *,
+    header_row: int,
+    sheet_name: str,
+) -> tuple[list[str], list[tuple[int, dict[str, Any]]]]:
+    headers: list[str] = []
+    records: list[tuple[int, dict[str, Any]]] = []
+    for r_idx, r_vals in enumerate(ws.iter_rows(values_only=True), start=1):
+        if r_idx < header_row:
+            continue
+        if r_idx == header_row:
+            headers = [str(c).strip() if c is not None else "" for c in (r_vals or ())]
+            if not any(headers):
+                raise DatasetImportError(
+                    "IMPORT_MISSING_HEADERS",
+                    f"Header row {header_row} in sheet '{sheet_name}' is empty.",
+                )
+            continue
+        if len(records) >= MAX_IMPORT_ROWS:
+            raise DatasetImportError(
+                "IMPORT_ROW_LIMIT_EXCEEDED",
+                f"Sheet '{sheet_name}' exceeds maximum of {MAX_IMPORT_ROWS} rows.",
+            )
+        if r_vals is None or all(v is None or str(v).strip() == "" for v in r_vals):
+            continue
+        row_dict: dict[str, Any] = {}
+        for col_idx, col_name in enumerate(headers):
+            if not col_name:
+                continue
+            row_dict[col_name] = r_vals[col_idx] if col_idx < len(r_vals) else None
+        records.append((r_idx, row_dict))
+    if not headers:
+        raise DatasetImportError(
+            "IMPORT_EMPTY_FILE",
+            f"Sheet '{sheet_name}' has no header row at index {header_row}.",
+        )
+    return [h for h in headers if h], records
+
+
+def _extract_preconditions_sheet_refs(
+    ws: Any,
+    sheet_name: str,
+) -> tuple[dict[str, Any], dict[str, str], list[WorkbookRowIssue]]:
+    """Extract key -> JSON value lookup from a configurable PRECONDITIONS sheet (CP06, P40-AC29)."""
+    resolved: dict[str, Any] = {}
+    raw_map: dict[str, str] = {}
+    issues: list[WorkbookRowIssue] = []
+
+    rows_list = list(ws.iter_rows(values_only=True))
+    if not rows_list:
+        return resolved, raw_map, issues
+
+    # Detect whether row 1 is a header row (e.g. key/name + value/json/payload)
+    first_cells = [str(c).strip().lower() if c is not None else "" for c in rows_list[0]]
+    start_idx = 0
+    key_col = 0
+    val_col = 1
+    if any(h in {"key", "name", "ref", "ref_key", "precondition_key", "id"} for h in first_cells):
+        start_idx = 1
+        for i, h in enumerate(first_cells):
+            if h in {"key", "name", "ref", "ref_key", "precondition_key", "id"}:
+                key_col = i
+            elif h in {"value", "json", "payload", "metadata_json", "definition", "content"}:
+                val_col = i
+
+    for offset, row_vals in enumerate(rows_list[start_idx:], start=start_idx + 1):
+        if row_vals is None or len(row_vals) <= key_col:
+            continue
+        raw_key = row_vals[key_col]
+        if raw_key is None or str(raw_key).strip() == "":
+            continue
+        ref_key = str(unescape_spreadsheet_cell(raw_key)).strip()
+        raw_val = row_vals[val_col] if len(row_vals) > val_col else None
+        if _is_dangerous_formula_string(raw_val):
+            issues.append(
+                WorkbookRowIssue(
+                    row_number=offset,
+                    sheet_name=sheet_name,
+                    field=ref_key,
+                    code="FORMULA_NOT_ALLOWED",
+                    severity="blocking",
+                    message=f"Formula rejected in preconditions sheet for '{ref_key}'.",
+                    raw_value=raw_val,
+                )
+            )
+            continue
+        cleaned_val = unescape_spreadsheet_cell(raw_val)
+        raw_str = "" if cleaned_val is None else str(cleaned_val)
+        raw_map[ref_key] = raw_str
+        if isinstance(cleaned_val, (dict, list)):
+            resolved[ref_key] = cleaned_val
+            continue
+        if raw_str.strip() == "":
+            issues.append(
+                WorkbookRowIssue(
+                    row_number=offset,
+                    sheet_name=sheet_name,
+                    field=ref_key,
+                    code="PRECONDITION_REF_EMPTY",
+                    severity="blocking",
+                    message=(
+                        f"Precondition reference '{ref_key}' in '{sheet_name}' has empty value."
+                    ),
+                    raw_value=raw_str,
+                )
+            )
+            continue
+        try:
+            parsed = json.loads(raw_str)
+            resolved[ref_key] = parsed
+        except json.JSONDecodeError as exc:
+            issues.append(
+                WorkbookRowIssue(
+                    row_number=offset,
+                    sheet_name=sheet_name,
+                    field=ref_key,
+                    code="PRECONDITION_REF_INVALID_JSON",
+                    severity="blocking",
+                    message=(
+                        f"Precondition reference '{ref_key}' in '{sheet_name}' is not valid JSON: "
+                        f"{exc.msg}"
+                    ),
+                    raw_value=raw_str,
+                )
+            )
+    return resolved, raw_map, issues
+
+
+def _extract_traceability_sheet_links(
+    ws: Any,
+    sheet_name: str,
+) -> dict[str, list[TraceabilityLinkSpec]]:
+    """Extract optional configurable traceability links keyed by flow / row key / rule id."""
+    by_key: dict[str, list[TraceabilityLinkSpec]] = {}
+    try:
+        headers, records = _read_sheet_table(ws, header_row=1, sheet_name=sheet_name)
+    except DatasetImportError:
+        return by_key
+    header_lower = {h.lower(): h for h in headers}
+
+    def _pick(row: Mapping[str, Any], candidates: tuple[str, ...]) -> str | None:
+        for cand in candidates:
+            actual = header_lower.get(cand)
+            if actual and row.get(actual) is not None and str(row[actual]).strip():
+                return str(unescape_spreadsheet_cell(row[actual])).strip()
+        return None
+
+    for row_no, row in records:
+        rule_id = _pick(row, ("rule_id", "rule_code", "rule"))
+        req_id = _pick(row, ("requirement_id", "req_id", "requirement"))
+        exp_flow = _pick(row, ("flow", "expected_flow", "business_flow"))
+        exp_beh = _pick(row, ("expected_behavior", "expected_behavior_ref", "behavior"))
+        src_ver = _pick(row, ("version", "source_version", "rule_version")) or "v1"
+        row_key = _pick(row, ("case_id", "id", "raw_row_key", "external_case_key"))
+        link = TraceabilityLinkSpec(
+            rule_id=rule_id,
+            requirement_id=req_id,
+            expected_flow=exp_flow,
+            expected_behavior_ref=exp_beh,
+            source_sheet=sheet_name,
+            source_version=src_ver,
+            provenance={"source_row_number": row_no, "source_sheet": sheet_name},
+        )
+        for index_key in (row_key, exp_flow):
+            if index_key:
+                by_key.setdefault(index_key, []).append(link)
+    return by_key
+
+
+def _apply_transforms(value: Any, transforms: list[Literal["trim", "normalize_newlines"]]) -> Any:
+    if not isinstance(value, str):
+        return value
+    out = value
+    if "normalize_newlines" in transforms:
+        out = out.replace("\r\n", "\n").replace("\r", "\n")
+    if "trim" in transforms:
+        out = out.strip()
+    return out
+
+
+def _tokenize_preconditions(raw_text: str, mode: Literal["token", "line", "exact"]) -> list[str]:
+    if not raw_text or not raw_text.strip():
+        return []
+    if mode == "exact":
+        return [raw_text.strip()]
+    if mode == "line":
+        return [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+    return [tok.strip() for tok in re.split(r"[\s,;]+", raw_text) if tok.strip()]
+
+
+def parse_workbook_with_profile(
+    *,
+    raw_bytes: bytes,
+    filename: str,
+    profile: ImportProfileConfig,
+    sheet_name: str | None = None,
+    header_row: int | None = None,
+    metadata_schema: MetadataSchemaConfig | None = None,
+    known_precondition_refs: Mapping[str, Any] | None = None,
+    existing_external_keys: set[str] | None = None,
+    max_bytes: int = MAX_IMPORT_BYTES,
+) -> WorkbookCompilationPreview:
+    """Parse a multi-sheet XLSX workbook with a versioned ImportProfileConfig (CP01-CP09)."""
+    if not raw_bytes:
+        raise DatasetImportError("IMPORT_EMPTY_FILE", "Uploaded workbook is empty.")
+    if len(raw_bytes) > max_bytes:
+        raise DatasetImportError(
+            "IMPORT_FILE_TOO_LARGE",
+            f"Uploaded workbook exceeds maximum size of {max_bytes} bytes.",
+        )
+    _validate_xlsx_zip_bounds(raw_bytes)
+    checksum = hashlib.sha256(raw_bytes).hexdigest()
+
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=False)
+    except Exception as exc:
+        raise DatasetImportError("IMPORT_MALFORMED_XLSX", "Unable to parse XLSX workbook.") from exc
+
+    try:
+        available_sheets = list(wb.sheetnames)
+        if not available_sheets:
+            raise DatasetImportError("IMPORT_EMPTY_FILE", "Workbook contains no worksheets.")
+
+        # CP01: Never silently default to wb.active! Require explicit sheet or profile alias match.
+        selected_sheet: str | None = None
+        if sheet_name:
+            if sheet_name not in available_sheets:
+                raise DatasetImportError(
+                    "IMPORT_SHEET_NOT_FOUND",
+                    f"Selected sheet '{sheet_name}' not found. "
+                    f"Available: {', '.join(available_sheets)}.",
+                )
+            selected_sheet = sheet_name
+        else:
+            selected_sheet = _find_matching_sheet(available_sheets, profile.source_sheet_aliases)
+            if selected_sheet is None:
+                raise DatasetImportError(
+                    "IMPORT_SHEET_SELECTION_REQUIRED",
+                    "No matching source sheet found for profile; select a sheet explicitly.",
+                )
+
+        eff_header_row = header_row if header_row is not None else profile.header_row
+        detected_cols, raw_records = _read_sheet_table(
+            wb[selected_sheet],
+            header_row=eff_header_row,
+            sheet_name=selected_sheet,
+        )
+
+        row_issues: list[WorkbookRowIssue] = []
+
+        # Resolve optional PRECONDITIONS sheet (configurable alias)
+        precond_sheet = _find_matching_sheet(available_sheets, profile.preconditions_sheet_aliases)
+        precond_refs: dict[str, Any] = dict(known_precondition_refs or {})
+        if precond_sheet and precond_sheet != selected_sheet:
+            sheet_refs, _raw_map, precond_issues = _extract_preconditions_sheet_refs(
+                wb[precond_sheet], precond_sheet
+            )
+            precond_refs.update(sheet_refs)
+            row_issues.extend(precond_issues)
+
+        # Resolve optional Traceability sheet (configurable alias)
+        trace_sheet = _find_matching_sheet(available_sheets, profile.traceability_sheet_aliases)
+        trace_links_by_key: dict[str, list[TraceabilityLinkSpec]] = {}
+        if trace_sheet and trace_sheet != selected_sheet:
+            trace_links_by_key = _extract_traceability_sheet_links(wb[trace_sheet], trace_sheet)
+
+        # CP04: Resolve column mappings & detect alias conflicts!
+        detected_lower = {c.lower(): c for c in detected_cols}
+        applied_mapping: dict[str, str] = {}
+        conflicting_canonical_cols: dict[str, list[str]] = {}
+        mapped_source_cols: set[str] = set()
+
+        for canonical_field, aliases in profile.column_mappings.items():
+            matched_sources: list[str] = []
+            for alias in aliases:
+                if alias in detected_cols and alias not in matched_sources:
+                    matched_sources.append(alias)
+                elif alias.lower() in detected_lower:
+                    actual = detected_lower[alias.lower()]
+                    if actual not in matched_sources:
+                        matched_sources.append(actual)
+            if len(matched_sources) == 1:
+                applied_mapping[canonical_field] = matched_sources[0]
+                mapped_source_cols.add(matched_sources[0])
+            elif len(matched_sources) > 1:
+                conflicting_canonical_cols[canonical_field] = matched_sources
+                mapped_source_cols.update(matched_sources)
+                row_issues.append(
+                    WorkbookRowIssue(
+                        row_number=eff_header_row,
+                        sheet_name=selected_sheet,
+                        field=canonical_field,
+                        code="ALIAS_CONFLICT",
+                        severity="blocking",
+                        message=(
+                            f"Multiple alias columns map to '{canonical_field}': "
+                            f"{', '.join(matched_sources)}. Resolve conflict explicitly."
+                        ),
+                        raw_value=matched_sources,
+                    )
+                )
+
+        unmapped_columns = [c for c in detected_cols if c not in mapped_source_cols]
+        if profile.unmapped_behavior == "error" and unmapped_columns:
+            row_issues.append(
+                WorkbookRowIssue(
+                    row_number=eff_header_row,
+                    sheet_name=selected_sheet,
+                    field=None,
+                    code="UNMAPPED_COLUMNS_FORBIDDEN",
+                    severity="blocking",
+                    message=f"Unmapped columns present: {', '.join(unmapped_columns)}.",
+                    raw_value=unmapped_columns,
+                )
+            )
+
+        policy = profile.session_boundary_policy
+        reset_marker_set = set(policy.reset_markers)
+        seen_raw_row_keys: set[str] = set(existing_external_keys or set())
+        raw_rows: list[RawWorkbookRow] = []
+        compiled_conversations: list[CompiledConversation] = []
+        current_conv: CompiledConversation | None = None
+        conv_counter = 0
+        unresolved_refs_set: set[str] = set()
+        used_resolved_refs: dict[str, Any] = {}
+        invalid_row_numbers: set[int] = set()
+
+        for row_no, raw_row in raw_records:
+            row_has_blocking = False
+
+            # Formula safety + lossless unescape
+            cleaned_row: dict[str, Any] = {}
+            for col_k, cell_v in raw_row.items():
+                if _is_dangerous_formula_string(cell_v):
+                    row_has_blocking = True
+                    row_issues.append(
+                        WorkbookRowIssue(
+                            row_number=row_no,
+                            sheet_name=selected_sheet,
+                            field=col_k,
+                            code="FORMULA_NOT_ALLOWED",
+                            severity="blocking",
+                            message=f"Spreadsheet formula rejected in column '{col_k}'.",
+                            raw_value=cell_v,
+                        )
+                    )
+                    cleaned_row[col_k] = cell_v
+                else:
+                    cleaned_row[col_k] = _apply_transforms(
+                        unescape_spreadsheet_cell(cell_v), profile.transforms
+                    )
+
+            # Check row-level alias conflicts if multiple alias columns exist
+            for canonical_field, cols in conflicting_canonical_cols.items():
+                non_empty_vals = [
+                    (c, cleaned_row.get(c))
+                    for c in cols
+                    if cleaned_row.get(c) is not None and str(cleaned_row.get(c)).strip() != ""
+                ]
+                if len(non_empty_vals) > 1:
+                    row_has_blocking = True
+                    row_issues.append(
+                        WorkbookRowIssue(
+                            row_number=row_no,
+                            sheet_name=selected_sheet,
+                            field=canonical_field,
+                            code="ALIAS_CONFLICT_ROW",
+                            severity="blocking",
+                            message=(
+                                f"Row {row_no} has conflicting values across alias columns "
+                                f"{[c for c, _ in non_empty_vals]} for '{canonical_field}'."
+                            ),
+                            raw_value={c: v for c, v in non_empty_vals},
+                        )
+                    )
+
+            def _get_field(canonical: str, row_data: Mapping[str, Any] = cleaned_row) -> Any:
+                src = applied_mapping.get(canonical)
+                if not src:
+                    return None
+                return row_data.get(src)
+
+            raw_row_key_val = _get_field("raw_row_key")
+            raw_row_key = (
+                str(raw_row_key_val).strip()
+                if raw_row_key_val is not None and str(raw_row_key_val).strip()
+                else None
+            )
+            if raw_row_key:
+                if raw_row_key in seen_raw_row_keys:
+                    row_has_blocking = True
+                    row_issues.append(
+                        WorkbookRowIssue(
+                            row_number=row_no,
+                            sheet_name=selected_sheet,
+                            field="raw_row_key",
+                            code="DUPLICATE_EXTERNAL_KEY",
+                            severity="blocking",
+                            message=f"Duplicate external row key '{raw_row_key}' in scope.",
+                            raw_value=raw_row_key,
+                        )
+                    )
+                else:
+                    seen_raw_row_keys.add(raw_row_key)
+
+            unmapped_fields = {
+                col: cleaned_row.get(col) for col in unmapped_columns if col in cleaned_row
+            }
+
+            section_name = str(_get_field("section_name") or "").strip()
+            input_val = _get_field("input_payload")
+            expected_behavior = str(_get_field("expected_behavior") or "").strip()
+            expected_flow_val = _get_field("expected_flow")
+            expected_flow = (
+                str(expected_flow_val).strip()
+                if expected_flow_val is not None and str(expected_flow_val).strip()
+                else None
+            )
+            precond_raw = str(_get_field("preconditions_raw") or "").strip()
+
+            # Required fields check
+            for req_field in profile.required_fields:
+                v = _get_field(req_field)
+                if v is None or (isinstance(v, str) and not v.strip()):
+                    row_has_blocking = True
+                    row_issues.append(
+                        WorkbookRowIssue(
+                            row_number=row_no,
+                            sheet_name=selected_sheet,
+                            field=req_field,
+                            code="MISSING_REQUIRED_FIELD",
+                            severity="blocking",
+                            message=f"Required field '{req_field}' is empty at row {row_no}.",
+                        )
+                    )
+
+            # Parse input payload (text or JSON)
+            input_type: Literal["text", "json"] = "text"
+            input_payload: dict[str, Any]
+            if isinstance(input_val, dict):
+                input_type = "json"
+                input_payload = input_val
+            elif (
+                isinstance(input_val, str) and input_val.startswith("{") and input_val.endswith("}")
+            ):
+                try:
+                    loaded_in = json.loads(input_val)
+                    if isinstance(loaded_in, dict):
+                        input_type = "json"
+                        input_payload = loaded_in
+                    else:
+                        input_payload = {"text": input_val}
+                except json.JSONDecodeError:
+                    input_payload = {"text": input_val}
+            else:
+                input_payload = {"text": "" if input_val is None else str(input_val)}
+
+            # CP06: Parse precondition tokens, session reset marker, metadata refs & unknown markers
+            tokens = _tokenize_preconditions(precond_raw, policy.marker_match_mode)
+            has_reset_marker = False
+            parsed_preconds: list[PreconditionEntry] = []
+            row_metadata: dict[str, Any] = {}
+
+            for tok in tokens:
+                if tok in reset_marker_set:
+                    has_reset_marker = True
+                    parsed_preconds.append(
+                        PreconditionEntry(
+                            kind="session_policy",
+                            raw_token=tok,
+                            ref_key=tok,
+                            params={"action": "new_isolated_session"},
+                            status="resolved",
+                        )
+                    )
+                    continue
+
+                matched_prefix = next(
+                    (pref for pref in policy.metadata_ref_prefixes if tok.startswith(pref)),
+                    None,
+                )
+                if matched_prefix is not None:
+                    if tok in precond_refs:
+                        ref_val = precond_refs[tok]
+                        used_resolved_refs[tok] = ref_val
+                        if isinstance(ref_val, dict):
+                            row_metadata.update(ref_val)
+                            parsed_preconds.append(
+                                PreconditionEntry(
+                                    kind="metadata_setup",
+                                    raw_token=tok,
+                                    ref_key=tok,
+                                    resolved_value=ref_val,
+                                    status="resolved",
+                                )
+                            )
+                        else:
+                            row_has_blocking = True
+                            parsed_preconds.append(
+                                PreconditionEntry(
+                                    kind="metadata_setup",
+                                    raw_token=tok,
+                                    ref_key=tok,
+                                    resolved_value=ref_val,
+                                    status="invalid",
+                                    message="Metadata reference must resolve to a JSON object.",
+                                )
+                            )
+                            row_issues.append(
+                                WorkbookRowIssue(
+                                    row_number=row_no,
+                                    sheet_name=selected_sheet,
+                                    field="preconditions_raw",
+                                    code="METADATA_REF_NOT_OBJECT",
+                                    severity="blocking",
+                                    message=f"Metadata reference '{tok}' must be a JSON object.",
+                                    raw_value=tok,
+                                )
+                            )
+                    else:
+                        unresolved_refs_set.add(tok)
+                        sev: Literal["blocking", "warning"] = (
+                            "blocking"
+                            if policy.unknown_marker_policy == "preserve_and_block_publish"
+                            else "warning"
+                        )
+                        if sev == "blocking":
+                            row_has_blocking = True
+                        parsed_preconds.append(
+                            PreconditionEntry(
+                                kind="metadata_setup",
+                                raw_token=tok,
+                                ref_key=tok,
+                                status="unresolved",
+                                message=f"Metadata reference '{tok}' not found in preconditions.",
+                            )
+                        )
+                        row_issues.append(
+                            WorkbookRowIssue(
+                                row_number=row_no,
+                                sheet_name=selected_sheet,
+                                field="preconditions_raw",
+                                code="UNRESOLVED_METADATA_REF",
+                                severity=sev,
+                                message=(
+                                    f"Metadata reference '{tok}' not found in configured "
+                                    f"preconditions sheet."
+                                ),
+                                raw_value=tok,
+                            )
+                        )
+                    continue
+
+                # Unknown marker/ref: never execute; preserve raw and block publish (PD02, P40-AC14)
+                unresolved_refs_set.add(tok)
+                sev_unk: Literal["blocking", "warning"] = (
+                    "blocking"
+                    if policy.unknown_marker_policy == "preserve_and_block_publish"
+                    else "warning"
+                )
+                if sev_unk == "blocking":
+                    row_has_blocking = True
+                parsed_preconds.append(
+                    PreconditionEntry(
+                        kind="custom_ref",
+                        raw_token=tok,
+                        ref_key=tok,
+                        status="unresolved",
+                        message=f"Unknown precondition marker/reference '{tok}' (not executed).",
+                    )
+                )
+                row_issues.append(
+                    WorkbookRowIssue(
+                        row_number=row_no,
+                        sheet_name=selected_sheet,
+                        field="preconditions_raw",
+                        code="UNKNOWN_PRECONDITION_REF",
+                        severity=sev_unk,
+                        message=(
+                            f"Unknown precondition marker/reference '{tok}' preserved raw; "
+                            f"publish blocked until resolved."
+                        ),
+                        raw_value=tok,
+                    )
+                )
+
+            # Validate resolved metadata against MetadataSchemaConfig if provided
+            if metadata_schema is not None and row_metadata:
+                mval = validate_metadata_against_schema(row_metadata, metadata_schema)
+                row_metadata = mval.normalized_data
+                for missue in mval.issues:
+                    row_has_blocking = True
+                    row_issues.append(
+                        WorkbookRowIssue(
+                            row_number=row_no,
+                            sheet_name=selected_sheet,
+                            field=f"metadata.{missue.path}",
+                            code=missue.code,
+                            severity="blocking",
+                            message=missue.message,
+                        )
+                    )
+
+            # Also check unmapped user_id column if present (for P40-AC28 visibility)
+            ext_user_id: str | None = None
+            for uid_key in ("external_user_id", "user_id"):
+                if uid_key in row_metadata and row_metadata[uid_key] is not None:
+                    ext_user_id = str(row_metadata[uid_key])
+                    break
+                if uid_key in cleaned_row and cleaned_row[uid_key] is not None:
+                    ext_user_id = str(cleaned_row[uid_key]).strip() or None
+                    break
+
+            # CP06: Session boundary compilation strictly by sheet row order
+            start_new_conv = False
+            conv_session_policy: Literal["new_session", "implicit_initial_session"] = "new_session"
+
+            if policy.mode == "row_per_case":
+                start_new_conv = True
+            elif policy.mode == "marker_in_column":
+                if has_reset_marker:
+                    start_new_conv = True
+                    conv_session_policy = "new_session"
+                elif current_conv is None:
+                    # First row has no reset marker (P40-AC32)
+                    if policy.missing_initial_boundary_policy in (
+                        "require_explicit_policy",
+                        "error",
+                    ):
+                        row_has_blocking = True
+                        row_issues.append(
+                            WorkbookRowIssue(
+                                row_number=row_no,
+                                sheet_name=selected_sheet,
+                                field="preconditions_raw",
+                                code="MISSING_INITIAL_BOUNDARY",
+                                severity="blocking",
+                                message=(
+                                    f"First row (row {row_no}) has no session boundary marker "
+                                    f"({', '.join(policy.reset_markers) or 'none configured'}). "
+                                    f"Configure an explicit initial boundary policy."
+                                ),
+                                raw_value=precond_raw,
+                            )
+                        )
+                    start_new_conv = True
+                    conv_session_policy = "implicit_initial_session"
+                elif policy.continuation_without_marker == "new_conversation":
+                    start_new_conv = True
+                else:
+                    start_new_conv = False
+            else:
+                start_new_conv = current_conv is None
+
+            if start_new_conv:
+                conv_counter += 1
+                conv_key = f"{selected_sheet.replace(' ', '_').lower()}_conv_{conv_counter:04d}"
+                current_conv = CompiledConversation(
+                    conversation_key=conv_key,
+                    title=section_name or raw_row_key or conv_key,
+                    source_sheet=selected_sheet,
+                    external_user_id=ext_user_id,
+                    session_policy=conv_session_policy,
+                    resolved_metadata=dict(row_metadata),
+                    has_blocking_issues=row_has_blocking,
+                )
+                compiled_conversations.append(current_conv)
+            else:
+                assert current_conv is not None
+                # Surface mid-conversation metadata change rather than guessing (CP06)
+                if row_metadata and current_conv.resolved_metadata:
+                    if not json_semantic_equal(current_conv.resolved_metadata, row_metadata):
+                        row_issues.append(
+                            WorkbookRowIssue(
+                                row_number=row_no,
+                                sheet_name=selected_sheet,
+                                field="preconditions_raw",
+                                code="MID_CONVERSATION_METADATA_CHANGE",
+                                severity="warning",
+                                message=(
+                                    f"Row {row_no} changes metadata mid-conversation "
+                                    f"('{current_conv.conversation_key}'). Target mid-session "
+                                    f"metadata contract is unverified; review before P4.1."
+                                ),
+                                raw_value=row_metadata,
+                            )
+                        )
+                elif row_metadata and not current_conv.resolved_metadata:
+                    current_conv.resolved_metadata = dict(row_metadata)
+                if row_has_blocking:
+                    current_conv.has_blocking_issues = True
+
+            assert current_conv is not None
+            turn_idx = len(current_conv.turns) + 1
+            turn_trace_links: list[TraceabilityLinkSpec] = []
+            seen_trace_sigs: set[tuple[str | None, str | None, str | None, Any]] = set()
+            for lookup_k in (raw_row_key, expected_flow):
+                if lookup_k and lookup_k in trace_links_by_key:
+                    for base_link in trace_links_by_key[lookup_k]:
+                        sig = (
+                            base_link.rule_id,
+                            base_link.requirement_id,
+                            base_link.expected_flow,
+                            base_link.provenance.get("source_row_number"),
+                        )
+                        if sig in seen_trace_sigs:
+                            continue
+                        seen_trace_sigs.add(sig)
+                        turn_trace_links.append(
+                            base_link.model_copy(
+                                update={
+                                    "conversation_key": current_conv.conversation_key,
+                                    "turn_index": turn_idx,
+                                }
+                            )
+                        )
+
+            compiled_turn = CompiledTurn(
+                turn_index=turn_idx,
+                source_row_number=row_no,
+                source_sheet=selected_sheet,
+                raw_row_key=raw_row_key,
+                section_name=section_name,
+                input_type=input_type,
+                input_payload=input_payload,
+                expected_behavior=expected_behavior,
+                expected_flow=expected_flow,
+                preconditions_raw=precond_raw,
+                preconditions=parsed_preconds,
+                resolved_metadata=dict(row_metadata or current_conv.resolved_metadata),
+                traceability_links=turn_trace_links,
+                raw_fields=dict(cleaned_row),
+                unmapped_fields=unmapped_fields,
+            )
+            current_conv.turns.append(compiled_turn)
+            current_conv.source_row_numbers.append(row_no)
+
+            if row_has_blocking:
+                invalid_row_numbers.add(row_no)
+
+            raw_rows.append(
+                RawWorkbookRow(
+                    source_row_number=row_no,
+                    source_sheet=selected_sheet,
+                    raw_row_key=raw_row_key,
+                    raw_fields=dict(cleaned_row),
+                    unmapped_fields=unmapped_fields,
+                    is_valid=not row_has_blocking,
+                )
+            )
+
+        # Compute deterministic fingerprints per conversation
+        for conv in compiled_conversations:
+            conv.input_fingerprint = compute_case_input_fingerprint(
+                [
+                    {
+                        "turn_index": t.turn_index,
+                        "input_type": t.input_type,
+                        "input_payload": t.input_payload,
+                    }
+                    for t in conv.turns
+                ]
+            )
+
+        blocking_count = sum(1 for i in row_issues if i.severity == "blocking")
+        warning_count = sum(1 for i in row_issues if i.severity == "warning")
+        total_rows = len(raw_rows)
+        invalid_count = len(invalid_row_numbers)
+
+        return WorkbookCompilationPreview(
+            source_filename=filename,
+            source_checksum_sha256=checksum,
+            profile_key=profile.profile_key,
+            profile_version=profile.version_number,
+            available_sheets=available_sheets,
+            selected_sheet=selected_sheet,
+            preconditions_sheet_used=precond_sheet,
+            traceability_sheet_used=trace_sheet,
+            header_row=eff_header_row,
+            detected_columns=detected_cols,
+            applied_mapping=applied_mapping,
+            unmapped_columns=unmapped_columns,
+            total_rows=total_rows,
+            valid_row_count=total_rows - invalid_count,
+            invalid_row_count=invalid_count,
+            conversation_count=len(compiled_conversations),
+            blocking_issue_count=blocking_count,
+            warning_count=warning_count,
+            can_publish=blocking_count == 0 and total_rows > 0,
+            resolved_precondition_refs=used_resolved_refs,
+            unresolved_precondition_refs=sorted(unresolved_refs_set),
+            compiled_conversations=compiled_conversations,
+            raw_rows=raw_rows,
+            row_issues=row_issues,
+        )
+    finally:
+        wb.close()

@@ -600,6 +600,34 @@ test("Phase 2 E2E: Light/System rendered styles, DR-05 Login & App Shell, Sideba
   await page.getByTestId("submit-create-case").click();
   await expect(page.getByTestId("case-row-TC-JSON-PARITY")).toBeVisible();
 
+  // 8.5) Phase 4.0 No-code Workbook & Integration Prep (upload/load -> sheet -> compile -> dry preview -> draft -> publish)
+  await page.getByTestId("dataset-tab-integration").click();
+  await expect(page.getByTestId("integration-prep-panel")).toBeVisible();
+  await page.getByTestId("load-synthetic-foodgo").click();
+  await expect(page.getByTestId("p40-sheet-select")).toHaveValue("Test data");
+  await page.getByTestId("p40-save-profile").click();
+  await page.getByTestId("p40-save-schema").click();
+  await page.getByTestId("p40-save-payload-map").click();
+  await page.getByTestId("p40-preview-compile").click();
+  await expect(page.getByTestId("p40-compilation-summary")).toContainText("2 conversations");
+  await expect(page.getByTestId("p40-compilation-summary")).toContainText("0 blocking issues");
+  await expect(page.getByTestId("p40-compilation-summary")).toContainText("extra_notes");
+  await page.getByTestId("p40-dry-preview-btn").click();
+  await expect(page.getByTestId("p40-dry-preview-output")).toContainText("network_calls_made: 0");
+  await page.getByTestId("p40-commit-draft").click();
+  await expect(page.getByTestId("p40-publish-btn")).toBeEnabled();
+
+  if (process.env.E2E_SCREENSHOT_DIR) {
+    await page.screenshot({
+      path: `${process.env.E2E_SCREENSHOT_DIR}/p40_integration_prep.png`,
+      fullPage: true,
+    });
+  }
+
+  await page.getByTestId("p40-publish-btn").click();
+  await page.getByTestId("confirm-publish-dataset").click();
+  await expect(page.getByText(/Immutable Snapshot \(Published\)|Snapshot bất biến/i)).toBeVisible();
+
   // Screenshot capture for audit evidence when E2E_SCREENSHOT_DIR is set
   if (process.env.E2E_SCREENSHOT_DIR) {
     await page.screenshot({

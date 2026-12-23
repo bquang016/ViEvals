@@ -1140,6 +1140,209 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/integration-prep/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Integration Prep Templates
+         * @description Return built-in configurable templates & dual synthetic mock bundles (CP03, CP10).
+         */
+        get: operations["get_integration_prep_templates_api_v1_integration_prep_templates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/workbook/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Inspect Project Workbook
+         * @description Inspect all sheets in an uploaded XLSX workbook without defaulting to wb.active (CP01).
+         */
+        post: operations["inspect_project_workbook_api_v1_projects__project_id__workbook_inspect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/import-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Import Profiles */
+        get: operations["list_import_profiles_api_v1_projects__project_id__import_profiles_get"];
+        put?: never;
+        /**
+         * Create Import Profile
+         * @description Create a new versioned Import Profile (auto-increments version_number per profile_key).
+         */
+        post: operations["create_import_profile_api_v1_projects__project_id__import_profiles_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/metadata-schemas": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Metadata Schemas */
+        get: operations["list_metadata_schemas_api_v1_projects__project_id__metadata_schemas_get"];
+        put?: never;
+        /**
+         * Create Metadata Schema
+         * @description Create a versioned No-code Metadata Schema Profile (CP05).
+         */
+        post: operations["create_metadata_schema_api_v1_projects__project_id__metadata_schemas_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/metadata-schemas/roundtrip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Metadata Schema Roundtrip
+         * @description Lossless No-code <-> JSON Schema round-trip and layered metadata validation (CP05).
+         */
+        post: operations["metadata_schema_roundtrip_api_v1_projects__project_id__metadata_schemas_roundtrip_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/payload-mappings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Payload Mappings */
+        get: operations["list_payload_mappings_api_v1_projects__project_id__payload_mappings_get"];
+        put?: never;
+        /**
+         * Create Payload Mapping
+         * @description Create a versioned Target Payload Mapping (CP08).
+         */
+        post: operations["create_payload_mapping_api_v1_projects__project_id__payload_mappings_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/payload-mappings/dry-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dry Preview Payload Mapping
+         * @description Zero-network deterministic target payload dry preview (P40-AC16, P40-AC17).
+         */
+        post: operations["dry_preview_payload_mapping_api_v1_projects__project_id__payload_mappings_dry_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/workbook/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Dataset Workbook
+         * @description Compile multi-sheet workbook with profile & metadata schema without writing DB.
+         */
+        post: operations["preview_dataset_workbook_api_v1_datasets__dataset_id__workbook_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/workbook/commit-draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Commit Dataset Workbook Draft
+         * @description Save lossless workbook draft + local source artifact + compiled conversations (CP09).
+         */
+        post: operations["commit_dataset_workbook_draft_api_v1_datasets__dataset_id__workbook_commit_draft_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dataset-versions/{version_id}/integration-config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Dataset Version Integration Config
+         * @description Read draft or immutable published Phase 4.0 integration config snapshot (P40-AC20).
+         */
+        get: operations["get_dataset_version_integration_config_api_v1_dataset_versions__version_id__integration_config_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1214,6 +1417,95 @@ export interface components {
             /** New Password */
             new_password: string;
         };
+        /** CompiledConversation */
+        CompiledConversation: {
+            /** Conversation Key */
+            conversation_key: string;
+            /** Title */
+            title: string;
+            /** Source Sheet */
+            source_sheet: string;
+            /** External User Id */
+            external_user_id?: string | null;
+            /**
+             * Session Policy
+             * @default new_session
+             * @enum {string}
+             */
+            session_policy: "new_session" | "implicit_initial_session";
+            /** Source Row Numbers */
+            source_row_numbers?: number[];
+            /** Turns */
+            turns?: components["schemas"]["CompiledTurn"][];
+            /** Resolved Metadata */
+            resolved_metadata?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Input Fingerprint
+             * @default
+             */
+            input_fingerprint: string;
+            /**
+             * Has Blocking Issues
+             * @default false
+             */
+            has_blocking_issues: boolean;
+        };
+        /** CompiledTurn */
+        CompiledTurn: {
+            /** Turn Index */
+            turn_index: number;
+            /** Source Row Number */
+            source_row_number: number;
+            /** Source Sheet */
+            source_sheet: string;
+            /** Raw Row Key */
+            raw_row_key?: string | null;
+            /**
+             * Section Name
+             * @default
+             */
+            section_name: string;
+            /**
+             * Input Type
+             * @default text
+             * @enum {string}
+             */
+            input_type: "text" | "json";
+            /** Input Payload */
+            input_payload?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Expected Behavior
+             * @default
+             */
+            expected_behavior: string;
+            /** Expected Flow */
+            expected_flow?: string | null;
+            /**
+             * Preconditions Raw
+             * @default
+             */
+            preconditions_raw: string;
+            /** Preconditions */
+            preconditions?: components["schemas"]["PreconditionEntry"][];
+            /** Resolved Metadata */
+            resolved_metadata?: {
+                [key: string]: unknown;
+            };
+            /** Traceability Links */
+            traceability_links?: components["schemas"]["TraceabilityLinkSpec"][];
+            /** Raw Fields */
+            raw_fields?: {
+                [key: string]: unknown;
+            };
+            /** Unmapped Fields */
+            unmapped_fields?: {
+                [key: string]: unknown;
+            };
+        };
         /** CsrfBootstrapResponse */
         CsrfBootstrapResponse: {
             /** Csrf Token */
@@ -1250,6 +1542,48 @@ export interface components {
             clear_default_persona: boolean;
             /** Expected Draft Revision */
             expected_draft_revision: number;
+        };
+        /** DatasetIntegrationConfigResponse */
+        DatasetIntegrationConfigResponse: {
+            /** Id */
+            id: string;
+            /** Dataset Version Id */
+            dataset_version_id: string;
+            /** Import Profile Id */
+            import_profile_id?: string | null;
+            /** Metadata Schema Id */
+            metadata_schema_id?: string | null;
+            /** Payload Mapping Id */
+            payload_mapping_id?: string | null;
+            /** Source Artifact Ref Id */
+            source_artifact_ref_id?: string | null;
+            /** Source Filename */
+            source_filename: string;
+            /** Source Checksum Sha256 */
+            source_checksum_sha256: string;
+            /** Selected Sheet */
+            selected_sheet: string;
+            /** Header Row */
+            header_row: number;
+            /** Blocking Issue Count */
+            blocking_issue_count: number;
+            /** Can Publish */
+            can_publish: boolean;
+            /** Is Immutable */
+            is_immutable: boolean;
+            /** Compiled Preview */
+            compiled_preview: {
+                [key: string]: unknown;
+            };
+            /** Frozen Snapshot */
+            frozen_snapshot?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
         };
         /** DatasetNewDraftRequest */
         DatasetNewDraftRequest: {
@@ -1726,6 +2060,77 @@ export interface components {
             /** Unresolved Refs */
             unresolved_refs?: components["schemas"]["ImportRowErrorResponse"][];
         };
+        /**
+         * ImportProfileConfig
+         * @description Reusable versioned Import Profile (CP02, CP03, CP04, P40-AC03-AC08).
+         */
+        ImportProfileConfig: {
+            /** Profile Key */
+            profile_key: string;
+            /** Name */
+            name: string;
+            /**
+             * Version Number
+             * @default 1
+             */
+            version_number: number;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Source Sheet Aliases */
+            source_sheet_aliases?: string[];
+            /** Preconditions Sheet Aliases */
+            preconditions_sheet_aliases?: string[];
+            /** Traceability Sheet Aliases */
+            traceability_sheet_aliases?: string[];
+            /**
+             * Header Row
+             * @default 1
+             */
+            header_row: number;
+            /** Column Mappings */
+            column_mappings?: {
+                [key: string]: string[];
+            };
+            /** Required Fields */
+            required_fields?: string[];
+            /**
+             * Unmapped Behavior
+             * @default preserve_raw
+             * @enum {string}
+             */
+            unmapped_behavior: "preserve_raw" | "error";
+            /** Transforms */
+            transforms?: ("trim" | "normalize_newlines")[];
+            session_boundary_policy?: components["schemas"]["SessionBoundaryPolicy"];
+        };
+        /** ImportProfileCreateRequest */
+        ImportProfileCreateRequest: {
+            config: components["schemas"]["ImportProfileConfig"];
+        };
+        /** ImportProfileResponse */
+        ImportProfileResponse: {
+            /** Id */
+            id: string;
+            /** Project Id */
+            project_id: string;
+            /** Profile Key */
+            profile_key: string;
+            /** Name */
+            name: string;
+            /** Version Number */
+            version_number: number;
+            config: components["schemas"]["ImportProfileConfig"];
+            /** Status */
+            status: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
         /** ImportRowErrorResponse */
         ImportRowErrorResponse: {
             /** Row Number */
@@ -1738,6 +2143,47 @@ export interface components {
             code: string;
             /** Message */
             message: string;
+        };
+        /** IntegrationTemplatesResponse */
+        IntegrationTemplatesResponse: {
+            /** Foodgo Synthetic Bundle */
+            foodgo_synthetic_bundle: {
+                [key: string]: unknown;
+            };
+            /** It Helpdesk Synthetic Bundle */
+            it_helpdesk_synthetic_bundle: {
+                [key: string]: unknown;
+            };
+            /** Foodgo Sample Workbook Base64 */
+            foodgo_sample_workbook_base64: string;
+            /** It Helpdesk Sample Workbook Base64 */
+            it_helpdesk_sample_workbook_base64: string;
+            /** P7 Report Columns */
+            p7_report_columns: string[];
+        };
+        /**
+         * LayeredMetadataResult
+         * @description Result of deterministic metadata layering (PD01: test_case > dataset > target_default).
+         *
+         *     Keeps input_metadata, request_metadata, and observed_trace_metadata strictly separated.
+         */
+        LayeredMetadataResult: {
+            /** Input Metadata */
+            input_metadata?: {
+                [key: string]: unknown;
+            };
+            /** Request Metadata */
+            request_metadata?: {
+                [key: string]: unknown;
+            };
+            /** Observed Trace Metadata */
+            observed_trace_metadata?: {
+                [key: string]: unknown;
+            };
+            /** Precedence Applied */
+            precedence_applied?: string[];
+            /** Issues */
+            issues?: components["schemas"]["MetadataValidationIssue"][];
         };
         /** LoginRequest */
         LoginRequest: {
@@ -1753,6 +2199,210 @@ export interface components {
              * @default true
              */
             logged_out: boolean;
+        };
+        /**
+         * MetadataFieldSpec
+         * @description Recursive field definition for a No-code Metadata Schema Profile (CP05, P40-AC09-12).
+         */
+        "MetadataFieldSpec-Input": {
+            /** Name */
+            name: string;
+            /**
+             * Field Type
+             * @default string
+             * @enum {string}
+             */
+            field_type: "string" | "number" | "integer" | "boolean" | "null" | "object" | "array";
+            /**
+             * Required
+             * @default false
+             */
+            required: boolean;
+            /**
+             * Nullable
+             * @default false
+             */
+            nullable: boolean;
+            /** Default Value */
+            default_value?: unknown;
+            /**
+             * Has Default
+             * @default false
+             */
+            has_default: boolean;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Properties */
+            properties?: components["schemas"]["MetadataFieldSpec-Input"][];
+            items?: components["schemas"]["MetadataFieldSpec-Input"] | null;
+        };
+        /**
+         * MetadataFieldSpec
+         * @description Recursive field definition for a No-code Metadata Schema Profile (CP05, P40-AC09-12).
+         */
+        "MetadataFieldSpec-Output": {
+            /** Name */
+            name: string;
+            /**
+             * Field Type
+             * @default string
+             * @enum {string}
+             */
+            field_type: "string" | "number" | "integer" | "boolean" | "null" | "object" | "array";
+            /**
+             * Required
+             * @default false
+             */
+            required: boolean;
+            /**
+             * Nullable
+             * @default false
+             */
+            nullable: boolean;
+            /** Default Value */
+            default_value?: unknown;
+            /**
+             * Has Default
+             * @default false
+             */
+            has_default: boolean;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Properties */
+            properties?: components["schemas"]["MetadataFieldSpec-Output"][];
+            items?: components["schemas"]["MetadataFieldSpec-Output"] | null;
+        };
+        /** MetadataRoundtripRequest */
+        MetadataRoundtripRequest: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "to_json_schema" | "from_json_schema" | "validate_layered";
+            schema_config?: components["schemas"]["MetadataSchemaConfig-Input"] | null;
+            /** Json Schema */
+            json_schema?: {
+                [key: string]: unknown;
+            } | null;
+            /** Target Default */
+            target_default?: {
+                [key: string]: unknown;
+            };
+            /** Dataset Metadata */
+            dataset_metadata?: {
+                [key: string]: unknown;
+            };
+            /** Case Metadata */
+            case_metadata?: {
+                [key: string]: unknown;
+            };
+        };
+        /** MetadataRoundtripResponse */
+        MetadataRoundtripResponse: {
+            schema_config?: components["schemas"]["MetadataSchemaConfig-Output"] | null;
+            /** Json Schema */
+            json_schema?: {
+                [key: string]: unknown;
+            } | null;
+            layered_result?: components["schemas"]["LayeredMetadataResult"] | null;
+        };
+        /**
+         * MetadataSchemaConfig
+         * @description Versioned No-code Metadata Schema Profile (CP05).
+         */
+        "MetadataSchemaConfig-Input": {
+            /** Schema Key */
+            schema_key: string;
+            /** Name */
+            name: string;
+            /**
+             * Version Number
+             * @default 1
+             */
+            version_number: number;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Allow Additional Properties
+             * @default true
+             */
+            allow_additional_properties: boolean;
+            /** Fields */
+            fields?: components["schemas"]["MetadataFieldSpec-Input"][];
+        };
+        /**
+         * MetadataSchemaConfig
+         * @description Versioned No-code Metadata Schema Profile (CP05).
+         */
+        "MetadataSchemaConfig-Output": {
+            /** Schema Key */
+            schema_key: string;
+            /** Name */
+            name: string;
+            /**
+             * Version Number
+             * @default 1
+             */
+            version_number: number;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Allow Additional Properties
+             * @default true
+             */
+            allow_additional_properties: boolean;
+            /** Fields */
+            fields?: components["schemas"]["MetadataFieldSpec-Output"][];
+        };
+        /** MetadataSchemaCreateRequest */
+        MetadataSchemaCreateRequest: {
+            schema_config: components["schemas"]["MetadataSchemaConfig-Input"];
+        };
+        /** MetadataSchemaResponse */
+        MetadataSchemaResponse: {
+            /** Id */
+            id: string;
+            /** Project Id */
+            project_id: string;
+            /** Schema Key */
+            schema_key: string;
+            /** Name */
+            name: string;
+            /** Version Number */
+            version_number: number;
+            schema_config: components["schemas"]["MetadataSchemaConfig-Output"];
+            /** Json Schema */
+            json_schema: {
+                [key: string]: unknown;
+            };
+            /** Status */
+            status: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** MetadataValidationIssue */
+        MetadataValidationIssue: {
+            /** Path */
+            path: string;
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
         };
         /** MockJobCreateRequest */
         MockJobCreateRequest: {
@@ -1824,6 +2474,109 @@ export interface components {
             /** Recent Audit Logs */
             recent_audit_logs?: components["schemas"]["AuditLogResponse"][];
         };
+        /** PayloadDryPreviewIssue */
+        PayloadDryPreviewIssue: {
+            /** Target Path */
+            target_path: string;
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
+        /** PayloadDryPreviewRequest */
+        PayloadDryPreviewRequest: {
+            /** Mapping Id */
+            mapping_id?: string | null;
+            mapping_config?: components["schemas"]["TargetPayloadMappingConfig"] | null;
+            /** Turn Input */
+            turn_input?: {
+                [key: string]: unknown;
+            };
+            /** Resolved Metadata */
+            resolved_metadata?: {
+                [key: string]: unknown;
+            };
+            /** Variables */
+            variables?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Session Policy
+             * @default new_session
+             */
+            session_policy: string;
+            /**
+             * Conversation Key
+             * @default conv_0001
+             */
+            conversation_key: string;
+            /**
+             * Turn Index
+             * @default 1
+             */
+            turn_index: number;
+        };
+        /**
+         * PayloadDryPreviewResult
+         * @description Deterministic zero-network dry preview of rendered target request payload (P40-AC16-17).
+         */
+        PayloadDryPreviewResult: {
+            /** Is Valid */
+            is_valid: boolean;
+            /**
+             * Network Calls Made
+             * @default 0
+             */
+            network_calls_made: number;
+            /** Session Policy */
+            session_policy: string;
+            /** Session Placeholder */
+            session_placeholder: string;
+            /** Rendered Payload */
+            rendered_payload?: {
+                [key: string]: unknown;
+            };
+            /** Issues */
+            issues?: components["schemas"]["PayloadDryPreviewIssue"][];
+        };
+        /**
+         * PayloadFieldMapping
+         * @description Single target payload field mapping rule (CP08, P40-AC16-17).
+         */
+        PayloadFieldMapping: {
+            /** Target Path */
+            target_path: string;
+            /**
+             * Source Kind
+             * @enum {string}
+             */
+            source_kind: "input_text" | "input_json" | "session_id_placeholder" | "metadata_path" | "variable" | "static";
+            /** Source Path */
+            source_path?: string | null;
+            /**
+             * Value Type
+             * @default string
+             * @enum {string}
+             */
+            value_type: "string" | "number" | "integer" | "boolean" | "null" | "object" | "array";
+            /**
+             * Required
+             * @default false
+             */
+            required: boolean;
+            /**
+             * Nullable
+             * @default false
+             */
+            nullable: boolean;
+            /** Default Value */
+            default_value?: unknown;
+            /**
+             * Has Default
+             * @default false
+             */
+            has_default: boolean;
+        };
         /** PersonaCreateRequest */
         PersonaCreateRequest: {
             /** Persona Key */
@@ -1858,6 +2611,35 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /**
+         * PreconditionEntry
+         * @description Structured precondition entry for No-code Precondition Builder (CP06, P40-AC13-14).
+         */
+        PreconditionEntry: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "session_policy" | "metadata_setup" | "variable_fixture" | "custom_ref";
+            /** Raw Token */
+            raw_token: string;
+            /** Ref Key */
+            ref_key?: string | null;
+            /** Params */
+            params?: {
+                [key: string]: unknown;
+            };
+            /** Resolved Value */
+            resolved_value?: unknown;
+            /**
+             * Status
+             * @default resolved
+             * @enum {string}
+             */
+            status: "resolved" | "unresolved" | "invalid";
+            /** Message */
+            message?: string | null;
         };
         /** ProjectImportPreviewRequest */
         ProjectImportPreviewRequest: {
@@ -2117,6 +2899,28 @@ export interface components {
             /** Project Id */
             project_id?: string | null;
         };
+        /** RawWorkbookRow */
+        RawWorkbookRow: {
+            /** Source Row Number */
+            source_row_number: number;
+            /** Source Sheet */
+            source_sheet: string;
+            /** Raw Row Key */
+            raw_row_key?: string | null;
+            /** Raw Fields */
+            raw_fields?: {
+                [key: string]: unknown;
+            };
+            /** Unmapped Fields */
+            unmapped_fields?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Is Valid
+             * @default true
+             */
+            is_valid: boolean;
+        };
         /** ReadinessResponse */
         ReadinessResponse: {
             /**
@@ -2263,6 +3067,61 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /**
+         * SessionBoundaryPolicy
+         * @description Configurable session boundary & precondition grammar (CP06, P40-AC26-AC33).
+         */
+        SessionBoundaryPolicy: {
+            /**
+             * Mode
+             * @default marker_in_column
+             * @enum {string}
+             */
+            mode: "marker_in_column" | "row_per_case" | "explicit_conversation_id";
+            /** Reset Markers */
+            reset_markers?: string[];
+            /**
+             * Marker Match Mode
+             * @default token
+             * @enum {string}
+             */
+            marker_match_mode: "token" | "line" | "exact";
+            /**
+             * Missing Initial Boundary Policy
+             * @default require_explicit_policy
+             * @enum {string}
+             */
+            missing_initial_boundary_policy: "require_explicit_policy" | "start_new_conversation" | "error";
+            /**
+             * Continuation Without Marker
+             * @default continue_previous
+             * @enum {string}
+             */
+            continuation_without_marker: "continue_previous" | "new_conversation";
+            /** Metadata Ref Prefixes */
+            metadata_ref_prefixes?: string[];
+            /**
+             * Unknown Marker Policy
+             * @default preserve_and_block_publish
+             * @enum {string}
+             */
+            unknown_marker_policy: "preserve_and_block_publish" | "warn_only";
+        };
+        /** SheetSummary */
+        SheetSummary: {
+            /** Sheet Name */
+            sheet_name: string;
+            /** Sheet Index */
+            sheet_index: number;
+            /** Row Count */
+            row_count: number;
+            /** Column Count */
+            column_count: number;
+            /** Detected Headers */
+            detected_headers?: string[];
+            /** Sample Rows */
+            sample_rows?: unknown[][];
         };
         /** SuiteCreateRequest */
         SuiteCreateRequest: {
@@ -2519,6 +3378,64 @@ export interface components {
             initial_config?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /**
+         * TargetPayloadMappingConfig
+         * @description Versioned Target Payload Mapping linked to Phase 2 REST/Langflow adapters (CP08).
+         */
+        TargetPayloadMappingConfig: {
+            /** Mapping Key */
+            mapping_key: string;
+            /** Name */
+            name: string;
+            /**
+             * Version Number
+             * @default 1
+             */
+            version_number: number;
+            /**
+             * Adapter Type
+             * @default rest
+             * @enum {string}
+             */
+            adapter_type: "rest" | "langflow";
+            /** Base Template */
+            base_template?: {
+                [key: string]: unknown;
+            };
+            /** Field Mappings */
+            field_mappings?: components["schemas"]["PayloadFieldMapping"][];
+        };
+        /** TargetPayloadMappingCreateRequest */
+        TargetPayloadMappingCreateRequest: {
+            /** Target Id */
+            target_id?: string | null;
+            mapping_config: components["schemas"]["TargetPayloadMappingConfig"];
+        };
+        /** TargetPayloadMappingResponse */
+        TargetPayloadMappingResponse: {
+            /** Id */
+            id: string;
+            /** Project Id */
+            project_id: string;
+            /** Target Id */
+            target_id?: string | null;
+            /** Mapping Key */
+            mapping_key: string;
+            /** Name */
+            name: string;
+            /** Version Number */
+            version_number: number;
+            /** Adapter Type */
+            adapter_type: string;
+            mapping_config: components["schemas"]["TargetPayloadMappingConfig"];
+            /** Status */
+            status: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** TargetResponse */
         TargetResponse: {
@@ -2852,6 +3769,43 @@ export interface components {
             /** Expected Draft Revision */
             expected_draft_revision?: number | null;
         };
+        /**
+         * TraceabilityLinkSpec
+         * @description Many-to-many versioned traceability link (CP07, PD05, P40-AC15).
+         *
+         *     Explicitly keeps expected_flow separate from observed_trace_flow.
+         */
+        TraceabilityLinkSpec: {
+            /** Rule Id */
+            rule_id?: string | null;
+            /** Requirement Id */
+            requirement_id?: string | null;
+            /** Expected Flow */
+            expected_flow?: string | null;
+            /** Expected Behavior Ref */
+            expected_behavior_ref?: string | null;
+            /**
+             * Source Sheet
+             * @default
+             */
+            source_sheet: string;
+            /**
+             * Source Version
+             * @default v1
+             */
+            source_version: string;
+            /**
+             * Conversation Key
+             * @default
+             */
+            conversation_key: string;
+            /** Turn Index */
+            turn_index?: number | null;
+            /** Provenance */
+            provenance?: {
+                [key: string]: unknown;
+            };
+        };
         /** UserProfileResponse */
         UserProfileResponse: {
             /** Id */
@@ -2903,6 +3857,177 @@ export interface components {
             all_valid: boolean;
             /** Cases */
             cases?: components["schemas"]["ResolvedCasePreview"][];
+        };
+        /** WorkbookCommitDraftRequest */
+        WorkbookCommitDraftRequest: {
+            /**
+             * Filename
+             * @default workbook.xlsx
+             */
+            filename: string;
+            /** Content Base64 */
+            content_base64: string;
+            /** Import Profile Id */
+            import_profile_id?: string | null;
+            profile_config?: components["schemas"]["ImportProfileConfig"] | null;
+            /** Metadata Schema Id */
+            metadata_schema_id?: string | null;
+            metadata_schema_config?: components["schemas"]["MetadataSchemaConfig-Input"] | null;
+            /** Sheet Name */
+            sheet_name?: string | null;
+            /** Header Row */
+            header_row?: number | null;
+            /** Payload Mapping Id */
+            payload_mapping_id?: string | null;
+            /**
+             * Replace Existing Cases
+             * @default false
+             */
+            replace_existing_cases: boolean;
+        };
+        /**
+         * WorkbookCompilationPreview
+         * @description Lossless row-level & conversation-level preview before draft save / publish (CP09).
+         */
+        WorkbookCompilationPreview: {
+            /** Source Filename */
+            source_filename: string;
+            /** Source Checksum Sha256 */
+            source_checksum_sha256: string;
+            /** Profile Key */
+            profile_key: string;
+            /** Profile Version */
+            profile_version: number;
+            /** Available Sheets */
+            available_sheets: string[];
+            /** Selected Sheet */
+            selected_sheet: string;
+            /** Preconditions Sheet Used */
+            preconditions_sheet_used?: string | null;
+            /** Traceability Sheet Used */
+            traceability_sheet_used?: string | null;
+            /** Header Row */
+            header_row: number;
+            /** Detected Columns */
+            detected_columns?: string[];
+            /** Applied Mapping */
+            applied_mapping?: {
+                [key: string]: string;
+            };
+            /** Unmapped Columns */
+            unmapped_columns?: string[];
+            /**
+             * Total Rows
+             * @default 0
+             */
+            total_rows: number;
+            /**
+             * Valid Row Count
+             * @default 0
+             */
+            valid_row_count: number;
+            /**
+             * Invalid Row Count
+             * @default 0
+             */
+            invalid_row_count: number;
+            /**
+             * Conversation Count
+             * @default 0
+             */
+            conversation_count: number;
+            /**
+             * Blocking Issue Count
+             * @default 0
+             */
+            blocking_issue_count: number;
+            /**
+             * Warning Count
+             * @default 0
+             */
+            warning_count: number;
+            /**
+             * Can Publish
+             * @default false
+             */
+            can_publish: boolean;
+            /** Resolved Precondition Refs */
+            resolved_precondition_refs?: {
+                [key: string]: unknown;
+            };
+            /** Unresolved Precondition Refs */
+            unresolved_precondition_refs?: string[];
+            /** Compiled Conversations */
+            compiled_conversations?: components["schemas"]["CompiledConversation"][];
+            /** Raw Rows */
+            raw_rows?: components["schemas"]["RawWorkbookRow"][];
+            /** Row Issues */
+            row_issues?: components["schemas"]["WorkbookRowIssue"][];
+        };
+        /** WorkbookInspectRequest */
+        WorkbookInspectRequest: {
+            /**
+             * Filename
+             * @default workbook.xlsx
+             */
+            filename: string;
+            /** Content Base64 */
+            content_base64: string;
+        };
+        /**
+         * WorkbookInspectionResult
+         * @description Multi-sheet workbook inspection result without defaulting to wb.active (CP01, P40-AC01).
+         */
+        WorkbookInspectionResult: {
+            /** Filename */
+            filename: string;
+            /** Source Checksum Sha256 */
+            source_checksum_sha256: string;
+            /** Sheet Names */
+            sheet_names: string[];
+            /** Sheets */
+            sheets: components["schemas"]["SheetSummary"][];
+        };
+        /** WorkbookPreviewRequest */
+        WorkbookPreviewRequest: {
+            /**
+             * Filename
+             * @default workbook.xlsx
+             */
+            filename: string;
+            /** Content Base64 */
+            content_base64: string;
+            /** Import Profile Id */
+            import_profile_id?: string | null;
+            profile_config?: components["schemas"]["ImportProfileConfig"] | null;
+            /** Metadata Schema Id */
+            metadata_schema_id?: string | null;
+            metadata_schema_config?: components["schemas"]["MetadataSchemaConfig-Input"] | null;
+            /** Sheet Name */
+            sheet_name?: string | null;
+            /** Header Row */
+            header_row?: number | null;
+        };
+        /** WorkbookRowIssue */
+        WorkbookRowIssue: {
+            /** Row Number */
+            row_number: number;
+            /** Sheet Name */
+            sheet_name: string;
+            /** Field */
+            field?: string | null;
+            /** Code */
+            code: string;
+            /**
+             * Severity
+             * @default blocking
+             * @enum {string}
+             */
+            severity: "blocking" | "warning";
+            /** Message */
+            message: string;
+            /** Raw Value */
+            raw_value?: unknown;
         };
     };
     responses: never;
@@ -5565,6 +6690,430 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SuiteResolveResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_integration_prep_templates_api_v1_integration_prep_templates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationTemplatesResponse"];
+                };
+            };
+        };
+    };
+    inspect_project_workbook_api_v1_projects__project_id__workbook_inspect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkbookInspectRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkbookInspectionResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_import_profiles_api_v1_projects__project_id__import_profiles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportProfileResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_import_profile_api_v1_projects__project_id__import_profiles_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportProfileCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportProfileResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_metadata_schemas_api_v1_projects__project_id__metadata_schemas_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataSchemaResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_metadata_schema_api_v1_projects__project_id__metadata_schemas_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MetadataSchemaCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataSchemaResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    metadata_schema_roundtrip_api_v1_projects__project_id__metadata_schemas_roundtrip_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MetadataRoundtripRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataRoundtripResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_payload_mappings_api_v1_projects__project_id__payload_mappings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetPayloadMappingResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_payload_mapping_api_v1_projects__project_id__payload_mappings_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TargetPayloadMappingCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetPayloadMappingResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dry_preview_payload_mapping_api_v1_projects__project_id__payload_mappings_dry_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PayloadDryPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayloadDryPreviewResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_dataset_workbook_api_v1_datasets__dataset_id__workbook_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkbookPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkbookCompilationPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    commit_dataset_workbook_draft_api_v1_datasets__dataset_id__workbook_commit_draft_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkbookCommitDraftRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetIntegrationConfigResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_dataset_version_integration_config_api_v1_dataset_versions__version_id__integration_config_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetIntegrationConfigResponse"] | null;
                 };
             };
             /** @description Validation Error */

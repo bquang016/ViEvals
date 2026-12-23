@@ -2,6 +2,23 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 4.0 — QA/QC Format & Integration Preparation] - 2026-12-23 (`feature/phase-4.0-qa-integration-preparation`)
+
+### Added (`VIEVALS-P04.0`, `CP01–CP10`, `P40-AC01–P40-AC33`)
+- **Core Workbook & Integration Prep (`core/src/vieval_core/workbook_profiles.py`, `metadata_schema.py`, `synthetic_fixtures.py`):**
+  - Multi-sheet XLSX inspector (`inspect_xlsx_sheets`, không tự mặc định `wb.active`), bảo toàn provenance (`source_filename`, `source_checksum_sha256`, `source_sheet`, `source_row_number`, `raw_row_key`, `unmapped_fields`).
+  - Versioned reusable `ImportProfileConfig` cùng template cấu hình 6 cột (`company_qa_six_field_v1`) và template độc lập IT Helpdesk (`it_helpdesk_assistant_v1` dùng `#NEW_TICKET_SESSION`, không hardcode `$RESET` vào Core); kiểm soát xung đột alias `custom_precond`/`custom_preconds` (`ALIAS_CONFLICT`).
+  - No-code `MetadataSchemaConfig` đệ quy (`string`/`number`/`integer`/`boolean`/`null`/`object`/`array`), đồng bộ lossless hai chiều JSON Schema, phân tầng `test_case > dataset_version > target_default` (`PD01`) và phát hiện xung đột kiểu.
+  - Biên dịch session boundary theo thứ tự dòng cùng sheet (`$RESET` mở hội thoại mới cô lập, cùng `user_id` vẫn tách độc lập, không có marker tiếp nối hội thoại trước, `_USER_METADATA_*` tham chiếu JSON từ `PRECONDITIONS`, chặn `MISSING_INITIAL_BOUNDARY` khi chưa chọn chính sách tường minh, giữ raw và chặn publish khi gặp unknown marker/ref).
+  - Many-to-many `TraceabilityLinkSpec`, Target Payload Mapping & **zero-network** dry preview (`render_target_payload_dry_preview`), và `parse_raw_json_with_status` bảo toàn raw + `malformed_json` cho chuỗi có control char.
+  - Hai bộ mock synthetic độc lập: FoodGo-style và IT Helpdesk Assistant JSON (`DR-06` proposed default, không phụ thuộc Langfuse), cùng generator benchmark 100 & 1.000 dòng.
+- **Backend API & Migration `0006` (`backend/src/vieval_backend/routers/integration_prep.py`, `routers/datasets.py`, `alembic/versions/0006_phase40_integration_prep.py`):**
+  - 4 bảng mới forward-only (`import_profiles`, `metadata_schema_profiles`, `target_payload_mappings`, `dataset_integration_configs`), lưu nguồn workbook cục bộ + SHA-256 checksum qua `ArtifactStore` (`PD06`).
+  - Chặn publish (`409 DATASET_BLOCKING_ISSUES_PRESENT`) khi draft còn lỗi blocking; đóng băng snapshot bất biến vào `frozen_snapshot_json` và `DatasetVersion.content_hash` khi publish.
+- **No-code Frontend UI (`frontend/src/components/datasets/IntegrationPrepPanel.tsx`, `DatasetsView.tsx`):**
+  - Tab `Tích hợp Workbook (P4.0)` / `Workbook Prep (P4.0)` hoàn chỉnh luồng upload/tải mẫu → chọn sheet → cấu hình profile & metadata schema (kèm JSON Schema tùy chọn) → preview hội thoại & dry payload (0 network) → lưu draft lossless → publish snapshot bất biến.
+- **Tài liệu Roadmap v1.2 & Hợp đồng mở rộng:** Cập nhật `ROADMAP.md` v1.2, `PHASE_PLAN.md`, `DECISION_REGISTER.md` (`ADD-P40-ROADMAP-V12`, `PD01–PD06`), `ACCEPTANCE_CRITERIA.md` (`P40-AC01–P40-AC33`), và tạo `docs/architecture/PHASE_4_INTEGRATION_CONTRACTS.md` (ghi rõ hợp đồng P4.2 `TC01–TC14` & P7 13-cột, không triển khai runtime).
+
 ## [Phase 3 Closeout & Integration into `dev`] - 2026-12-23 (`dev`)
 
 ### Acceptance Closeout & Merge (`VIEVALS-P03-CLOSEOUT-INTEGRATION`, `C01–C05`, `CL-AC01–CL-AC06`)

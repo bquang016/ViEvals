@@ -22,11 +22,15 @@ from vieval_backend.errors import AppError
 from vieval_backend.models import (
     Dataset,
     DatasetImportPreview,
+    DatasetIntegrationConfig,
     DatasetVersion,
     DocumentVersion,
     Fixture,
+    ImportProfile,
+    MetadataSchemaProfile,
     Persona,
     RuleVersion,
+    TargetPayloadMapping,
     TestCase,
     TestCaseRuleLink,
     TestTurn,
@@ -724,11 +728,81 @@ def publish_dataset_draft(
                 "severity": rv.severity,
             }
 
-    frozen_refs = {
+    # Phase 4.0 CP09 / P40-AC19-AC20: Block publish on blocking issues & freeze snapshot
+    int_cfg = db.execute(
+        select(DatasetIntegrationConfig).where(DatasetIntegrationConfig.dataset_version_id == dv.id)
+    ).scalar_one_or_none()
+    if int_cfg is not None and int_cfg.blocking_issue_count > 0:
+        raise AppError(
+            status_code=409,
+            code="DATASET_BLOCKING_ISSUES_PRESENT",
+            message=(
+                f"Cannot publish dataset draft while {int_cfg.blocking_issue_count} "
+                "blocking workbook/precondition/metadata issue(s) remain."
+            ),
+        )
+
+    frozen_integration_prep: dict[str, Any] | None = None
+    if int_cfg is not None:
+        prof_rec = (
+            db.get(ImportProfile, int_cfg.import_profile_id) if int_cfg.import_profile_id else None
+        )
+        schema_rec = (
+            db.get(MetadataSchemaProfile, int_cfg.metadata_schema_id)
+            if int_cfg.metadata_schema_id
+            else None
+        )
+        pmap_rec = (
+            db.get(TargetPayloadMapping, int_cfg.payload_mapping_id)
+            if int_cfg.payload_mapping_id
+            else None
+        )
+        frozen_integration_prep = {
+            "source_filename": int_cfg.source_filename,
+            "source_checksum_sha256": int_cfg.source_checksum_sha256,
+            "source_artifact_ref_id": int_cfg.source_artifact_ref_id,
+            "selected_sheet": int_cfg.selected_sheet,
+            "header_row": int_cfg.header_row,
+            "import_profile": (
+                {
+                    "id": prof_rec.id,
+                    "profile_key": prof_rec.profile_key,
+                    "version_number": prof_rec.version_number,
+                    "config": _json_loads_dict(prof_rec.config_json),
+                }
+                if prof_rec
+                else None
+            ),
+            "metadata_schema": (
+                {
+                    "id": schema_rec.id,
+                    "schema_key": schema_rec.schema_key,
+                    "version_number": schema_rec.version_number,
+                    "schema": _json_loads_dict(schema_rec.schema_json),
+                }
+                if schema_rec
+                else None
+            ),
+            "payload_mapping": (
+                {
+                    "id": pmap_rec.id,
+                    "mapping_key": pmap_rec.mapping_key,
+                    "version_number": pmap_rec.version_number,
+                    "mapping": _json_loads_dict(pmap_rec.mapping_json),
+                }
+                if pmap_rec
+                else None
+            ),
+            "compiled_preview": _json_loads_dict(int_cfg.compiled_preview_json),
+        }
+
+    frozen_refs: dict[str, Any] = {
         "personas": frozen_personas,
         "fixtures": frozen_fixtures,
         "rules": frozen_rules,
     }
+    if frozen_integration_prep is not None:
+        frozen_refs["integration_prep"] = frozen_integration_prep
     cases_canonical = [
         {
             "id": cr.id,
@@ -790,6 +864,13 @@ def publish_dataset_draft(
             code="DRAFT_REVISION_CONFLICT",
             message="Draft modified concurrently during publish.",
         )
+
+    if int_cfg is not None and frozen_integration_prep is not None:
+        int_cfg.frozen_snapshot_json = json.dumps(
+            frozen_integration_prep, sort_keys=True, ensure_ascii=False
+        )
+        int_cfg.is_immutable = True
+        int_cfg.updated_at = now
 
     ds.latest_published_version_id = dv.id
     ds.current_draft_version_id = None

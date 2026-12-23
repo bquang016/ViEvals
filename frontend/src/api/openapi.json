@@ -3980,6 +3980,635 @@
           }
         }
       }
+    },
+    "/api/v1/integration-prep/templates": {
+      "get": {
+        "tags": [
+          "integration-prep"
+        ],
+        "summary": "Get Integration Prep Templates",
+        "description": "Return built-in configurable templates & dual synthetic mock bundles (CP03, CP10).",
+        "operationId": "get_integration_prep_templates_api_v1_integration_prep_templates_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationTemplatesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/workbook/inspect": {
+      "post": {
+        "tags": [
+          "integration-prep"
+        ],
+        "summary": "Inspect Project Workbook",
+        "description": "Inspect all sheets in an uploaded XLSX workbook without defaulting to wb.active (CP01).",
+        "operationId": "inspect_project_workbook_api_v1_projects__project_id__workbook_inspect_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkbookInspectRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbookInspectionResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/import-profiles": {
+      "get": {
+        "tags": [
+          "integration-prep"
+        ],
+        "summary": "List Import Profiles",
+        "operationId": "list_import_profiles_api_v1_projects__project_id__import_profiles_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ImportProfileResponse"
+                  },
+                  "title": "Response List Import Profiles Api V1 Projects  Project Id  Import Profiles Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "integration-prep"
+        ],
+        "summary": "Create Import Profile",
+        "description": "Create a new versioned Import Profile (auto-increments version_number per profile_key).",
+        "operationId": "create_import_profile_api_v1_projects__project_id__import_profiles_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportProfileCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportProfileResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/metadata-schemas": {
+      "get": {
+        "tags": [
+          "integration-prep"
+        ],
+        "summary": "List Metadata Schemas",
+        "operationId": "list_metadata_schemas_api_v1_projects__project_id__metadata_schemas_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MetadataSchemaResponse"
+                  },
+                  "title": "Response List Metadata Schemas Api V1 Projects  Project Id  Metadata Schemas Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "integration-prep"
+        ],
+        "summary": "Create Metadata Schema",
+        "description": "Create a versioned No-code Metadata Schema Profile (CP05).",
+        "operationId": "create_metadata_schema_api_v1_projects__project_id__metadata_schemas_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MetadataSchemaCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataSchemaResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/metadata-schemas/roundtrip": {
+      "post": {
+        "tags": [
+          "integration-prep"
+        ],
+        "summary": "Metadata Schema Roundtrip",
+        "description": "Lossless No-code <-> JSON Schema round-trip and layered metadata validation (CP05).",
+        "operationId": "metadata_schema_roundtrip_api_v1_projects__project_id__metadata_schemas_roundtrip_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MetadataRoundtripRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataRoundtripResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/payload-mappings": {
+      "get": {
+        "tags": [
+          "integration-prep"
+        ],
+        "summary": "List Payload Mappings",
+        "operationId": "list_payload_mappings_api_v1_projects__project_id__payload_mappings_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TargetPayloadMappingResponse"
+                  },
+                  "title": "Response List Payload Mappings Api V1 Projects  Project Id  Payload Mappings Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "integration-prep"
+        ],
+        "summary": "Create Payload Mapping",
+        "description": "Create a versioned Target Payload Mapping (CP08).",
+        "operationId": "create_payload_mapping_api_v1_projects__project_id__payload_mappings_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TargetPayloadMappingCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetPayloadMappingResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/payload-mappings/dry-preview": {
+      "post": {
+        "tags": [
+          "integration-prep"
+        ],
+        "summary": "Dry Preview Payload Mapping",
+        "description": "Zero-network deterministic target payload dry preview (P40-AC16, P40-AC17).",
+        "operationId": "dry_preview_payload_mapping_api_v1_projects__project_id__payload_mappings_dry_preview_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PayloadDryPreviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayloadDryPreviewResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/workbook/preview": {
+      "post": {
+        "tags": [
+          "integration-prep"
+        ],
+        "summary": "Preview Dataset Workbook",
+        "description": "Compile multi-sheet workbook with profile & metadata schema without writing DB.",
+        "operationId": "preview_dataset_workbook_api_v1_datasets__dataset_id__workbook_preview_post",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkbookPreviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbookCompilationPreview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/workbook/commit-draft": {
+      "post": {
+        "tags": [
+          "integration-prep"
+        ],
+        "summary": "Commit Dataset Workbook Draft",
+        "description": "Save lossless workbook draft + local source artifact + compiled conversations (CP09).",
+        "operationId": "commit_dataset_workbook_draft_api_v1_datasets__dataset_id__workbook_commit_draft_post",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkbookCommitDraftRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetIntegrationConfigResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/dataset-versions/{version_id}/integration-config": {
+      "get": {
+        "tags": [
+          "integration-prep"
+        ],
+        "summary": "Get Dataset Version Integration Config",
+        "description": "Read draft or immutable published Phase 4.0 integration config snapshot (P40-AC20).",
+        "operationId": "get_dataset_version_integration_config_api_v1_dataset_versions__version_id__integration_config_get",
+        "parameters": [
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Version Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/DatasetIntegrationConfigResponse"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Get Dataset Version Integration Config Api V1 Dataset Versions  Version Id  Integration Config Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4140,6 +4769,183 @@
         ],
         "title": "ChangePasswordRequest"
       },
+      "CompiledConversation": {
+        "properties": {
+          "conversation_key": {
+            "type": "string",
+            "title": "Conversation Key"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "source_sheet": {
+            "type": "string",
+            "title": "Source Sheet"
+          },
+          "external_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External User Id"
+          },
+          "session_policy": {
+            "type": "string",
+            "enum": [
+              "new_session",
+              "implicit_initial_session"
+            ],
+            "title": "Session Policy",
+            "default": "new_session"
+          },
+          "source_row_numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Source Row Numbers"
+          },
+          "turns": {
+            "items": {
+              "$ref": "#/components/schemas/CompiledTurn"
+            },
+            "type": "array",
+            "title": "Turns"
+          },
+          "resolved_metadata": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Resolved Metadata"
+          },
+          "input_fingerprint": {
+            "type": "string",
+            "title": "Input Fingerprint",
+            "default": ""
+          },
+          "has_blocking_issues": {
+            "type": "boolean",
+            "title": "Has Blocking Issues",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "conversation_key",
+          "title",
+          "source_sheet"
+        ],
+        "title": "CompiledConversation"
+      },
+      "CompiledTurn": {
+        "properties": {
+          "turn_index": {
+            "type": "integer",
+            "title": "Turn Index"
+          },
+          "source_row_number": {
+            "type": "integer",
+            "title": "Source Row Number"
+          },
+          "source_sheet": {
+            "type": "string",
+            "title": "Source Sheet"
+          },
+          "raw_row_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Row Key"
+          },
+          "section_name": {
+            "type": "string",
+            "title": "Section Name",
+            "default": ""
+          },
+          "input_type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "json"
+            ],
+            "title": "Input Type",
+            "default": "text"
+          },
+          "input_payload": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Input Payload"
+          },
+          "expected_behavior": {
+            "type": "string",
+            "title": "Expected Behavior",
+            "default": ""
+          },
+          "expected_flow": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Flow"
+          },
+          "preconditions_raw": {
+            "type": "string",
+            "title": "Preconditions Raw",
+            "default": ""
+          },
+          "preconditions": {
+            "items": {
+              "$ref": "#/components/schemas/PreconditionEntry"
+            },
+            "type": "array",
+            "title": "Preconditions"
+          },
+          "resolved_metadata": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Resolved Metadata"
+          },
+          "traceability_links": {
+            "items": {
+              "$ref": "#/components/schemas/TraceabilityLinkSpec"
+            },
+            "type": "array",
+            "title": "Traceability Links"
+          },
+          "raw_fields": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Raw Fields"
+          },
+          "unmapped_fields": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Unmapped Fields"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "turn_index",
+          "source_row_number",
+          "source_sheet"
+        ],
+        "title": "CompiledTurn"
+      },
       "CsrfBootstrapResponse": {
         "properties": {
           "csrf_token": {
@@ -4232,6 +5038,127 @@
           "expected_draft_revision"
         ],
         "title": "DatasetDraftVariablesUpdateRequest"
+      },
+      "DatasetIntegrationConfigResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "dataset_version_id": {
+            "type": "string",
+            "title": "Dataset Version Id"
+          },
+          "import_profile_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Import Profile Id"
+          },
+          "metadata_schema_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata Schema Id"
+          },
+          "payload_mapping_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payload Mapping Id"
+          },
+          "source_artifact_ref_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Artifact Ref Id"
+          },
+          "source_filename": {
+            "type": "string",
+            "title": "Source Filename"
+          },
+          "source_checksum_sha256": {
+            "type": "string",
+            "title": "Source Checksum Sha256"
+          },
+          "selected_sheet": {
+            "type": "string",
+            "title": "Selected Sheet"
+          },
+          "header_row": {
+            "type": "integer",
+            "title": "Header Row"
+          },
+          "blocking_issue_count": {
+            "type": "integer",
+            "title": "Blocking Issue Count"
+          },
+          "can_publish": {
+            "type": "boolean",
+            "title": "Can Publish"
+          },
+          "is_immutable": {
+            "type": "boolean",
+            "title": "Is Immutable"
+          },
+          "compiled_preview": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Compiled Preview"
+          },
+          "frozen_snapshot": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frozen Snapshot"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "dataset_version_id",
+          "source_filename",
+          "source_checksum_sha256",
+          "selected_sheet",
+          "header_row",
+          "blocking_issue_count",
+          "can_publish",
+          "is_immutable",
+          "compiled_preview",
+          "updated_at"
+        ],
+        "title": "DatasetIntegrationConfigResponse"
       },
       "DatasetNewDraftRequest": {
         "properties": {
@@ -5356,6 +6283,170 @@
         ],
         "title": "ImportPreviewResponse"
       },
+      "ImportProfileConfig": {
+        "properties": {
+          "profile_key": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Profile Key"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "version_number": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version Number",
+            "default": 1
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "source_sheet_aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Source Sheet Aliases"
+          },
+          "preconditions_sheet_aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Preconditions Sheet Aliases"
+          },
+          "traceability_sheet_aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Traceability Sheet Aliases"
+          },
+          "header_row": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Header Row",
+            "default": 1
+          },
+          "column_mappings": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Column Mappings"
+          },
+          "required_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Required Fields"
+          },
+          "unmapped_behavior": {
+            "type": "string",
+            "enum": [
+              "preserve_raw",
+              "error"
+            ],
+            "title": "Unmapped Behavior",
+            "default": "preserve_raw"
+          },
+          "transforms": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "trim",
+                "normalize_newlines"
+              ]
+            },
+            "type": "array",
+            "title": "Transforms"
+          },
+          "session_boundary_policy": {
+            "$ref": "#/components/schemas/SessionBoundaryPolicy"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "profile_key",
+          "name"
+        ],
+        "title": "ImportProfileConfig",
+        "description": "Reusable versioned Import Profile (CP02, CP03, CP04, P40-AC03-AC08)."
+      },
+      "ImportProfileCreateRequest": {
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/ImportProfileConfig"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "config"
+        ],
+        "title": "ImportProfileCreateRequest"
+      },
+      "ImportProfileResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "profile_key": {
+            "type": "string",
+            "title": "Profile Key"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "version_number": {
+            "type": "integer",
+            "title": "Version Number"
+          },
+          "config": {
+            "$ref": "#/components/schemas/ImportProfileConfig"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "project_id",
+          "profile_key",
+          "name",
+          "version_number",
+          "config",
+          "status",
+          "created_at"
+        ],
+        "title": "ImportProfileResponse"
+      },
       "ImportRowErrorResponse": {
         "properties": {
           "row_number": {
@@ -5401,6 +6492,81 @@
         ],
         "title": "ImportRowErrorResponse"
       },
+      "IntegrationTemplatesResponse": {
+        "properties": {
+          "foodgo_synthetic_bundle": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Foodgo Synthetic Bundle"
+          },
+          "it_helpdesk_synthetic_bundle": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "It Helpdesk Synthetic Bundle"
+          },
+          "foodgo_sample_workbook_base64": {
+            "type": "string",
+            "title": "Foodgo Sample Workbook Base64"
+          },
+          "it_helpdesk_sample_workbook_base64": {
+            "type": "string",
+            "title": "It Helpdesk Sample Workbook Base64"
+          },
+          "p7_report_columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "P7 Report Columns"
+          }
+        },
+        "type": "object",
+        "required": [
+          "foodgo_synthetic_bundle",
+          "it_helpdesk_synthetic_bundle",
+          "foodgo_sample_workbook_base64",
+          "it_helpdesk_sample_workbook_base64",
+          "p7_report_columns"
+        ],
+        "title": "IntegrationTemplatesResponse"
+      },
+      "LayeredMetadataResult": {
+        "properties": {
+          "input_metadata": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Input Metadata"
+          },
+          "request_metadata": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Request Metadata"
+          },
+          "observed_trace_metadata": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Observed Trace Metadata"
+          },
+          "precedence_applied": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Precedence Applied"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/MetadataValidationIssue"
+            },
+            "type": "array",
+            "title": "Issues"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "LayeredMetadataResult",
+        "description": "Result of deterministic metadata layering (PD01: test_case > dataset > target_default).\n\nKeeps input_metadata, request_metadata, and observed_trace_metadata strictly separated."
+      },
       "LoginRequest": {
         "properties": {
           "username": {
@@ -5433,6 +6599,427 @@
         },
         "type": "object",
         "title": "LogoutResponse"
+      },
+      "MetadataFieldSpec-Input": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "field_type": {
+            "type": "string",
+            "enum": [
+              "string",
+              "number",
+              "integer",
+              "boolean",
+              "null",
+              "object",
+              "array"
+            ],
+            "title": "Field Type",
+            "default": "string"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "default": false
+          },
+          "nullable": {
+            "type": "boolean",
+            "title": "Nullable",
+            "default": false
+          },
+          "default_value": {
+            "title": "Default Value"
+          },
+          "has_default": {
+            "type": "boolean",
+            "title": "Has Default",
+            "default": false
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "properties": {
+            "items": {
+              "$ref": "#/components/schemas/MetadataFieldSpec-Input"
+            },
+            "type": "array",
+            "title": "Properties"
+          },
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MetadataFieldSpec-Input"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "MetadataFieldSpec",
+        "description": "Recursive field definition for a No-code Metadata Schema Profile (CP05, P40-AC09-12)."
+      },
+      "MetadataFieldSpec-Output": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "field_type": {
+            "type": "string",
+            "enum": [
+              "string",
+              "number",
+              "integer",
+              "boolean",
+              "null",
+              "object",
+              "array"
+            ],
+            "title": "Field Type",
+            "default": "string"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "default": false
+          },
+          "nullable": {
+            "type": "boolean",
+            "title": "Nullable",
+            "default": false
+          },
+          "default_value": {
+            "title": "Default Value"
+          },
+          "has_default": {
+            "type": "boolean",
+            "title": "Has Default",
+            "default": false
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "properties": {
+            "items": {
+              "$ref": "#/components/schemas/MetadataFieldSpec-Output"
+            },
+            "type": "array",
+            "title": "Properties"
+          },
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MetadataFieldSpec-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "MetadataFieldSpec",
+        "description": "Recursive field definition for a No-code Metadata Schema Profile (CP05, P40-AC09-12)."
+      },
+      "MetadataRoundtripRequest": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "to_json_schema",
+              "from_json_schema",
+              "validate_layered"
+            ],
+            "title": "Mode"
+          },
+          "schema_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MetadataSchemaConfig-Input"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "json_schema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Json Schema"
+          },
+          "target_default": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Target Default"
+          },
+          "dataset_metadata": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Dataset Metadata"
+          },
+          "case_metadata": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Case Metadata"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "MetadataRoundtripRequest"
+      },
+      "MetadataRoundtripResponse": {
+        "properties": {
+          "schema_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MetadataSchemaConfig-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "json_schema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Json Schema"
+          },
+          "layered_result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LayeredMetadataResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "MetadataRoundtripResponse"
+      },
+      "MetadataSchemaConfig-Input": {
+        "properties": {
+          "schema_key": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Schema Key"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "version_number": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version Number",
+            "default": 1
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "allow_additional_properties": {
+            "type": "boolean",
+            "title": "Allow Additional Properties",
+            "default": true
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/MetadataFieldSpec-Input"
+            },
+            "type": "array",
+            "title": "Fields"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "schema_key",
+          "name"
+        ],
+        "title": "MetadataSchemaConfig",
+        "description": "Versioned No-code Metadata Schema Profile (CP05)."
+      },
+      "MetadataSchemaConfig-Output": {
+        "properties": {
+          "schema_key": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Schema Key"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "version_number": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version Number",
+            "default": 1
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "allow_additional_properties": {
+            "type": "boolean",
+            "title": "Allow Additional Properties",
+            "default": true
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/MetadataFieldSpec-Output"
+            },
+            "type": "array",
+            "title": "Fields"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "schema_key",
+          "name"
+        ],
+        "title": "MetadataSchemaConfig",
+        "description": "Versioned No-code Metadata Schema Profile (CP05)."
+      },
+      "MetadataSchemaCreateRequest": {
+        "properties": {
+          "schema_config": {
+            "$ref": "#/components/schemas/MetadataSchemaConfig-Input"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "schema_config"
+        ],
+        "title": "MetadataSchemaCreateRequest"
+      },
+      "MetadataSchemaResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "schema_key": {
+            "type": "string",
+            "title": "Schema Key"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "version_number": {
+            "type": "integer",
+            "title": "Version Number"
+          },
+          "schema_config": {
+            "$ref": "#/components/schemas/MetadataSchemaConfig-Output"
+          },
+          "json_schema": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Json Schema"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "project_id",
+          "schema_key",
+          "name",
+          "version_number",
+          "schema_config",
+          "json_schema",
+          "status",
+          "created_at"
+        ],
+        "title": "MetadataSchemaResponse"
+      },
+      "MetadataValidationIssue": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "code",
+          "message"
+        ],
+        "title": "MetadataValidationIssue"
       },
       "MockJobCreateRequest": {
         "properties": {
@@ -5585,6 +7172,204 @@
         ],
         "title": "OverviewSummaryResponse"
       },
+      "PayloadDryPreviewIssue": {
+        "properties": {
+          "target_path": {
+            "type": "string",
+            "title": "Target Path"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_path",
+          "code",
+          "message"
+        ],
+        "title": "PayloadDryPreviewIssue"
+      },
+      "PayloadDryPreviewRequest": {
+        "properties": {
+          "mapping_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mapping Id"
+          },
+          "mapping_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetPayloadMappingConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "turn_input": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Turn Input"
+          },
+          "resolved_metadata": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Resolved Metadata"
+          },
+          "variables": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Variables"
+          },
+          "session_policy": {
+            "type": "string",
+            "title": "Session Policy",
+            "default": "new_session"
+          },
+          "conversation_key": {
+            "type": "string",
+            "title": "Conversation Key",
+            "default": "conv_0001"
+          },
+          "turn_index": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Turn Index",
+            "default": 1
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PayloadDryPreviewRequest"
+      },
+      "PayloadDryPreviewResult": {
+        "properties": {
+          "is_valid": {
+            "type": "boolean",
+            "title": "Is Valid"
+          },
+          "network_calls_made": {
+            "type": "integer",
+            "title": "Network Calls Made",
+            "default": 0
+          },
+          "session_policy": {
+            "type": "string",
+            "title": "Session Policy"
+          },
+          "session_placeholder": {
+            "type": "string",
+            "title": "Session Placeholder"
+          },
+          "rendered_payload": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Rendered Payload"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/PayloadDryPreviewIssue"
+            },
+            "type": "array",
+            "title": "Issues"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "is_valid",
+          "session_policy",
+          "session_placeholder"
+        ],
+        "title": "PayloadDryPreviewResult",
+        "description": "Deterministic zero-network dry preview of rendered target request payload (P40-AC16-17)."
+      },
+      "PayloadFieldMapping": {
+        "properties": {
+          "target_path": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Target Path"
+          },
+          "source_kind": {
+            "type": "string",
+            "enum": [
+              "input_text",
+              "input_json",
+              "session_id_placeholder",
+              "metadata_path",
+              "variable",
+              "static"
+            ],
+            "title": "Source Kind"
+          },
+          "source_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Path"
+          },
+          "value_type": {
+            "type": "string",
+            "enum": [
+              "string",
+              "number",
+              "integer",
+              "boolean",
+              "null",
+              "object",
+              "array"
+            ],
+            "title": "Value Type",
+            "default": "string"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "default": false
+          },
+          "nullable": {
+            "type": "boolean",
+            "title": "Nullable",
+            "default": false
+          },
+          "default_value": {
+            "title": "Default Value"
+          },
+          "has_default": {
+            "type": "boolean",
+            "title": "Has Default",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_path",
+          "source_kind"
+        ],
+        "title": "PayloadFieldMapping",
+        "description": "Single target payload field mapping rule (CP08, P40-AC16-17)."
+      },
       "PersonaCreateRequest": {
         "properties": {
           "persona_key": {
@@ -5661,6 +7446,74 @@
           "created_at"
         ],
         "title": "PersonaResponse"
+      },
+      "PreconditionEntry": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "session_policy",
+              "metadata_setup",
+              "variable_fixture",
+              "custom_ref"
+            ],
+            "title": "Kind"
+          },
+          "raw_token": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Raw Token"
+          },
+          "ref_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref Key"
+          },
+          "params": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Params"
+          },
+          "resolved_value": {
+            "title": "Resolved Value"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "resolved",
+              "unresolved",
+              "invalid"
+            ],
+            "title": "Status",
+            "default": "resolved"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "raw_token"
+        ],
+        "title": "PreconditionEntry",
+        "description": "Structured precondition entry for No-code Precondition Builder (CP06, P40-AC13-14)."
       },
       "ProjectImportPreviewRequest": {
         "properties": {
@@ -6490,6 +8343,51 @@
         ],
         "title": "ProviderSelectModelRequest"
       },
+      "RawWorkbookRow": {
+        "properties": {
+          "source_row_number": {
+            "type": "integer",
+            "title": "Source Row Number"
+          },
+          "source_sheet": {
+            "type": "string",
+            "title": "Source Sheet"
+          },
+          "raw_row_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Row Key"
+          },
+          "raw_fields": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Raw Fields"
+          },
+          "unmapped_fields": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Unmapped Fields"
+          },
+          "is_valid": {
+            "type": "boolean",
+            "title": "Is Valid",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_row_number",
+          "source_sheet"
+        ],
+        "title": "RawWorkbookRow"
+      },
       "ReadinessResponse": {
         "properties": {
           "status": {
@@ -6833,6 +8731,120 @@
           "updated_at"
         ],
         "title": "SecretResponse"
+      },
+      "SessionBoundaryPolicy": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "marker_in_column",
+              "row_per_case",
+              "explicit_conversation_id"
+            ],
+            "title": "Mode",
+            "default": "marker_in_column"
+          },
+          "reset_markers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reset Markers"
+          },
+          "marker_match_mode": {
+            "type": "string",
+            "enum": [
+              "token",
+              "line",
+              "exact"
+            ],
+            "title": "Marker Match Mode",
+            "default": "token"
+          },
+          "missing_initial_boundary_policy": {
+            "type": "string",
+            "enum": [
+              "require_explicit_policy",
+              "start_new_conversation",
+              "error"
+            ],
+            "title": "Missing Initial Boundary Policy",
+            "default": "require_explicit_policy"
+          },
+          "continuation_without_marker": {
+            "type": "string",
+            "enum": [
+              "continue_previous",
+              "new_conversation"
+            ],
+            "title": "Continuation Without Marker",
+            "default": "continue_previous"
+          },
+          "metadata_ref_prefixes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Metadata Ref Prefixes"
+          },
+          "unknown_marker_policy": {
+            "type": "string",
+            "enum": [
+              "preserve_and_block_publish",
+              "warn_only"
+            ],
+            "title": "Unknown Marker Policy",
+            "default": "preserve_and_block_publish"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SessionBoundaryPolicy",
+        "description": "Configurable session boundary & precondition grammar (CP06, P40-AC26-AC33)."
+      },
+      "SheetSummary": {
+        "properties": {
+          "sheet_name": {
+            "type": "string",
+            "title": "Sheet Name"
+          },
+          "sheet_index": {
+            "type": "integer",
+            "title": "Sheet Index"
+          },
+          "row_count": {
+            "type": "integer",
+            "title": "Row Count"
+          },
+          "column_count": {
+            "type": "integer",
+            "title": "Column Count"
+          },
+          "detected_headers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Detected Headers"
+          },
+          "sample_rows": {
+            "items": {
+              "items": {},
+              "type": "array"
+            },
+            "type": "array",
+            "title": "Sample Rows"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sheet_name",
+          "sheet_index",
+          "row_count",
+          "column_count"
+        ],
+        "title": "SheetSummary"
       },
       "SuiteCreateRequest": {
         "properties": {
@@ -7429,6 +9441,145 @@
           "name"
         ],
         "title": "TargetCreateRequest"
+      },
+      "TargetPayloadMappingConfig": {
+        "properties": {
+          "mapping_key": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Mapping Key"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "version_number": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version Number",
+            "default": 1
+          },
+          "adapter_type": {
+            "type": "string",
+            "enum": [
+              "rest",
+              "langflow"
+            ],
+            "title": "Adapter Type",
+            "default": "rest"
+          },
+          "base_template": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Base Template"
+          },
+          "field_mappings": {
+            "items": {
+              "$ref": "#/components/schemas/PayloadFieldMapping"
+            },
+            "type": "array",
+            "title": "Field Mappings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mapping_key",
+          "name"
+        ],
+        "title": "TargetPayloadMappingConfig",
+        "description": "Versioned Target Payload Mapping linked to Phase 2 REST/Langflow adapters (CP08)."
+      },
+      "TargetPayloadMappingCreateRequest": {
+        "properties": {
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "mapping_config": {
+            "$ref": "#/components/schemas/TargetPayloadMappingConfig"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mapping_config"
+        ],
+        "title": "TargetPayloadMappingCreateRequest"
+      },
+      "TargetPayloadMappingResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "mapping_key": {
+            "type": "string",
+            "title": "Mapping Key"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "version_number": {
+            "type": "integer",
+            "title": "Version Number"
+          },
+          "adapter_type": {
+            "type": "string",
+            "title": "Adapter Type"
+          },
+          "mapping_config": {
+            "$ref": "#/components/schemas/TargetPayloadMappingConfig"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "project_id",
+          "mapping_key",
+          "name",
+          "version_number",
+          "adapter_type",
+          "mapping_config",
+          "status",
+          "created_at"
+        ],
+        "title": "TargetPayloadMappingResponse"
       },
       "TargetResponse": {
         "properties": {
@@ -8330,6 +10481,89 @@
         "type": "object",
         "title": "TestTurnUpdateRequest"
       },
+      "TraceabilityLinkSpec": {
+        "properties": {
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Id"
+          },
+          "requirement_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requirement Id"
+          },
+          "expected_flow": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Flow"
+          },
+          "expected_behavior_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Behavior Ref"
+          },
+          "source_sheet": {
+            "type": "string",
+            "title": "Source Sheet",
+            "default": ""
+          },
+          "source_version": {
+            "type": "string",
+            "title": "Source Version",
+            "default": "v1"
+          },
+          "conversation_key": {
+            "type": "string",
+            "title": "Conversation Key",
+            "default": ""
+          },
+          "turn_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn Index"
+          },
+          "provenance": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Provenance"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "TraceabilityLinkSpec",
+        "description": "Many-to-many versioned traceability link (CP07, PD05, P40-AC15).\n\nExplicitly keeps expected_flow separate from observed_trace_flow."
+      },
       "UserProfileResponse": {
         "properties": {
           "id": {
@@ -8473,6 +10707,467 @@
           "all_valid"
         ],
         "title": "VariablePreviewResponse"
+      },
+      "WorkbookCommitDraftRequest": {
+        "properties": {
+          "filename": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Filename",
+            "default": "workbook.xlsx"
+          },
+          "content_base64": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Content Base64"
+          },
+          "import_profile_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Import Profile Id"
+          },
+          "profile_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportProfileConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata_schema_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata Schema Id"
+          },
+          "metadata_schema_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MetadataSchemaConfig-Input"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sheet_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sheet Name"
+          },
+          "header_row": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 50.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Header Row"
+          },
+          "payload_mapping_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payload Mapping Id"
+          },
+          "replace_existing_cases": {
+            "type": "boolean",
+            "title": "Replace Existing Cases",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "content_base64"
+        ],
+        "title": "WorkbookCommitDraftRequest"
+      },
+      "WorkbookCompilationPreview": {
+        "properties": {
+          "source_filename": {
+            "type": "string",
+            "title": "Source Filename"
+          },
+          "source_checksum_sha256": {
+            "type": "string",
+            "title": "Source Checksum Sha256"
+          },
+          "profile_key": {
+            "type": "string",
+            "title": "Profile Key"
+          },
+          "profile_version": {
+            "type": "integer",
+            "title": "Profile Version"
+          },
+          "available_sheets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Available Sheets"
+          },
+          "selected_sheet": {
+            "type": "string",
+            "title": "Selected Sheet"
+          },
+          "preconditions_sheet_used": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preconditions Sheet Used"
+          },
+          "traceability_sheet_used": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Traceability Sheet Used"
+          },
+          "header_row": {
+            "type": "integer",
+            "title": "Header Row"
+          },
+          "detected_columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Detected Columns"
+          },
+          "applied_mapping": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Applied Mapping"
+          },
+          "unmapped_columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unmapped Columns"
+          },
+          "total_rows": {
+            "type": "integer",
+            "title": "Total Rows",
+            "default": 0
+          },
+          "valid_row_count": {
+            "type": "integer",
+            "title": "Valid Row Count",
+            "default": 0
+          },
+          "invalid_row_count": {
+            "type": "integer",
+            "title": "Invalid Row Count",
+            "default": 0
+          },
+          "conversation_count": {
+            "type": "integer",
+            "title": "Conversation Count",
+            "default": 0
+          },
+          "blocking_issue_count": {
+            "type": "integer",
+            "title": "Blocking Issue Count",
+            "default": 0
+          },
+          "warning_count": {
+            "type": "integer",
+            "title": "Warning Count",
+            "default": 0
+          },
+          "can_publish": {
+            "type": "boolean",
+            "title": "Can Publish",
+            "default": false
+          },
+          "resolved_precondition_refs": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Resolved Precondition Refs"
+          },
+          "unresolved_precondition_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unresolved Precondition Refs"
+          },
+          "compiled_conversations": {
+            "items": {
+              "$ref": "#/components/schemas/CompiledConversation"
+            },
+            "type": "array",
+            "title": "Compiled Conversations"
+          },
+          "raw_rows": {
+            "items": {
+              "$ref": "#/components/schemas/RawWorkbookRow"
+            },
+            "type": "array",
+            "title": "Raw Rows"
+          },
+          "row_issues": {
+            "items": {
+              "$ref": "#/components/schemas/WorkbookRowIssue"
+            },
+            "type": "array",
+            "title": "Row Issues"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_filename",
+          "source_checksum_sha256",
+          "profile_key",
+          "profile_version",
+          "available_sheets",
+          "selected_sheet",
+          "header_row"
+        ],
+        "title": "WorkbookCompilationPreview",
+        "description": "Lossless row-level & conversation-level preview before draft save / publish (CP09)."
+      },
+      "WorkbookInspectRequest": {
+        "properties": {
+          "filename": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Filename",
+            "default": "workbook.xlsx"
+          },
+          "content_base64": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Content Base64"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "content_base64"
+        ],
+        "title": "WorkbookInspectRequest"
+      },
+      "WorkbookInspectionResult": {
+        "properties": {
+          "filename": {
+            "type": "string",
+            "title": "Filename"
+          },
+          "source_checksum_sha256": {
+            "type": "string",
+            "title": "Source Checksum Sha256"
+          },
+          "sheet_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sheet Names"
+          },
+          "sheets": {
+            "items": {
+              "$ref": "#/components/schemas/SheetSummary"
+            },
+            "type": "array",
+            "title": "Sheets"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "filename",
+          "source_checksum_sha256",
+          "sheet_names",
+          "sheets"
+        ],
+        "title": "WorkbookInspectionResult",
+        "description": "Multi-sheet workbook inspection result without defaulting to wb.active (CP01, P40-AC01)."
+      },
+      "WorkbookPreviewRequest": {
+        "properties": {
+          "filename": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Filename",
+            "default": "workbook.xlsx"
+          },
+          "content_base64": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Content Base64"
+          },
+          "import_profile_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Import Profile Id"
+          },
+          "profile_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportProfileConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata_schema_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata Schema Id"
+          },
+          "metadata_schema_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MetadataSchemaConfig-Input"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sheet_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sheet Name"
+          },
+          "header_row": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 50.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Header Row"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "content_base64"
+        ],
+        "title": "WorkbookPreviewRequest"
+      },
+      "WorkbookRowIssue": {
+        "properties": {
+          "row_number": {
+            "type": "integer",
+            "title": "Row Number"
+          },
+          "sheet_name": {
+            "type": "string",
+            "title": "Sheet Name"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "blocking",
+              "warning"
+            ],
+            "title": "Severity",
+            "default": "blocking"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "raw_value": {
+            "title": "Raw Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "row_number",
+          "sheet_name",
+          "code",
+          "message"
+        ],
+        "title": "WorkbookRowIssue"
       }
     }
   }

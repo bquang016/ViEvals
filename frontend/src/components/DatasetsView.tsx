@@ -30,6 +30,7 @@ import {
   type DatasetVariablesPolicy,
   type DefaultPersonaPolicy,
 } from "./datasets/ImportWizardModal";
+import { IntegrationPrepPanel } from "./datasets/IntegrationPrepPanel";
 import { SuitesPanel } from "./datasets/SuitesPanel";
 import {
   objectEntriesToRecord,
@@ -55,7 +56,7 @@ import {
   useToast,
 } from "./ui";
 
-type SubTab = "cases" | "versions" | "variables" | "suites";
+type SubTab = "cases" | "versions" | "variables" | "suites" | "integration";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8100";
 
@@ -392,6 +393,7 @@ export function DatasetsView() {
       void queryClient.invalidateQueries({ queryKey: ["datasets", activeProjectId] });
       void queryClient.invalidateQueries({ queryKey: ["dataset-versions", selectedDatasetId] });
       void queryClient.invalidateQueries({ queryKey: ["dataset-cases", selectedDatasetId] });
+      void queryClient.invalidateQueries({ queryKey: ["integration-prep"] });
       pushToast({
         tone: "success",
         title: `Published v${published.version_number}`,
@@ -419,6 +421,7 @@ export function DatasetsView() {
       void queryClient.invalidateQueries({ queryKey: ["datasets", activeProjectId] });
       void queryClient.invalidateQueries({ queryKey: ["dataset-versions", selectedDatasetId] });
       void queryClient.invalidateQueries({ queryKey: ["dataset-cases", selectedDatasetId] });
+      void queryClient.invalidateQueries({ queryKey: ["integration-prep"] });
       pushToast({
         tone: "success",
         title: `Draft v${draft.version_number} created`,
@@ -1085,6 +1088,10 @@ export function DatasetsView() {
                     { id: "versions", label: t.tabVersions },
                     { id: "variables", label: t.tabVariables },
                     { id: "suites", label: t.tabSuites },
+                    {
+                      id: "integration",
+                      label: locale === "vi" ? "Tích hợp Workbook (P4.0)" : "Workbook Prep (P4.0)",
+                    },
                   ] as const
                 ).map((tb) => (
                   <button
@@ -1619,6 +1626,17 @@ export function DatasetsView() {
                   onResolveSuite={(id) => resolveSuiteMutation.mutate(id)}
                   resolveResult={suiteResolveResult}
                   isCreating={createSuiteMutation.isPending}
+                />
+              )}
+
+              {/* TAB 5: PHASE 4.0 WORKBOOK & INTEGRATION PREPARATION */}
+              {subTab === "integration" && activeProjectId && (
+                <IntegrationPrepPanel
+                  projectId={activeProjectId}
+                  dataset={activeDataset}
+                  activeVersion={activeVersion}
+                  locale={locale}
+                  onRequestPublish={() => setPublishConfirmOpen(true)}
                 />
               )}
             </>

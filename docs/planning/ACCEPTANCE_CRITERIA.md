@@ -309,3 +309,46 @@
 | **CL-AC04** | Toàn bộ quality gates bắt buộc PASS trên candidate `dev` trước khi push (`verify_phase1.ps1`, PG16 migration `0001→0005`, benchmark 100/1000, Playwright dev + prod preview, docs/secret/dist scans), `$0` / 0 live cloud calls, không weaken tests. | `02_verify_phase1.log`, `03_pg16_migration.log`, `04_benchmark_100_1000.log`, `05_playwright_dev_e2e.log`, `05b_playwright_prod_preview_e2e.log`, `06_docs_secret_dist_scan.log`. | Verified (Pending Independent Verification) |
 | **CL-AC05** | `origin/dev` cập nhật bằng normal push chỉ sau khi toàn bộ gates PASS; remote SHA == local SHA, clean tree, `main` giữ nguyên `da94b6e`, `feature/phase-3-dataset-management` không bị xóa. | `01_git_post_push_evidence.log` (`git ls-remote --heads origin`, `git status`, ancestry). | Verified (Pending Independent Verification) |
 | **CL-AC06** | Audit evidence ZIP sanitized ngoài repo kèm `MANIFEST_SHA256.json`, báo cáo đầy đủ merged SHA, test summary/limitations, sẵn sàng lập kế hoạch Phase 4 sau independent verification bởi ChatGPT. | `ViEvals_Phase3_Closeout_Integration_Audit_Evidence_<sha>.zip` + `MANIFEST_SHA256.json`. | Verified (Pending Independent Verification) |
+
+
+---
+
+## 16. Ma Trận Nghiệm Thu Phase 4.0 — QA/QC Format & Integration Preparation (`VIEVALS-P04.0` — `P40-AC01–P40-AC33`)
+
+> **Trạng thái nghiệm thu:** Đã triển khai trên nhánh `feature/phase-4.0-qa-integration-preparation` từ exact baseline `dev=cce02571b96c49198b178b24321c73ec69a3f1b2` (**chưa nghiệm thu chính thức** — sẵn sàng cho independent audit bởi ChatGPT). Chính sách `$0` / 0 live cloud calls; không triển khai P4.1/P4.2/P5/P6/P7 runtime; giữ nguyên 161 decisions, `L01–L05`/`DR-04`/`DR-06` Pending, `L06` Verified (subject to regression), và P2 provider OCC debt.
+
+| AC ID | Tiêu chí nghiệm thu Phase 4.0 | Tệp / Kiểm chứng chính | Trạng thái |
+| :--- | :--- | :--- | :--- |
+| **P40-AC01** | List workbook sheets (không tự chọn `wb.active`). | `core/src/vieval_core/workbook_profiles.py` (`inspect_xlsx_sheets`), `routers/integration_prep.py`, `test_phase40_integration_prep.py` | Verified |
+| **P40-AC02** | Import selected sheet + header row + provenance. | `workbook_profiles.py` (`parse_workbook_with_profile`), `routers/integration_prep.py` | Verified |
+| **P40-AC03** | Reusable Import Profile. | `models.py` (`ImportProfile`), `routers/integration_prep.py`, `IntegrationPrepPanel.tsx` | Verified |
+| **P40-AC04** | Versioned Import Profile (update không ảnh hưởng published dataset). | `routers/integration_prep.py` (auto-increment `version_number`), `test_phase40_integration_prep_api.py` | Verified |
+| **P40-AC05** | Six-field synthetic company template (cấu hình, không hardcode Core). | `workbook_profiles.py` (`build_company_six_field_template_profile`), `synthetic_fixtures.py` | Verified |
+| **P40-AC06** | Aliases `custom_precond` / `custom_preconds`. | `workbook_profiles.py`, `test_p40_ac06_ac07_alias_support_and_conflict_validation` | Verified |
+| **P40-AC07** | Alias conflict validation (chặn chọn ngầm/drop). | `workbook_profiles.py` (`ALIAS_CONFLICT`, `ALIAS_CONFLICT_ROW`), `test_phase40_integration_prep.py` | Verified |
+| **P40-AC08** | Unmapped columns preserved losslessly. | `workbook_profiles.py` (`unmapped_behavior="preserve_raw"`, `unmapped_fields`), Vitest & E2E | Verified |
+| **P40-AC09** | No-code metadata profile. | `metadata_schema.py` (`MetadataSchemaConfig`), `IntegrationPrepPanel.tsx` | Verified |
+| **P40-AC10** | Nested objects/arrays in metadata schema. | `metadata_schema.py` (`MetadataFieldSpec` recursive), `synthetic_fixtures.py` | Verified |
+| **P40-AC11** | Lossless No-code ↔ JSON Schema round-trip. | `metadata_schema.py` (`metadata_schema_to_json_schema`, `json_schema_to_metadata_schema`), `routers/integration_prep.py` | Verified |
+| **P40-AC12** | Invalid type (kể cả `bool` ≠ `int`) & missing required validation. | `metadata_schema.py` (`validate_metadata_against_schema`, `resolve_layered_metadata`) | Verified |
+| **P40-AC13** | Precondition UI & references. | `metadata_schema.py` (`PreconditionEntry`), `workbook_profiles.py`, `IntegrationPrepPanel.tsx` | Verified |
+| **P40-AC14** | Unknown preconditions not executed; preserve unresolved & block publish. | `workbook_profiles.py` (`UNKNOWN_PRECONDITION_REF`, `UNRESOLVED_METADATA_REF`), `routers/datasets.py` | Verified |
+| **P40-AC15** | Traceability mapping version/provenance (many-to-many). | `metadata_schema.py` (`TraceabilityLinkSpec`), `workbook_profiles.py` (`_extract_traceability_sheet_links`) | Verified |
+| **P40-AC16** | Target payload mapping dry preview. | `metadata_schema.py` (`render_target_payload_dry_preview`), `routers/integration_prep.py`, `IntegrationPrepPanel.tsx` | Verified |
+| **P40-AC17** | Zero network calls during preview. | `metadata_schema.py` (`network_calls_made=0`, pure in-memory), `test_phase40_integration_prep.py` | Verified |
+| **P40-AC18** | Row-level errors & lossless draft retention. | `workbook_profiles.py` (`WorkbookRowIssue`, `raw_rows`), `routers/integration_prep.py` | Verified |
+| **P40-AC19** | Blocking issues prevent publish (`409 DATASET_BLOCKING_ISSUES_PRESENT`). | `routers/datasets.py` (`publish_dataset_draft`), `test_phase40_integration_prep_api.py` | Verified |
+| **P40-AC20** | Immutable published dataset/config snapshot. | `models.py` (`DatasetIntegrationConfig.frozen_snapshot_json`, `is_immutable`), `routers/datasets.py` | Verified |
+| **P40-AC21** | Distinct FoodGo-style & independent IT Helpdesk JSON mock schemas. | `synthetic_fixtures.py`, `test_phase40_integration_prep.py`, `test_phase40_integration_prep_api.py` | Verified |
+| **P40-AC22** | Import/preview 100 and 1,000 synthetic cases benchmark. | `synthetic_fixtures.py` (`generate_synthetic_scale_workbook_bytes`), `test_p40_ac22_scale_import_and_preview_100_and_1000_rows` | Verified |
+| **P40-AC23** | Existing regression quality gates pass. | `scripts/verify_phase1.ps1` (Ruff, mypy, pytest, core isolation, OpenAPI TS, tsc, ESLint, Vitest, Vite build), PG16 migration `0001→0006`, Playwright E2E | Verified |
+| **P40-AC24** | Roadmap v1.2 docs & exact Decision Register reconciliation. | `ROADMAP.md` v1.2, `PHASE_PLAN.md`, `DECISION_REGISTER.md` (`ADD-P40-ROADMAP-V12`, `PD01–PD06`), `PHASE_4_INTEGRATION_CONTRACTS.md`, `CHANGELOG.md` | Verified |
+| **P40-AC25** | Zero live calls / cloud cost (`$0`) / unauthorized data. | 100% synthetic fixtures, 0 live network calls, secret scan clean | Verified |
+| **P40-AC26** | Recognize `$RESET` session boundary. | `workbook_profiles.py`, `test_p40_ac01_ac02_ac05_ac26_to_ac31_*` | Verified |
+| **P40-AC27** | No reset continues previous conversation in same sheet row order. | `workbook_profiles.py`, `test_p40_ac01_ac02_ac05_ac26_to_ac31_*` | Verified |
+| **P40-AC28** | Same `user_id` + two `$RESET` rows creates independent conversations. | `workbook_profiles.py`, `test_p40_ac01_ac02_ac05_ac26_to_ac31_*` | Verified |
+| **P40-AC29** | Resolve `_USER_METADATA_*` JSON ref from configurable `PRECONDITIONS` alias. | `workbook_profiles.py` (`_extract_preconditions_sheet_refs`) | Verified |
+| **P40-AC30** | Preserve turn order & source row provenance. | `workbook_profiles.py` (`CompiledTurn.source_row_number`, `turn_index`, `raw_row_key`) | Verified |
+| **P40-AC31** | Preview conversation grouping before publish. | `IntegrationPrepPanel.tsx` (`p40-compilation-summary`), Playwright E2E | Verified |
+| **P40-AC32** | Initial row without boundary detected; explicit configurable policy required. | `workbook_profiles.py` (`MISSING_INITIAL_BOUNDARY`, `missing_initial_boundary_policy`) | Verified |
+| **P40-AC33** | Reset grammar configurable (not only `$RESET` hardcoded in Core). | `workbook_profiles.py` (`SessionBoundaryPolicy.reset_markers`), IT Helpdesk `#NEW_TICKET_SESSION` | Verified |
