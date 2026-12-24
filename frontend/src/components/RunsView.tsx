@@ -120,6 +120,8 @@ export function RunsView() {
   // Durable SSE + Polling state (L03, R23)
   const [streamMode, setStreamMode] = useState<"idle" | "sse" | "polling">("idle");
   const [liveEvents, setLiveEvents] = useState<RunEventItem[]>([]);
+  const [seenSeqCount, setSeenSeqCount] = useState<number>(0);
+  const [contiguousCursor, setContiguousCursor] = useState<number>(0);
   const seenEventSeqRef = useRef<Set<number>>(new Set());
   const lastSeqRef = useRef<number>(0);
 
@@ -257,6 +259,8 @@ export function RunsView() {
     seenEventSeqRef.current = new Set();
     lastSeqRef.current = 0;
     setLiveEvents([]);
+    setSeenSeqCount(0);
+    setContiguousCursor(0);
     setSelectedCaseId(null);
   }, [selectedRunId]);
 
@@ -285,6 +289,8 @@ export function RunsView() {
       while (seenEventSeqRef.current.has(lastSeqRef.current + 1)) {
         lastSeqRef.current += 1;
       }
+      setSeenSeqCount(seenEventSeqRef.current.size);
+      setContiguousCursor(lastSeqRef.current);
       if (fresh.length > 0) {
         setLiveEvents((prev) =>
           [...prev, ...fresh]
@@ -1219,27 +1225,34 @@ export function RunsView() {
           {/* Durable Event Feed */}
           {liveEvents.length > 0 && (
             <Card className="p-3">
-              <div className="mb-1.5 text-xs font-semibold">
-                Durable Run Event Stream (Deduplicated by run_event_seq)
-              </div>
-              <div className="max-h-36 space-y-1 overflow-y-auto font-mono text-[11px]">
-                {liveEvents
-                  .slice()
-                  .reverse()
-                  .slice(0, 20)
-                  .map((ev) => (
-                    <div
-                      key={ev.run_event_seq}
-                      className="flex items-center justify-between border-b border-[var(--ve-border-subtle)] py-1"
-                    >
-                      <span>
-                        #{ev.run_event_seq} · {ev.event_type}
-                      </span>
-                      <span className="text-[10px] text-[var(--ve-text-muted)]">
-                        {ev.created_at}
-                      </span>
-                    </div>
-                  ))}
+              <div
+                data-testid="durable-event-feed"
+                data-seen-seq-count={String(seenSeqCount)}
+                data-contiguous-cursor={String(contiguousCursor)}
+                data-stream-mode={streamMode}
+              >
+                <div className="mb-1.5 text-xs font-semibold">
+                  Durable Run Event Stream (Deduplicated by run_event_seq)
+                </div>
+                <div className="max-h-36 space-y-1 overflow-y-auto font-mono text-[11px]">
+                  {liveEvents
+                    .slice()
+                    .reverse()
+                    .slice(0, 20)
+                    .map((ev) => (
+                      <div
+                        key={ev.run_event_seq}
+                        className="flex items-center justify-between border-b border-[var(--ve-border-subtle)] py-1"
+                      >
+                        <span>
+                          #{ev.run_event_seq} · {ev.event_type}
+                        </span>
+                        <span className="text-[10px] text-[var(--ve-text-muted)]">
+                          {ev.created_at}
+                        </span>
+                      </div>
+                    ))}
+                </div>
               </div>
             </Card>
           )}

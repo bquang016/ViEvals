@@ -60,6 +60,7 @@ from vieval_core.execution_engine import (
     RunMode,
     canonical_json_hash,
     classify_target_cost,
+    compute_retry_backoff_sec,
     make_isolated_session_id,
     parse_offline_responses,
     redact_preview_text,
@@ -86,6 +87,169 @@ def _as_utc(dt: datetime | None) -> datetime | None:
 def _is_postgres(db: Session) -> bool:
     bind = db.get_bind()
     return bind is not None and bind.dialect.name == "postgresql"
+
+
+def _deep_merge_dicts(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """Recursively deep-merge nested metadata dicts without clobbering sibling keys (M02)."""
+    merged = dict(base)
+    for k, v in override.items():
+        if isinstance(v, dict) and isinstance(merged.get(k), dict):
+            merged[k] = _deep_merge_dicts(merged[k], v)
+        else:
+            merged[k] = v
+    return merged
+
+
+def _extract_p40_integration_contracts(
+    integration_cfg: DatasetIntegrationConfig | None,
+) -> tuple[MetadataSchemaConfig | None, TargetPayloadMappingConfig | None, list[str]]:
+    """Extract authoritative P4.0 metadata schema, payload mapping & reset markers (M02).
+
+    Supports both P4.0 publish keys (`schema`/`mapping`) and legacy (`config`), failing closed
+    if a configured node is malformed or unparseable.
+    """
+    reset_markers: list[str] = ["$RESET"]
+    if integration_cfg is None or not integration_cfg.frozen_snapshot_json:
+        return None, None, reset_markers
+
+    frozen_p40 = json.loads(integration_cfg.frozen_snapshot_json)
+    if not isinstance(frozen_p40, dict):
+        raise ValueError("frozen_snapshot_json must be a JSON object.")
+    p40_eff = frozen_p40.get("frozen_integration_prep") or frozen_p40
+    if not isinstance(p40_eff, dict):
+        raise ValueError("frozen_integration_prep must be a JSON object.")
+
+    # Extract configured reset markers from import profile (no FoodGo hardcoding)
+    imp_node = p40_eff.get("import_profile")
+    if isinstance(imp_node, dict):
+        prof = imp_node.get("profile") or imp_node.get("config") or imp_node
+        if isinstance(prof, dict):
+            sp = prof.get("session_policy")
+            if isinstance(sp, dict) and isinstance(sp.get("reset_markers"), list):
+                markers = [str(m).strip() for m in sp["reset_markers"] if str(m).strip()]
+                if markers:
+                    reset_markers = markers
+
+    p40_meta_schema: MetadataSchemaConfig | None = None
+    ms_node = p40_eff.get("metadata_schema")
+    if ms_node is not None:
+        if not isinstance(ms_node, dict):
+            raise ValueError("metadata_schema snapshot must be an object.")
+        if ms_node:
+            ms_raw = ms_node.get("schema")
+            if ms_raw is None:
+                ms_raw = ms_node.get("config")
+            if ms_raw is None and "fields" in ms_node and "schema_key" in ms_node:
+                ms_raw = ms_node
+            if not isinstance(ms_raw, dict):
+                raise ValueError("Configured metadata_schema is missing a valid schema object.")
+            p40_meta_schema = MetadataSchemaConfig.model_validate(ms_raw)
+
+    p40_payload_mapping: TargetPayloadMappingConfig | None = None
+    pm_node = p40_eff.get("payload_mapping")
+    if pm_node is not None:
+        if not isinstance(pm_node, dict):
+            raise ValueError("payload_mapping snapshot must be an object.")
+        if pm_node:
+            pm_raw = pm_node.get("mapping")
+            if pm_raw is None:
+                pm_raw = pm_node.get("config")
+            if pm_raw is None and "mapping_key" in pm_node:
+                pm_raw = pm_node
+            if not isinstance(pm_raw, dict):
+                raise ValueError("Configured payload_mapping is missing a valid mapping object.")
+            p40_payload_mapping = TargetPayloadMappingConfig.model_validate(pm_raw)
+
+    return p40_meta_schema, p40_payload_mapping, reset_markers
+
+
+def _build_case_turn_metadata(
+    case_vars: dict[str, Any], preconds: dict[str, Any]
+) -> dict[str, Any]:
+    """Deep-merge case variables, P4.0 input_metadata, and turn precondition metadata (M02)."""
+    base: dict[str, Any] = {}
+    for k, v in case_vars.items():
+        if k == "input_metadata" and isinstance(v, dict):
+            base = _deep_merge_dicts(base, v)
+        else:
+            base[k] = v
+    precond_meta = preconds.get("metadata") if isinstance(preconds, dict) else None
+    if isinstance(precond_meta, dict):
+        base = _deep_merge_dicts(base, precond_meta)
+    return base
+
+
+def _turn_requests_session_reset(
+    turn_index: int, preconds: dict[str, Any], reset_markers: list[str]
+) -> bool:
+    """Return True if this turn starts a new isolated session via explicit reset marker (M02)."""
+    if turn_index == 1:
+        return True
+    if not isinstance(preconds, dict):
+        return False
+    if preconds.get("session_policy") == "new_session":
+        return True
+    if preconds.get("has_reset_marker") is True:
+        return True
+    marker_set = {m.strip() for m in reset_markers if m.strip()}
+    if not marker_set:
+        return False
+    tokens = preconds.get("tokens")
+    if isinstance(tokens, list) and any(str(t).strip() in marker_set for t in tokens):
+        return True
+    for raw_key in ("raw", "precondition_raw", "reset_marker"):
+        raw_val = preconds.get(raw_key)
+        if isinstance(raw_val, str) and any(tok in marker_set for tok in raw_val.split()):
+            return True
+    return False
+
+
+def _classify_fixture_admission(
+    fx: Fixture | None, capabilities: AdapterCapabilities
+) -> tuple[str, str | None]:
+    """Classify fixture under MVP safe-limits policy (M03, IA412-04).
+
+    Basic supported hooks return ('setup_pending', None). Hooks that are unsupported,
+    manual_required, have uncertain/external side effects, or require deferred autonomous
+    durable fixture recovery return ('manual_required', reason_code).
+    """
+    if fx is None:
+        return "not_required", None
+    fx_caps = json.loads(fx.capabilities_json or "{}")
+    if fx_caps.get("manual_required"):
+        return "manual_required", "FIXTURE_MANUAL_REQUIRED"
+    if not capabilities.supports_fixture_hooks:
+        return "manual_required", "TARGET_FIXTURE_HOOKS_UNSUPPORTED"
+    if fx_caps.get("requires_autonomous_recovery"):
+        return "manual_required", "FIXTURE_AUTONOMOUS_RECOVERY_DEFERRED_MVP"
+    if fx_caps.get("uncertain_side_effects") or fx_caps.get("has_external_side_effects"):
+        return "manual_required", "FIXTURE_UNCERTAIN_SIDE_EFFECT_MANUAL_REQUIRED"
+    return "setup_pending", None
+
+
+def _recompute_run_counters(db: Session, run: Run) -> None:
+    """Recompute authoritative Run case/turn counters directly from persisted rows (M01)."""
+    run.completed_cases = int(
+        db.execute(
+            select(func.count())
+            .select_from(CaseExecution)
+            .where(
+                CaseExecution.run_id == run.id,
+                CaseExecution.status.in_(list(TERMINAL_CASE_STATUSES)),
+            )
+        ).scalar_one()
+    )
+    rows = db.execute(
+        select(TurnExecution.status, func.count())
+        .where(TurnExecution.run_id == run.id)
+        .group_by(TurnExecution.status)
+    ).all()
+    counts = {str(status): int(cnt) for status, cnt in rows}
+    run.completed_turns = counts.get("completed", 0)
+    run.error_turns = counts.get("error", 0)
+    run.blocked_turns = counts.get("blocked", 0)
+    run.uncertain_turns = counts.get("uncertain", 0)
+    run.cancelled_turns = counts.get("cancelled", 0)
 
 
 def _lock_row(db: Session, model: Any, pk_col: Any, pk_val: Any) -> Any:
@@ -438,23 +602,18 @@ def run_preflight(
     ).scalar_one_or_none()
     p40_meta_schema: MetadataSchemaConfig | None = None
     p40_payload_mapping: TargetPayloadMappingConfig | None = None
-    if integration_cfg and integration_cfg.frozen_snapshot_json:
-        try:
-            frozen_p40 = json.loads(integration_cfg.frozen_snapshot_json)
-            p40_eff = frozen_p40.get("frozen_integration_prep") or frozen_p40
-            ms_raw = (p40_eff.get("metadata_schema") or {}).get("config")
-            if isinstance(ms_raw, dict) and ms_raw:
-                p40_meta_schema = MetadataSchemaConfig.model_validate(ms_raw)
-            pm_raw = (p40_eff.get("payload_mapping") or {}).get("config")
-            if isinstance(pm_raw, dict) and pm_raw:
-                p40_payload_mapping = TargetPayloadMappingConfig.model_validate(pm_raw)
-        except Exception as exc:
-            blocking_issues.append(
-                {
-                    "code": "P40_FROZEN_CONFIG_INVALID",
-                    "message": f"Invalid P4.0 frozen integration config: {type(exc).__name__}",
-                }
-            )
+    reset_markers: list[str] = ["$RESET"]
+    try:
+        p40_meta_schema, p40_payload_mapping, reset_markers = _extract_p40_integration_contracts(
+            integration_cfg
+        )
+    except Exception as exc:
+        blocking_issues.append(
+            {
+                "code": "P40_FROZEN_CONFIG_INVALID",
+                "message": f"Invalid P4.0 frozen integration config: {type(exc).__name__}: {exc}",
+            }
+        )
     target_default_meta = (
         target_config.get("default_metadata", {})
         if isinstance(target_config.get("default_metadata"), dict)
@@ -490,12 +649,11 @@ def run_preflight(
 
         if tc.fixture_id:
             fx = db.get(Fixture, tc.fixture_id)
-            if fx is not None:
-                fx_caps = json.loads(fx.capabilities_json or "{}")
-                if fx_caps.get("manual_required") or not capabilities.supports_fixture_hooks:
-                    manual_fixture_cases.append(tc.external_case_key)
-                else:
-                    auto_fixture_cases.append(tc.external_case_key)
+            fx_cls, _fx_reason = _classify_fixture_admission(fx, capabilities)
+            if fx_cls == "manual_required":
+                manual_fixture_cases.append(tc.external_case_key)
+            elif fx_cls == "setup_pending":
+                auto_fixture_cases.append(tc.external_case_key)
 
         persona_attrs = dict(default_persona_attrs)
         if tc.persona_id:
@@ -529,10 +687,7 @@ def run_preflight(
                 else {"text": str(resolved.resolved_payload)}
             )
             preconds = json.loads(trn.preconditions_json or "{}")
-            case_turn_meta = {
-                **case_vars,
-                **(preconds.get("metadata", {}) if isinstance(preconds, dict) else {}),
-            }
+            case_turn_meta = _build_case_turn_metadata(case_vars, preconds)
             layered = resolve_layered_metadata(
                 target_default=target_default_meta,
                 dataset_metadata=ds_vars,
@@ -550,12 +705,15 @@ def run_preflight(
                     }
                 )
             if p40_payload_mapping is not None:
+                is_reset_turn = _turn_requests_session_reset(
+                    trn.turn_index, preconds, reset_markers
+                )
                 mapped = render_target_payload_dry_preview(
                     p40_payload_mapping,
                     turn_input=resolved_payload,
                     resolved_metadata=layered.request_metadata,
                     variables={**ds_vars, **case_vars, **persona_attrs},
-                    session_policy="new_session" if trn.turn_index == 1 else "continue_session",
+                    session_policy="new_session" if is_reset_turn else "continue_session",
                     conversation_key=tc.external_case_key,
                     turn_index=trn.turn_index,
                 )
@@ -905,7 +1063,26 @@ def create_run_from_preflight(
 
     total_cases = 0
     total_turns = 0
+    auto_fixture_case_instances = 0
     first_turn_ids: list[str] = []
+    turn_session_overrides: dict[str, str] = {}
+
+    try:
+        p40_meta_schema, p40_payload_mapping, reset_markers = _extract_p40_integration_contracts(
+            integration_cfg
+        )
+    except Exception as exc:
+        raise AppError(
+            status_code=400,
+            code="P40_FROZEN_CONFIG_INVALID",
+            message=f"Invalid P4.0 frozen integration config: {type(exc).__name__}: {exc}",
+        ) from exc
+
+    target_default_meta = (
+        target_config.get("default_metadata", {})
+        if isinstance(target_config.get("default_metadata"), dict)
+        else {}
+    )
 
     for repeat_idx in range(1, policy.repeats + 1):
         for tc in cases:
@@ -924,16 +1101,16 @@ def create_run_from_preflight(
             fixture_status = "not_required"
             if tc.fixture_id:
                 fx = db.get(Fixture, tc.fixture_id)
-                if fx is not None:
-                    fx_caps = json.loads(fx.capabilities_json or "{}")
-                    if fx_caps.get("manual_required") or not capabilities.supports_fixture_hooks:
-                        fixture_status = (
-                            "manual_acknowledged"
-                            if policy.manual_fixture_acknowledged
-                            else "manual_required"
-                        )
-                    else:
-                        fixture_status = "setup_pending"
+                fx_cls, _fx_reason = _classify_fixture_admission(fx, capabilities)
+                if fx_cls == "manual_required":
+                    fixture_status = (
+                        "manual_acknowledged"
+                        if policy.manual_fixture_acknowledged
+                        else "manual_required"
+                    )
+                elif fx_cls == "setup_pending":
+                    fixture_status = "setup_pending"
+                    auto_fixture_case_instances += 1
 
             ce_id = str(uuid.uuid4())
             session_id = make_isolated_session_id(
@@ -962,30 +1139,7 @@ def create_run_from_preflight(
                 if p is not None:
                     persona_attrs.update(json.loads(p.attributes_json or "{}"))
             case_vars = json.loads(tc.variables_json or "{}")
-            p40_meta_schema: MetadataSchemaConfig | None = None
-            p40_payload_mapping: TargetPayloadMappingConfig | None = None
-            if integration_cfg and integration_cfg.frozen_snapshot_json:
-                try:
-                    frozen_p40 = json.loads(integration_cfg.frozen_snapshot_json)
-                    p40_eff = frozen_p40.get("frozen_integration_prep") or frozen_p40
-                    ms_raw = (p40_eff.get("metadata_schema") or {}).get("config")
-                    if isinstance(ms_raw, dict) and ms_raw:
-                        p40_meta_schema = MetadataSchemaConfig.model_validate(ms_raw)
-                    pm_raw = (p40_eff.get("payload_mapping") or {}).get("config")
-                    if isinstance(pm_raw, dict) and pm_raw:
-                        p40_payload_mapping = TargetPayloadMappingConfig.model_validate(pm_raw)
-                except Exception as exc:
-                    raise AppError(
-                        status_code=400,
-                        code="P40_FROZEN_CONFIG_INVALID",
-                        message=f"Invalid P4.0 frozen integration config: {type(exc).__name__}",
-                    ) from exc
-
-            target_default_meta = (
-                target_config.get("default_metadata", {})
-                if isinstance(target_config.get("default_metadata"), dict)
-                else {}
-            )
+            current_session_id = session_id
 
             for trn in turns:
                 raw_in = json.loads(trn.input_payload_json or "{}")
@@ -1002,10 +1156,20 @@ def create_run_from_preflight(
                     else {"text": str(resolved.resolved_payload)}
                 )
                 preconds = json.loads(trn.preconditions_json or "{}")
-                case_turn_meta = {
-                    **case_vars,
-                    **(preconds.get("metadata", {}) if isinstance(preconds, dict) else {}),
-                }
+                is_reset_turn = _turn_requests_session_reset(
+                    trn.turn_index, preconds, reset_markers
+                )
+                te_id = str(uuid.uuid4())
+                if trn.turn_index > 1 and is_reset_turn:
+                    current_session_id = make_isolated_session_id(
+                        run_id=run.id,
+                        case_exec_id=f"{ce_id[:6]}t{trn.turn_index}",
+                        repeat_index=repeat_idx,
+                    )
+                if current_session_id != session_id:
+                    turn_session_overrides[te_id] = current_session_id
+
+                case_turn_meta = _build_case_turn_metadata(case_vars, preconds)
                 layered = resolve_layered_metadata(
                     target_default=target_default_meta,
                     dataset_metadata=ds_vars,
@@ -1018,6 +1182,7 @@ def create_run_from_preflight(
                         code="P40_METADATA_VALIDATION_FAILED",
                         message=layered.issues[0].message,
                     )
+                # Pure user/layered metadata only; never inject internal flags here (M02)
                 req_meta = layered.request_metadata
                 if p40_payload_mapping is not None:
                     mapped = render_target_payload_dry_preview(
@@ -1025,7 +1190,7 @@ def create_run_from_preflight(
                         turn_input=resolved_payload,
                         resolved_metadata=req_meta,
                         variables={**ds_vars, **case_vars, **persona_attrs},
-                        session_policy="new_session" if trn.turn_index == 1 else "continue_session",
+                        session_policy="new_session" if is_reset_turn else "continue_session",
                         conversation_key=ce.conversation_key,
                         turn_index=trn.turn_index,
                     )
@@ -1035,23 +1200,21 @@ def create_run_from_preflight(
                             code="P40_PAYLOAD_MAPPING_FAILED",
                             message=mapped.issues[0].message,
                         )
-                    if mapped.rendered_payload:
-                        # Replace dry-run session placeholder with the real isolated session_id
-                        mapped_json = json.dumps(mapped.rendered_payload, default=str)
-                        mapped_json = mapped_json.replace(
-                            f"{{{{DRY_RUN_SESSION_NEW:{ce.conversation_key}}}}}", session_id
-                        ).replace(
-                            f"{{{{DRY_RUN_SESSION_CONTINUE:{ce.conversation_key}}}}}", session_id
-                        )
-                        resolved_payload = json.loads(mapped_json)
-                        req_meta = {**req_meta, "_payload_compiled_by_p40": True}
-                te_id = str(uuid.uuid4())
+                    # Preserve valid empty compiled payload `{}` (M02, IA412-03)!
+                    mapped_json = json.dumps(mapped.rendered_payload, default=str)
+                    mapped_json = mapped_json.replace(
+                        f"{{{{DRY_RUN_SESSION_NEW:{ce.conversation_key}}}}}", current_session_id
+                    ).replace(
+                        f"{{{{DRY_RUN_SESSION_CONTINUE:{ce.conversation_key}}}}}",
+                        current_session_id,
+                    )
+                    resolved_payload = json.loads(mapped_json)
                 idem_key = f"idem_{run.id[:8]}_{ce_id[:8]}_t{trn.turn_index}"
                 req_fp = canonical_json_hash(
                     {
                         "resolved_input": resolved_payload,
                         "request_metadata": req_meta,
-                        "session_id": session_id,
+                        "session_id": current_session_id,
                         "target_version_id": tv.id if tv else None,
                     }
                 )
@@ -1079,10 +1242,24 @@ def create_run_from_preflight(
                 if trn.turn_index == 1:
                     first_turn_ids.append(te_id)
 
+    # Persist trusted internal compiled-state strictly inside immutable config_snapshot (M02)
+    config_snapshot["compiled_execution_contract"] = {
+        "payload_compiled_by_p40": p40_payload_mapping is not None,
+        "metadata_schema_applied": p40_meta_schema is not None,
+        "reset_markers": reset_markers,
+        "turn_session_overrides": turn_session_overrides,
+    }
+    snapshot_hash = canonical_json_hash(config_snapshot)
+    run.config_snapshot_json = json.dumps(config_snapshot, sort_keys=True, default=str)
+    run.snapshot_hash = snapshot_hash
+
     run.total_cases = total_cases
     run.total_turns = total_turns
 
-    estimated_max_requests = total_turns * (1 + policy.max_safe_retries)
+    # Reconcile default request cap with run_preflight (includes auto fixture hooks — M03)
+    estimated_max_requests = total_turns * (1 + policy.max_safe_retries) + (
+        auto_fixture_case_instances * 2
+    )
     effective_max_requests = (
         policy.max_requests if policy.max_requests is not None else max(1, estimated_max_requests)
     )
@@ -1206,8 +1383,10 @@ def control_run(
                 if trn.status in {"pending", "queued", "retry_wait"}:
                     prev_ok = idx == 0 or turns[idx - 1].status == "completed"
                     if prev_ok:
-                        trn.status = "queued"
-                        trn.updated_at = now
+                        # Preserve retry_wait & durable retry deadline across pause/resume (M01)
+                        if trn.status == "pending":
+                            trn.status = "queued"
+                            trn.updated_at = now
                         enqueue_outbox_turn(
                             db,
                             run_id=run.id,
@@ -1234,7 +1413,7 @@ def control_run(
             trn.completed_at = now
             trn.updated_at = now
             cancelled_count += 1
-        run.cancelled_turns += cancelled_count
+        db.flush()
         pending_cases = (
             db.execute(
                 select(CaseExecution).where(
@@ -1258,9 +1437,8 @@ def control_run(
                 > 0
             )
             if not has_inflight:
-                ce.status = "cancelled"
-                ce.completed_at = now
-                ce.updated_at = now
+                _recompute_case_and_run_completion(db, run=run, ce=ce)
+        _recompute_run_counters(db, run)
 
     append_run_event(
         db,
@@ -1448,8 +1626,9 @@ def claim_turn_lease_detailed(
     *,
     turn_execution_id: str,
     worker_id: str,
+    now_override: datetime | None = None,
 ) -> ClaimLeaseOutcome:
-    """Atomically claim lease + concurrency + request + budget reservation (L02, R01-R03)."""
+    """Atomically claim lease + concurrency + request + budget reservation (L02, R01-R03, M01)."""
     te_probe = db.get(TurnExecution, turn_execution_id)
     if te_probe is None:
         return ClaimLeaseOutcome(status="not_claimable", reason="turn_not_found")
@@ -1468,12 +1647,26 @@ def claim_turn_lease_detailed(
     if te.status not in {"pending", "queued", "retry_wait"}:
         return ClaimLeaseOutcome(status="not_claimable", reason=f"turn_status_{te.status}")
 
-    # Durable exponential backoff check on retry_wait turns (H03, H-AC07)
-    if te.status == "retry_wait" and te.attempt_count > 0:
-        backoff_sec = min(10.0, 0.25 * (2 ** max(0, int(te.attempt_count) - 1)))
-        upd = _as_utc(te.updated_at)
-        if upd is not None and _utcnow() < upd + timedelta(seconds=backoff_sec):
-            return ClaimLeaseOutcome(status="saturated", reason="retry_backoff_pending")
+    now_check = now_override or _utcnow()
+
+    # Durable exponential backoff check preserved across pause/resume/stale recovery (M01)
+    if te.status == "retry_wait" or te.attempt_count > 0:
+        latest_att = db.execute(
+            select(TurnAttempt)
+            .where(TurnAttempt.turn_execution_id == te.id)
+            .order_by(TurnAttempt.attempt_no.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        if latest_att is not None and latest_att.outcome == "transient_error":
+            backoff_sec = compute_retry_backoff_sec(int(latest_att.attempt_no))
+            att_fin = _as_utc(latest_att.finished_at)
+            if att_fin is not None and now_check < att_fin + timedelta(seconds=backoff_sec):
+                return ClaimLeaseOutcome(status="saturated", reason="retry_backoff_pending")
+        elif te.status == "retry_wait" and te.attempt_count > 0:
+            backoff_sec = compute_retry_backoff_sec(int(te.attempt_count))
+            upd = _as_utc(te.updated_at)
+            if upd is not None and now_check < upd + timedelta(seconds=backoff_sec):
+                return ClaimLeaseOutcome(status="saturated", reason="retry_backoff_pending")
 
     # Strict turn sequential invariant (R06, P41-AC08)
     if te.turn_index > 1:
@@ -1593,6 +1786,18 @@ def claim_turn_lease_detailed(
     )
     db.commit()
 
+    compiled_contract = snap.get("compiled_execution_contract") or {}
+    session_overrides = (
+        compiled_contract.get("turn_session_overrides")
+        if isinstance(compiled_contract, dict)
+        else None
+    )
+    effective_session_id = (
+        str(session_overrides[te.id])
+        if isinstance(session_overrides, dict) and te.id in session_overrides
+        else ce.session_id
+    )
+
     lease = ClaimedTurnLease(
         run_id=run.id,
         project_id=run.project_id,
@@ -1601,7 +1806,7 @@ def claim_turn_lease_detailed(
         turn_index=te.turn_index,
         lease_epoch=te.lease_epoch,
         worker_id=worker_id,
-        session_id=ce.session_id,
+        session_id=effective_session_id,
         idempotency_key=te.idempotency_key,
         resolved_input=json.loads(te.resolved_input_json or "{}"),
         request_metadata=json.loads(te.request_metadata_json or "{}"),
@@ -1643,16 +1848,18 @@ def mark_turn_running(
     lease_epoch: int,
     now_override: datetime | None = None,
 ) -> None:
-    """Verify monotonic fence, post-lock expiry & run lifecycle before invocation (H02, H03)."""
+    """Verify monotonic fence, post-lock expiry & run lifecycle before invocation (H02/M01)."""
     te_probe = db.get(TurnExecution, turn_execution_id)
     if te_probe is None:
         raise StaleLeaseFenceError("Turn execution missing.")
+    # Deterministic lock order: Run -> RunBudgetLedger -> CaseExecution -> TurnExecution
     run = _lock_row(db, Run, Run.id, te_probe.run_id)
     ledger = _lock_row(db, RunBudgetLedger, RunBudgetLedger.run_id, te_probe.run_id)
+    ce = _lock_row(db, CaseExecution, CaseExecution.id, te_probe.case_execution_id)
     te = _lock_row(db, TurnExecution, TurnExecution.id, turn_execution_id)
     # Capture current time STRICTLY AFTER acquiring row locks to defeat lock-wait races (H02)
     now = now_override or _utcnow()
-    if run is None or ledger is None or te is None:
+    if run is None or ledger is None or ce is None or te is None:
         raise StaleLeaseFenceError("Execution entities missing.")
     exp = _as_utc(te.lease_expires_at)
     if (
@@ -1664,7 +1871,7 @@ def mark_turn_running(
     ):
         raise StaleLeaseFenceError("Stale or expired lease fence rejected before invocation.")
 
-    # Lifecycle admission guard after lease before send (R03)
+    # Lifecycle admission guard after lease before send (R03, M01)
     if run.status != "running":
         snap = json.loads(run.config_snapshot_json or "{}")
         unit_cost_raw = snap.get("unit_cost_usd")
@@ -1682,10 +1889,51 @@ def mark_turn_running(
         if run.status == "cancelled":
             te.status = "cancelled"
             te.completed_at = now
-            run.cancelled_turns += 1
+            te.updated_at = now
+            # Also cancel any remaining non-terminal turns of this case so no orphan survives
+            rem_turns = (
+                db.execute(
+                    select(TurnExecution).where(
+                        TurnExecution.case_execution_id == ce.id,
+                        TurnExecution.status.notin_(list(TERMINAL_TURN_STATUSES)),
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for rt in rem_turns:
+                rt.status = "cancelled"
+                rt.completed_at = now
+                rt.updated_at = now
+            db.flush()
+            _recompute_case_and_run_completion(db, run=run, ce=ce)
+            append_run_event(
+                db,
+                run_id=run.id,
+                event_type="turn_cancelled",
+                payload={
+                    "turn_execution_id": te.id,
+                    "case_execution_id": ce.id,
+                    "reason": "cancelled_before_send",
+                },
+                run_locked=run,
+            )
         else:
-            te.status = "queued"
-        te.updated_at = now
+            # Preserve retry_wait if this turn had prior transient attempts; else queued
+            prior_att = db.execute(
+                select(TurnAttempt)
+                .where(TurnAttempt.turn_execution_id == te.id)
+                .order_by(TurnAttempt.attempt_no.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+            te.status = (
+                "retry_wait"
+                if (
+                    prior_att is not None and prior_att.outcome in {"transient_error", "lease_lost"}
+                )
+                else "queued"
+            )
+            te.updated_at = now
         db.commit()
         raise LifecycleAdmissionBlockedError(
             f"Run transitioned to '{run.status}' before target invocation; released lease cleanly."
@@ -1796,6 +2044,43 @@ def record_fixture_hook_outcome(
     return ce.fixture_status
 
 
+def record_fixture_hook_skipped(
+    db: Session,
+    *,
+    run_id: str,
+    case_execution_id: str,
+    phase: Literal["setup", "teardown"],
+    reason_code: str,
+    uncertain: bool = False,
+) -> str:
+    """Persist durable skipped/uncertain fixture status & event — never silently skip (M03)."""
+    run = _lock_row(db, Run, Run.id, run_id)
+    ce = _lock_row(db, CaseExecution, CaseExecution.id, case_execution_id)
+    if run is None or ce is None:
+        return "not_required"
+    now = _utcnow()
+    if uncertain:
+        ce.fixture_status = "fixture_uncertain"
+        ev_type = f"fixture_{phase}_uncertain"
+    else:
+        ce.fixture_status = "setup_skipped" if phase == "setup" else "teardown_skipped"
+        ev_type = f"fixture_{phase}_skipped"
+    ce.updated_at = now
+    append_run_event(
+        db,
+        run_id=run.id,
+        event_type=ev_type,
+        payload={
+            "case_execution_id": ce.id,
+            "fixture_status": ce.fixture_status,
+            "error_code": reason_code,
+        },
+        run_locked=run,
+    )
+    db.commit()
+    return ce.fixture_status
+
+
 def _block_turn_and_dependents(
     db: Session,
     *,
@@ -1849,7 +2134,6 @@ def _recompute_case_and_run_completion(
         .all()
     )
     if all(t.status in TERMINAL_TURN_STATUSES for t in turns):
-        was_terminal = ce.status in TERMINAL_CASE_STATUSES
         statuses = {t.status for t in turns}
         if "uncertain" in statuses:
             ce.status = "uncertain"
@@ -1863,9 +2147,9 @@ def _recompute_case_and_run_completion(
             ce.status = "completed"
         ce.completed_at = ce.completed_at or now
         ce.updated_at = now
-        if not was_terminal:
-            run.completed_cases += 1
         db.flush()
+
+    _recompute_run_counters(db, run)
 
     # Check if all cases in the run are terminal
     if run.status not in TERMINAL_RUN_STATUSES and run.total_cases > 0:
@@ -2123,6 +2407,26 @@ def commit_turn_outcome(
         elif outcome == "cancelled":
             run.cancelled_turns += 1
 
+        # If run was cancelled while this turn was in flight, ensure no pending turns remain on ce
+        db.flush()
+        if run.status == "cancelled":
+            rem_turns = (
+                db.execute(
+                    select(TurnExecution).where(
+                        TurnExecution.case_execution_id == ce.id,
+                        TurnExecution.id != te.id,
+                        TurnExecution.status.notin_(list(TERMINAL_TURN_STATUSES)),
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for rt in rem_turns:
+                rt.status = "cancelled"
+                rt.completed_at = finished_at
+                rt.updated_at = finished_at
+            db.flush()
+
         _recompute_case_and_run_completion(db, run=run, ce=ce)
 
     ev = append_run_event(
@@ -2196,6 +2500,13 @@ def sweep_stale_leases(
 
         was_in_flight = te.status == "running"
         ledger.active_concurrency = max(0, int(ledger.active_concurrency) - 1)
+        if not was_in_flight:
+            # Crashed in `leased` before send: release unused request & attempt slot (M01)
+            ledger.reserved_requests = max(0, int(ledger.reserved_requests) - 1)
+            te.attempt_count = max(0, int(te.attempt_count) - 1)
+        else:
+            # Crashed in `running`: request reservation was consumed
+            ledger.completed_requests += 1
         if unit_cost is not None:
             ledger.reserved_execution_usd = max(
                 Decimal("0"), ledger.reserved_execution_usd - unit_cost
@@ -2240,6 +2551,37 @@ def sweep_stale_leases(
                 run_locked=run,
             )
             marked_uncertain += 1
+        elif run.status == "cancelled":
+            te.status = "cancelled"
+            te.completed_at = now
+            rem_turns = (
+                db.execute(
+                    select(TurnExecution).where(
+                        TurnExecution.case_execution_id == ce.id,
+                        TurnExecution.status.notin_(list(TERMINAL_TURN_STATUSES)),
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for rt in rem_turns:
+                rt.status = "cancelled"
+                rt.completed_at = now
+                rt.updated_at = now
+            db.flush()
+            _recompute_case_and_run_completion(db, run=run, ce=ce)
+            append_run_event(
+                db,
+                run_id=run.id,
+                event_type="turn_cancelled",
+                payload={
+                    "turn_execution_id": te.id,
+                    "new_lease_epoch": te.lease_epoch,
+                    "reason": "stale_lease_on_cancelled_run",
+                },
+                run_locked=run,
+            )
+            recovered += 1
         elif te.attempt_count >= run.max_safe_retries + 1:
             # Enforce bounded retry limit on recovery (R03, IA410-03)
             te.status = "error"
@@ -2269,25 +2611,20 @@ def sweep_stale_leases(
                 },
                 run_locked=run,
             )
-        elif run.status == "cancelled":
-            te.status = "cancelled"
-            te.completed_at = now
-            run.cancelled_turns += 1
-            _recompute_case_and_run_completion(db, run=run, ce=ce)
-            append_run_event(
-                db,
-                run_id=run.id,
-                event_type="turn_cancelled",
-                payload={
-                    "turn_execution_id": te.id,
-                    "new_lease_epoch": te.lease_epoch,
-                    "reason": "stale_lease_on_cancelled_run",
-                },
-                run_locked=run,
-            )
-            recovered += 1
         else:
-            te.status = "queued"
+            # Preserve retry_wait if prior transient_error exists; else re-queue immediately
+            has_transient = (
+                db.execute(
+                    select(TurnAttempt.id)
+                    .where(
+                        TurnAttempt.turn_execution_id == te.id,
+                        TurnAttempt.outcome == "transient_error",
+                    )
+                    .limit(1)
+                ).scalar_one_or_none()
+                is not None
+            )
+            te.status = "retry_wait" if (not was_in_flight and has_transient) else "queued"
             if run.status == "running":
                 enqueue_outbox_turn(
                     db,

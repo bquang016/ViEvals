@@ -358,13 +358,23 @@ def main() -> int:
             child_pid_file = Path(tmpdir) / "dramatiq_child.pid"
             worker_env["VIEVALS_CHILD_PID_FILE"] = str(child_pid_file)
 
-            def _hard_kill_worker(proc: subprocess.Popen[str]) -> None:
+            def _hard_kill_worker(
+                proc: subprocess.Popen[str], extra_pids: list[int] | None = None
+            ) -> None:
+                # Directly terminate grandchild Dramatiq worker PIDs (from lease_owner),
+                # child supervisor PID, and parent worker/main.py process.
+                pids_to_kill: set[int] = set(extra_pids or [])
                 if child_pid_file.exists():
                     try:
-                        cpid = int(child_pid_file.read_text(encoding="utf-8").strip())
-                        os.kill(cpid, signal.SIGTERM)
-                    except (OSError, ValueError):
+                        pids_to_kill.add(int(child_pid_file.read_text(encoding="utf-8").strip()))
+                    except ValueError:
                         pass
+                for pid in pids_to_kill:
+                    if pid > 0 and pid != os.getpid():
+                        try:
+                            os.kill(pid, signal.SIGTERM)
+                        except OSError:
+                            pass
                 proc.kill()
                 try:
                     proc.wait(timeout=5)
@@ -542,18 +552,24 @@ def main() -> int:
                 # Simulate published_at set then Redis loses all queued messages!
                 relay_outbox_events(db, dispatch_fn=lambda _q, _p: None, run_id=r_lost_id)
                 r_client.flushall()
+            t_lost_start = time.perf_counter()
             # Do NOT call reconcile from harness — worker/main.py recovers autonomously (H-AC01/02)
             _wait_run_terminal_autonomous(sf, r_lost_id, timeout_sec=60.0)
+            dur_lost = time.perf_counter() - t_lost_start
             report["ia411_01_autonomous_redis_loss_recovery"] = {
                 "harness_called_reconciler": False,
+                "actual_recovery_elapsed_sec": round(dur_lost, 3),
                 "metrics": _collect_run_metrics(
-                    sf, r_lost_id, 1.0, "autonomous_redis_loss_recovery"
+                    sf, r_lost_id, dur_lost, "autonomous_redis_loss_recovery"
                 ),
             }
             assert (
                 report["ia411_01_autonomous_redis_loss_recovery"]["metrics"]["completed_turns"] == 6
             )
-            print("[STEP 4/6] Autonomous Redis FLUSHALL recovery verified", flush=True)
+            print(
+                f"[STEP 4/6] Autonomous Redis FLUSHALL recovery verified in {dur_lost:.2f}s",
+                flush=True,
+            )
 
             # 5. IA410-02 Real PG16 concurrent claim race & active heartbeat on long request
             s_race = _seed_dataset(
@@ -674,12 +690,12 @@ def main() -> int:
                 flush=True,
             )
 
-            # 6. H-AC05: Abrupt OS worker process kill -> fresh worker/main.py recovers autonomously
+            # 6. M05 / IA412-01: Abrupt OS worker kill WITH before/after PG16 in-flight proof
             s_kill = _seed_dataset(
                 sf,
                 num_cases=2,
                 turns_per_case=1,
-                extra_cfg={"_simulated_latency_ms": 2500},
+                extra_cfg={"_simulated_latency_ms": 3500},
             )
             pol_kill = ExecutionPolicyConfig(
                 concurrency_limit=2,
@@ -687,6 +703,7 @@ def main() -> int:
                 lease_heartbeat_sec=1,
                 max_safe_retries=2,
             )
+            t_kill_run_start = time.perf_counter()
             with sf() as db:
                 pf_k = run_preflight(
                     db,
@@ -716,10 +733,73 @@ def main() -> int:
                 )
                 r_kill_id = r_kill.id
                 relay_outbox_events(db, dispatch_fn=dispatch_outbox_to_dramatiq, run_id=r_kill_id)
-            # Wait briefly so worker claims and enters running state, then hard-kill worker + child
-            time.sleep(1.0)
-            print(f"[STEP 6/6] Hard-killing worker_proc pid={worker_proc.pid}", flush=True)
-            _hard_kill_worker(worker_proc)
+
+            # Poll PG16 BEFORE kill to prove active in-flight lease_owner, epoch & running status
+            before_kill_proof: dict[str, Any] | None = None
+            poll_deadline = time.perf_counter() + 20.0
+            while time.perf_counter() < poll_deadline:
+                with sf() as db:
+                    inflight_turns = (
+                        db.execute(
+                            select(TurnExecution).where(
+                                TurnExecution.run_id == r_kill_id,
+                                TurnExecution.status == "running",
+                                TurnExecution.lease_owner.is_not(None),
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    if inflight_turns:
+                        cpid_val: int | None = None
+                        if child_pid_file.exists():
+                            try:
+                                cpid_val = int(child_pid_file.read_text(encoding="utf-8").strip())
+                            except ValueError:
+                                cpid_val = None
+                        before_kill_proof = {
+                            "observed_at_utc": _utcnow().isoformat(),
+                            "worker_pid": worker_proc.pid,
+                            "child_dramatiq_pid": cpid_val,
+                            "in_flight_turns": [
+                                {
+                                    "turn_id": t.id,
+                                    "status": t.status,
+                                    "lease_owner": t.lease_owner,
+                                    "lease_epoch": int(t.lease_epoch),
+                                    "lease_expires_at": (
+                                        t.lease_expires_at.isoformat()
+                                        if t.lease_expires_at
+                                        else None
+                                    ),
+                                    "attempt_count": int(t.attempt_count),
+                                }
+                                for t in inflight_turns
+                            ],
+                        }
+                        break
+                time.sleep(0.1)
+            assert before_kill_proof is not None, (
+                "Failed to observe active in-flight running turn in PG16 before killing worker."
+            )
+            killed_at_utc = _utcnow().isoformat()
+            # Extract exact OS PIDs of active in-flight Dramatiq worker processes from lease_owner
+            in_flight_worker_pids: list[int] = []
+            for item in before_kill_proof["in_flight_turns"]:
+                owner_str = str(item.get("lease_owner") or "")
+                parts = owner_str.rsplit("-", 2)
+                if len(parts) == 3 and parts[1].isdigit():
+                    in_flight_worker_pids.append(int(parts[1]))
+            before_kill_proof["in_flight_worker_os_pids"] = sorted(set(in_flight_worker_pids))
+            print(
+                f"[STEP 6/6] Verified active in-flight lease in PG16 "
+                f"(turns={len(before_kill_proof['in_flight_turns'])}, "
+                f"os_pids={before_kill_proof['in_flight_worker_os_pids']}); "
+                f"hard-killing worker_proc pid={worker_proc.pid}",
+                flush=True,
+            )
+            _hard_kill_worker(worker_proc, extra_pids=in_flight_worker_pids)
+            t_recover_start = time.perf_counter()
             # Spawn fresh worker/main.py process to autonomously sweep expired lease & finish run
             worker_proc = subprocess.Popen(  # noqa: S603
                 [sys.executable, "-m", "vieval_worker.main"],
@@ -731,15 +811,72 @@ def main() -> int:
             report["recovery_worker_pid"] = worker_proc.pid
             print(f"[STEP 6/6] Spawned recovery worker pid={worker_proc.pid}", flush=True)
             _wait_run_terminal_autonomous(sf, r_kill_id, timeout_sec=60.0)
-            kill_metrics = _collect_run_metrics(sf, r_kill_id, 1.0, "abrupt_worker_kill_recovery")
+            dur_recovery = time.perf_counter() - t_recover_start
+            dur_kill_total = time.perf_counter() - t_kill_run_start
+
+            with sf() as db:
+                final_kill_turns = (
+                    db.execute(
+                        select(TurnExecution)
+                        .where(TurnExecution.run_id == r_kill_id)
+                        .order_by(TurnExecution.id.asc())
+                    )
+                    .scalars()
+                    .all()
+                )
+                recovery_events = (
+                    db.execute(
+                        select(RunEvent)
+                        .where(
+                            RunEvent.run_id == r_kill_id,
+                            RunEvent.event_type == "turn_lease_recovered",
+                        )
+                        .order_by(RunEvent.run_event_seq.asc())
+                    )
+                    .scalars()
+                    .all()
+                )
+                after_recovery_turns = [
+                    {
+                        "turn_id": t.id,
+                        "status": t.status,
+                        "final_lease_epoch": int(t.lease_epoch),
+                        "stale_job_flag": bool(t.stale_job_flag),
+                        "attempt_count": int(t.attempt_count),
+                        "completed_at": t.completed_at.isoformat() if t.completed_at else None,
+                    }
+                    for t in final_kill_turns
+                ]
+
+            kill_metrics = _collect_run_metrics(
+                sf, r_kill_id, dur_kill_total, "abrupt_worker_kill_recovery"
+            )
             report["h_ac05_abrupt_worker_kill_recovery"] = {
                 "harness_called_reconciler": False,
+                "killed_at_utc": killed_at_utc,
+                "recovery_worker_pid": worker_proc.pid,
+                "actual_recovery_elapsed_sec": round(dur_recovery, 3),
+                "actual_total_elapsed_sec": round(dur_kill_total, 3),
+                "before_kill_in_flight_proof": before_kill_proof,
+                "after_recovery_turns": after_recovery_turns,
+                "turn_lease_recovered_event_count": len(recovery_events),
                 "metrics": kill_metrics,
             }
             assert kill_metrics["run_status"] == "completed"
             assert kill_metrics["completed_turns"] == 2
             assert kill_metrics["lost_committed_results"] == 0
-            print("[STEP 6/6] Abrupt worker kill recovery verified", flush=True)
+            before_by_id = {item["turn_id"]: item for item in before_kill_proof["in_flight_turns"]}
+            assert any(
+                t["turn_id"] in before_by_id
+                and t["final_lease_epoch"] > before_by_id[t["turn_id"]]["lease_epoch"]
+                and t["stale_job_flag"] is True
+                for t in after_recovery_turns
+            ), "Expected recovered in-flight turn to have incremented epoch & stale_job_flag=True."
+            print(
+                f"[STEP 6/6] Abrupt worker kill recovery verified in {dur_recovery:.2f}s "
+                f"(recovered_events={len(recovery_events)})",
+                flush=True,
+            )
 
             # Stop worker cleanly before TemporaryDirectory exits on Windows
             if worker_proc is not None:

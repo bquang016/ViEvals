@@ -17,6 +17,8 @@ class TargetInvocationResult(BaseModel):
     status_code: int | None = None
     response_text: str | None = None
     response_json: dict[str, Any] | None = None
+    raw_request_bytes: bytes | None = Field(default=None, exclude=True)
+    raw_response_bytes: bytes | None = Field(default=None, exclude=True)
     latency_ms: float = 0.0
     session_id: str | None = None
     normalized_trace: dict[str, Any] | None = None

@@ -10,7 +10,6 @@ import logging
 import os
 import socket
 import threading
-import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -33,6 +32,7 @@ from vieval_backend.execution_service import (
     mark_turn_running,
     reconcile_durable_execution,
     record_fixture_hook_outcome,
+    record_fixture_hook_skipped,
     relay_outbox_events,
     sweep_stale_leases,
 )
@@ -110,8 +110,8 @@ def _invoke_target_for_lease(
     settings: Settings,
     synthetic_executor: SyntheticTargetExecutor,
     http_client: httpx.AsyncClient | None = None,
-) -> tuple[TargetInvocationResult, bytes, bytes]:
-    """Invoke target safely (explicit synthetic zero-network or authorized local mock HTTPX)."""
+) -> tuple[TargetInvocationResult, bytes, bytes, dict[str, Any]]:
+    """Invoke target safely with truthful evidence provenance (M02, M04)."""
     target_snap = lease.config_snapshot.get("target_version") or {}
     adapter_type = str(target_snap.get("adapter_type", "rest"))
     target_cfg = dict(target_snap.get("config_non_secret") or {})
@@ -124,7 +124,9 @@ def _invoke_target_for_lease(
         "input": lease.resolved_input,
         "metadata": lease.request_metadata,
     }
-    raw_request_bytes = json.dumps(request_envelope, sort_keys=True, default=str).encode("utf-8")
+    normalized_request_bytes = json.dumps(request_envelope, sort_keys=True, default=str).encode(
+        "utf-8"
+    )
 
     if lease.run_mode == "live" and LIVE_EXECUTION_LOCKED_P41:
         return (
@@ -133,19 +135,27 @@ def _invoke_target_for_lease(
                 error_code="LIVE_EXECUTION_LOCKED",
                 error_message="Live execution is locked in Phase 4.1.",
             ),
-            raw_request_bytes,
+            normalized_request_bytes,
             b"",
+            {
+                "request_provenance": "normalized_reconstructed",
+                "response_provenance": "unavailable",
+                "raw_wire_request_available": False,
+                "raw_wire_response_available": False,
+            },
         )
 
-    # Respect P4.0 immutable compiled payload: never overwrite "metadata" at runtime (H04, H-AC09)
-    compiled_by_p40 = bool(lease.request_metadata.get("_payload_compiled_by_p40", False))
-    clean_meta = {
-        k: v for k, v in lease.request_metadata.items() if k != "_payload_compiled_by_p40"
-    }
+    # Read trusted internal compiled-state strictly from immutable config_snapshot (M02, IA412-03)
+    compiled_contract = lease.config_snapshot.get("compiled_execution_contract") or {}
+    compiled_by_p40 = (
+        bool(compiled_contract.get("payload_compiled_by_p40", False))
+        if isinstance(compiled_contract, dict)
+        else False
+    )
     outbound_payload = (
         dict(lease.resolved_input)
         if compiled_by_p40
-        else {**lease.resolved_input, "metadata": clean_meta}
+        else {**lease.resolved_input, "metadata": dict(lease.request_metadata)}
     )
 
     use_http_mock = bool(target_cfg.get("use_http_mock", False)) or http_client is not None
@@ -177,16 +187,43 @@ def _invoke_target_for_lease(
                 timeout_sec=lease.request_timeout_sec,
             )
         )
-        # Preserve raw text bytes verbatim when available; never synthesize raw JSON (H05, H-AC11)
-        if res.response_text is not None:
-            raw_resp = res.response_text.encode("utf-8")
+        # Truthful wire provenance: raw_wire ONLY when genuine wire bytes exist (M04, IA412-05)
+        if res.raw_request_bytes is not None:
+            req_bytes = res.raw_request_bytes
+            req_prov = "raw_wire"
+            raw_req_avail = True
+        else:
+            req_bytes = normalized_request_bytes
+            req_prov = "normalized_reconstructed"
+            raw_req_avail = False
+
+        if res.raw_response_bytes is not None:
+            raw_resp = res.raw_response_bytes
+            resp_prov = "raw_wire" if len(raw_resp) > 0 else "unavailable"
+            raw_resp_avail = len(raw_resp) > 0
         elif res.response_json is not None and res.error_code is None:
+            # Never pretend normalized JSON is raw wire bytes (M04)
             raw_resp = json.dumps(res.response_json, ensure_ascii=False).encode("utf-8")
+            resp_prov = "normalized_reconstructed"
+            raw_resp_avail = False
         else:
             raw_resp = b""
-        return res, raw_request_bytes, raw_resp
+            resp_prov = "unavailable"
+            raw_resp_avail = False
 
-    # Explicit configured synthetic target execution (zero name/field heuristics — R04)
+        return (
+            res,
+            req_bytes,
+            raw_resp,
+            {
+                "request_provenance": req_prov,
+                "response_provenance": resp_prov,
+                "raw_wire_request_available": raw_req_avail,
+                "raw_wire_response_available": raw_resp_avail,
+            },
+        )
+
+    # Explicit configured synthetic target execution (zero name/field heuristics — R04, M04)
     target_kind = _resolve_explicit_synthetic_kind(target_cfg)
     tpl = (
         target_cfg.get("input_template")
@@ -214,7 +251,19 @@ def _invoke_target_for_lease(
         simulated_latency_ms=sim_latency,
         fault_config=fault_cfg,
     )
-    return res, raw_request_bytes, raw_resp
+    resp_prov = "synthetic" if len(raw_resp) > 0 else "unavailable"
+    return (
+        res,
+        normalized_request_bytes,
+        raw_resp,
+        {
+            "request_provenance": "synthetic",
+            "response_provenance": resp_prov,
+            "raw_wire_request_available": False,
+            "raw_wire_response_available": False,
+            "synthetic_target_kind": target_kind,
+        },
+    )
 
 
 def _start_active_heartbeat(
@@ -304,26 +353,46 @@ def execute_turn_job(
     except StaleLeaseFenceError:
         return {"status": "stale_fence_before_send", "turn_execution_id": turn_execution_id}
 
-    # 2b. Capability-based fixture setup with budget admission & fencing BEFORE hook (H05, H-AC10)
+    # 2b. Capability-based fixture setup with budget admission & fencing BEFORE hook (M03, IA412-04)
     if lease.turn_index == 1 and lease.fixture_status == "setup_pending":
         fx_err: str | None
         with sf() as db:
             admitted, admit_err = admit_fixture_hook(db, lease=lease, phase="setup")
         if not admitted:
             ok, fx_err = False, admit_err or "FIXTURE_ADMISSION_DENIED"
-        else:
-            ok, fx_err = syn.run_fixture_hook(
-                phase="setup", session_id=lease.session_id, spec=lease.fixture_setup_spec
-            )
             with sf() as db:
-                record_fixture_hook_outcome(
+                record_fixture_hook_skipped(
                     db,
                     run_id=lease.run_id,
                     case_execution_id=lease.case_execution_id,
                     phase="setup",
-                    ok=ok,
-                    error_code=fx_err,
+                    reason_code=fx_err,
                 )
+        else:
+            try:
+                ok, fx_err = syn.run_fixture_hook(
+                    phase="setup", session_id=lease.session_id, spec=lease.fixture_setup_spec
+                )
+                with sf() as db:
+                    record_fixture_hook_outcome(
+                        db,
+                        run_id=lease.run_id,
+                        case_execution_id=lease.case_execution_id,
+                        phase="setup",
+                        ok=ok,
+                        error_code=fx_err,
+                    )
+            except Exception as exc:
+                ok, fx_err = False, f"FIXTURE_SETUP_UNCERTAIN:{type(exc).__name__}"
+                with sf() as db:
+                    record_fixture_hook_skipped(
+                        db,
+                        run_id=lease.run_id,
+                        case_execution_id=lease.case_execution_id,
+                        phase="setup",
+                        reason_code=fx_err,
+                        uncertain=True,
+                    )
         if not ok:
             now_ts = datetime.now(UTC)
             with sf() as db:
@@ -340,9 +409,16 @@ def execute_turn_job(
                     parse_status="not_applicable",
                     http_status=None,
                     latency_ms=0.0,
-                    usage_metadata=None,
+                    usage_metadata={
+                        "evidence_provenance": {
+                            "request_provenance": "unavailable",
+                            "response_provenance": "unavailable",
+                            "raw_wire_request_available": False,
+                            "raw_wire_response_available": False,
+                        }
+                    },
                     error_code=fx_err or "FIXTURE_SETUP_FAILED",
-                    error_message="Fixture setup failed; blocking dependent turns.",
+                    error_message="Fixture setup failed or denied; blocking dependent turns.",
                     started_at=now_ts,
                     finished_at=now_ts,
                 )
@@ -367,7 +443,7 @@ def execute_turn_job(
     req_corr_id = f"req_{uuid.uuid4().hex[:12]}"
     started_at = datetime.now(UTC)
     try:
-        inv_res, raw_req_bytes, raw_resp_bytes = _invoke_target_for_lease(
+        inv_res, raw_req_bytes, raw_resp_bytes, provenance_meta = _invoke_target_for_lease(
             lease=lease,
             settings=cfg,
             synthetic_executor=syn,
@@ -415,8 +491,6 @@ def execute_turn_job(
             attempt_outcome = "transient_error"
             err_code = inv_res.error_code
             err_msg = inv_res.error_message
-            if decision.backoff_sec > 0:
-                time.sleep(min(decision.backoff_sec, 0.25))
         elif decision.action == "uncertain":
             final_outcome = "uncertain"
             attempt_outcome = "timeout_unknown"
@@ -445,6 +519,9 @@ def execute_turn_job(
         trace_ref = parsed_body["trace_id"]
         trace_status = "captured_ref"
 
+    merged_usage: dict[str, Any] = dict(inv_res.usage_metadata or {})
+    merged_usage["evidence_provenance"] = provenance_meta
+
     # 5. Authoritative fenced commit (rejects stale/expired workers atomically — L02)
     try:
         with sf() as db:
@@ -461,7 +538,7 @@ def execute_turn_job(
                 parse_status=parse_status,
                 http_status=inv_res.status_code,
                 latency_ms=inv_res.latency_ms,
-                usage_metadata=inv_res.usage_metadata,
+                usage_metadata=merged_usage,
                 error_code=err_code,
                 error_message=err_msg,
                 started_at=started_at,
@@ -479,7 +556,7 @@ def execute_turn_job(
         )
         return {"status": "stale_fence_rejected", "turn_execution_id": turn_execution_id}
 
-    # 5b. Capability-based fixture teardown with budget admission (preserves committed result — H05)
+    # 5b. Capability-based fixture teardown with durable skipped/uncertain accounting (M03)
     if (
         lease.is_last_turn
         and final_outcome in {"completed", "error", "uncertain"}
@@ -489,20 +566,39 @@ def execute_turn_job(
         with sf() as db:
             td_admitted, td_admit_err = admit_fixture_hook(db, lease=lease, phase="teardown")
         if td_admitted:
-            td_ok, td_err = syn.run_fixture_hook(
-                phase="teardown", session_id=lease.session_id, spec=lease.fixture_teardown_spec
-            )
+            try:
+                td_ok, td_err = syn.run_fixture_hook(
+                    phase="teardown", session_id=lease.session_id, spec=lease.fixture_teardown_spec
+                )
+                with sf() as db:
+                    record_fixture_hook_outcome(
+                        db,
+                        run_id=lease.run_id,
+                        case_execution_id=lease.case_execution_id,
+                        phase="teardown",
+                        ok=td_ok,
+                        error_code=td_err,
+                    )
+            except Exception as exc:
+                with sf() as db:
+                    record_fixture_hook_skipped(
+                        db,
+                        run_id=lease.run_id,
+                        case_execution_id=lease.case_execution_id,
+                        phase="teardown",
+                        reason_code=f"FIXTURE_TEARDOWN_UNCERTAIN:{type(exc).__name__}",
+                        uncertain=True,
+                    )
+        else:
+            logger.warning("Fixture teardown skipped due to budget/fence: %s", td_admit_err)
             with sf() as db:
-                record_fixture_hook_outcome(
+                record_fixture_hook_skipped(
                     db,
                     run_id=lease.run_id,
                     case_execution_id=lease.case_execution_id,
                     phase="teardown",
-                    ok=td_ok,
-                    error_code=td_err,
+                    reason_code=td_admit_err or "FIXTURE_TEARDOWN_ADMISSION_DENIED",
                 )
-        else:
-            logger.warning("Fixture teardown skipped due to budget/fence: %s", td_admit_err)
 
     if fault_hook is not None:
         fault_hook("after_commit", lease)

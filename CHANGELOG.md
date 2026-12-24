@@ -2,6 +2,16 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 4.1 MVP-First Closeout (`IA412-01–IA412-06`)] - 2026-12-24 (`feature/phase-4.1-execution-engine`)
+
+### Fixed (`VIEVALS-P04.1-MVP-CLOSEOUT`, `M01–M06`)
+- **`M01` (`IA412-02`):** Sửa cancel before send (`mark_turn_running`) và in-flight drain (`commit_turn_outcome`) luôn chốt terminal `CaseExecution`, tính lại bộ đếm case/turn từ DB (`_recompute_run_counters`), đối soát `reserved_requests` khi sweep stale lease trước send, và bảo toàn durable retry deadline (`TurnAttempt.finished_at`) qua pause/resume/stale recovery.
+- **`M02` (`IA412-03`):** Đọc đúng cấu trúc P4.0 `frozen_snapshot_json` (`schema`/`mapping`) và fail-closed khi mapping sai; bảo toàn valid empty compiled payload `{}`; tách trusted internal compiled-state vào `config_snapshot["compiled_execution_contract"]` (loại bỏ marker khỏi user `request_metadata`); deep-merge nested metadata; hỗ trợ `$RESET` mở session cô lập mới và tiếp nối multi-turn cùng session khi không reset.
+- **`M03` (`IA412-04`):** Đồng bộ `effective_max_requests` giữa preflight và create (tính cả auto fixture hooks); chặn rõ ràng fixture yêu cầu autonomous recovery hoặc có side-effect không chắc chắn (`MANUAL_FIXTURE_ACK_REQUIRED`); ghi trạng thái bền vững `setup_skipped`/`teardown_skipped`/`fixture_uncertain` kèm `RunEvent` thay vì bỏ qua âm thầm; ghi nhận nợ kỹ thuật được phê duyệt cho advanced autonomous durable fixture recovery trong `docs/planning/ACCEPTANCE_CRITERIA.md`.
+- **`M04` (`IA412-05`):** Bắt `raw_request_bytes`/`raw_response_bytes` (`resp.content`) thật trong `RestTargetAdapter`/`LangflowTargetAdapter` và ghi `usage_metadata["evidence_provenance"]` phân biệt rõ `raw_wire` / `normalized_reconstructed` / `synthetic` / `unavailable`.
+- **`M05` (`IA412-01`, `IA412-06` — `L02`/`L03`):** Nâng cấp `scripts/verify_phase41_dramatiq_real_workers.py` đo thời gian thực (0 hằng số `1.0s`) và chụp bằng chứng PG16 in-flight `lease_owner`/`lease_epoch`/PID trước khi hard-kill worker; bổ sung Playwright E2E trình duyệt thật nối trực tiếp FastAPI + PG16 thật xác minh toàn bộ chuỗi sự kiện `1..N` qua SSE disconnect/reconnect.
+- **`M06`:** Bổ sung hướng dẫn Demo/UAT từng bước theo góc nhìn sản phẩm tại `docs/guides/PHASE_41_DEMO_UAT_GUIDE.md`.
+
 ## [Phase 4.1.1 Runtime Integrity Hotfix (`IA411-01–IA411-06`)] - 2026-12-24 (`feature/phase-4.1-execution-engine`)
 
 ### Fixed (`VIEVALS-P04.1.1-RUNTIME-INTEGRITY-HOTFIX`, `H01–H06`, `H-AC01–H-AC14`)

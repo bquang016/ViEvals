@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from typing import Any, Literal
@@ -514,16 +515,28 @@ class RestTargetAdapter(TargetAdapter):
         session_id: str,
     ) -> TargetInvocationResult:
         start = time.perf_counter()
+        wire_req_bytes = (
+            b""
+            if self._config.http_method == "GET"
+            else json.dumps(rendered_body, ensure_ascii=False).encode("utf-8")
+        )
         try:
             if self._config.http_method == "GET":
                 resp = await client.get(self._validated_url, headers=headers)
             else:
-                resp = await client.post(self._validated_url, json=rendered_body, headers=headers)
+                resp = await client.post(
+                    self._validated_url,
+                    content=wire_req_bytes,
+                    headers={"Content-Type": "application/json", **headers},
+                )
             latency_ms = (time.perf_counter() - start) * 1000.0
+            wire_resp_bytes = bytes(resp.content)
 
             if 300 <= resp.status_code < 400:
                 return TargetInvocationResult(
                     status_code=resp.status_code,
+                    raw_request_bytes=wire_req_bytes,
+                    raw_response_bytes=wire_resp_bytes,
                     latency_ms=latency_ms,
                     session_id=session_id,
                     error_code="REDIRECT_BLOCKED",
@@ -543,6 +556,8 @@ class RestTargetAdapter(TargetAdapter):
                     status_code=resp.status_code,
                     response_text=resp.text,
                     response_json=body_json,
+                    raw_request_bytes=wire_req_bytes,
+                    raw_response_bytes=wire_resp_bytes,
                     latency_ms=latency_ms,
                     session_id=session_id,
                     error_code=f"HTTP_{resp.status_code}",
@@ -567,6 +582,8 @@ class RestTargetAdapter(TargetAdapter):
                 status_code=resp.status_code,
                 response_text=str(extracted_text) if extracted_text is not None else resp.text,
                 response_json=body_json,
+                raw_request_bytes=wire_req_bytes,
+                raw_response_bytes=wire_resp_bytes,
                 latency_ms=latency_ms,
                 session_id=session_id,
                 normalized_trace=(extracted_trace if isinstance(extracted_trace, dict) else None),
@@ -744,13 +761,21 @@ class LangflowTargetAdapter(TargetAdapter):
         session_id: str,
     ) -> TargetInvocationResult:
         start = time.perf_counter()
+        wire_req_bytes = json.dumps(lf_body, ensure_ascii=False).encode("utf-8")
         try:
-            resp = await client.post(self._validated_url, json=lf_body, headers=headers)
+            resp = await client.post(
+                self._validated_url,
+                content=wire_req_bytes,
+                headers={"Content-Type": "application/json", **headers},
+            )
             latency_ms = (time.perf_counter() - start) * 1000.0
+            wire_resp_bytes = bytes(resp.content)
 
             if 300 <= resp.status_code < 400:
                 return TargetInvocationResult(
                     status_code=resp.status_code,
+                    raw_request_bytes=wire_req_bytes,
+                    raw_response_bytes=wire_resp_bytes,
                     latency_ms=latency_ms,
                     session_id=session_id,
                     error_code="REDIRECT_BLOCKED",
@@ -770,6 +795,8 @@ class LangflowTargetAdapter(TargetAdapter):
                     status_code=resp.status_code,
                     response_text=resp.text,
                     response_json=body_json,
+                    raw_request_bytes=wire_req_bytes,
+                    raw_response_bytes=wire_resp_bytes,
                     latency_ms=latency_ms,
                     session_id=session_id,
                     error_code=f"HTTP_{resp.status_code}",
@@ -792,6 +819,8 @@ class LangflowTargetAdapter(TargetAdapter):
                 status_code=resp.status_code,
                 response_text=text if text is not None else resp.text,
                 response_json=body_json,
+                raw_request_bytes=wire_req_bytes,
+                raw_response_bytes=wire_resp_bytes,
                 latency_ms=latency_ms,
                 session_id=returned_session,
                 normalized_trace=trace_logs,

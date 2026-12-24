@@ -94,10 +94,20 @@ FixtureStatus = Literal[
     "setup_pending",
     "setup_ok",
     "setup_failed",
+    "setup_skipped",
     "manual_required",
     "manual_acknowledged",
     "teardown_ok",
     "teardown_failed",
+    "teardown_skipped",
+    "fixture_uncertain",
+]
+EvidenceProvenance = Literal[
+    "raw_wire",
+    "normalized_reconstructed",
+    "synthetic",
+    "offline_imported",
+    "unavailable",
 ]
 ParseStatus = Literal["ok", "malformed_json", "empty", "unavailable", "not_applicable"]
 RerunScope = Literal["errors", "blocked", "uncertain", "selected", "all", "failed"]
@@ -235,6 +245,12 @@ _AMBIGUOUS_IN_FLIGHT_ERROR_CODES: frozenset[str] = frozenset(
 )
 
 
+def compute_retry_backoff_sec(attempt_no: int) -> float:
+    """Deterministic bounded exponential backoff for durable retry deadlines (M01, IA412-02)."""
+    retries_used = max(0, int(attempt_no) - 1)
+    return float(min(10.0, 0.25 * (2**retries_used)))
+
+
 def decide_execution_retry(
     *,
     error_code: str,
@@ -276,7 +292,7 @@ def decide_execution_retry(
 
     retries_used = max(0, attempt_no - 1)
     if retries_used < max_safe_retries:
-        backoff = min(10.0, 0.25 * (2**retries_used))
+        backoff = compute_retry_backoff_sec(attempt_no)
         return RetryDecision(
             action="retry",
             backoff_sec=backoff,
