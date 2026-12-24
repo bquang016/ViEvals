@@ -10418,14 +10418,14 @@
           "lease_duration_sec": {
             "type": "integer",
             "maximum": 600.0,
-            "minimum": 15.0,
+            "minimum": 2.0,
             "title": "Lease Duration Sec",
             "default": 90
           },
           "lease_heartbeat_sec": {
             "type": "integer",
             "maximum": 120.0,
-            "minimum": 2.0,
+            "minimum": 1.0,
             "title": "Lease Heartbeat Sec",
             "default": 10
           },
