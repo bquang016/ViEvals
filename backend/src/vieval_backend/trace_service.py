@@ -410,14 +410,114 @@ def _write_trace_poll_state(turn: TurnExecution, state: dict[str, Any]) -> None:
     turn.usage_metadata_json = json.dumps(meta, ensure_ascii=False, default=str)
 
 
+def _build_frozen_epoch_snapshots(
+    db: Session,
+    *,
+    run: Run,
+    connector_override_id: str | None = None,
+    profile_override_id: str | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """Freeze connector config & extraction profile snapshot for one collection epoch (F03)."""
+    run_snap = json.loads(run.config_snapshot_json or "{}")
+    trace_cfg_snap = run_snap.get("trace_config") if isinstance(run_snap, dict) else None
+
+    frozen_connector: dict[str, Any] | None = None
+    if connector_override_id:
+        conn_row = db.get(TraceConnector, connector_override_id)
+        if conn_row is None or conn_row.project_id != run.project_id:
+            raise AppError(
+                status_code=404,
+                code="TRACE_CONNECTOR_NOT_FOUND",
+                message="Trace connector not found in this project.",
+            )
+        cfg = TraceConnectorConfig.model_validate(json.loads(conn_row.config_json or "{}"))
+        if cfg.allow_live_calls and LIVE_TRACE_LOCKED_P42:
+            raise AppError(
+                status_code=400,
+                code="LIVE_TRACE_LOCKED_P42",
+                message="Live Langfuse/cloud trace calls are locked in Phase 4.2 ($0 policy).",
+            )
+        frozen_connector = {
+            "connector_id": conn_row.id,
+            "name": conn_row.name,
+            "connector_type": conn_row.connector_type,
+            "has_secret_ref": conn_row.secret_ref_id is not None,
+            "config": cfg.model_dump(mode="json"),
+        }
+    elif isinstance(trace_cfg_snap, dict) and isinstance(trace_cfg_snap.get("connector"), dict):
+        conn_node = trace_cfg_snap["connector"]
+        cfg = TraceConnectorConfig.model_validate(conn_node.get("config") or {})
+        if cfg.allow_live_calls and LIVE_TRACE_LOCKED_P42:
+            raise AppError(
+                status_code=400,
+                code="LIVE_TRACE_LOCKED_P42",
+                message="Live Langfuse/cloud trace calls are locked in Phase 4.2 ($0 policy).",
+            )
+        frozen_connector = {
+            "connector_id": conn_node.get("connector_id"),
+            "name": conn_node.get("name"),
+            "connector_type": conn_node.get("connector_type") or cfg.connector_type,
+            "has_secret_ref": bool(conn_node.get("has_secret_ref", False)),
+            "config": cfg.model_dump(mode="json"),
+        }
+
+    frozen_profile: dict[str, Any]
+    if profile_override_id:
+        prof_row = db.get(TraceExtractionProfile, profile_override_id)
+        if prof_row is None or prof_row.project_id != run.project_id:
+            raise AppError(
+                status_code=404,
+                code="TRACE_PROFILE_NOT_FOUND",
+                message="Trace extraction profile not found in this project.",
+            )
+        p_cfg = TraceExtractionProfileConfig.model_validate(
+            json.loads(prof_row.config_json or "{}")
+        )
+        frozen_profile = {
+            "profile_id": prof_row.id,
+            "profile_key": prof_row.profile_key,
+            "version_number": prof_row.version_number,
+            "name": prof_row.name,
+            "config_hash": prof_row.config_hash or compute_extraction_profile_hash(p_cfg),
+            "config": p_cfg.model_dump(mode="json"),
+        }
+    elif isinstance(trace_cfg_snap, dict) and isinstance(
+        trace_cfg_snap.get("extraction_profile"), dict
+    ):
+        prof_node = trace_cfg_snap["extraction_profile"]
+        p_cfg = TraceExtractionProfileConfig.model_validate(prof_node.get("config") or {})
+        frozen_profile = {
+            "profile_id": prof_node.get("profile_id"),
+            "profile_key": prof_node.get("profile_key"),
+            "version_number": prof_node.get("version_number"),
+            "name": prof_node.get("name"),
+            "config_hash": prof_node.get("config_hash") or compute_extraction_profile_hash(p_cfg),
+            "config": p_cfg.model_dump(mode="json"),
+        }
+    else:
+        default_prof = build_default_langfuse_extraction_profile()
+        frozen_profile = {
+            "profile_id": None,
+            "profile_key": "default_langfuse_preset",
+            "version_number": 1,
+            "name": "Default Langfuse Extraction Preset",
+            "config_hash": compute_extraction_profile_hash(default_prof),
+            "config": default_prof.model_dump(mode="json"),
+        }
+
+    return frozen_connector, frozen_profile
+
+
 def init_trace_poll_state(
     turn: TurnExecution,
     *,
     max_poll_attempts: int = 3,
     connector_override_id: str | None = None,
     profile_override_id: str | None = None,
+    frozen_connector_snapshot: dict[str, Any] | None = None,
+    frozen_profile_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Increment monotonic trace_job_epoch and persist frozen overrides & bounded attempt budget."""
+    """Increment monotonic trace_job_epoch and persist frozen epoch snapshots & budget (F03)."""
     prev = get_trace_poll_state(turn)
     new_epoch = int(prev.get("trace_job_epoch") or 0) + 1
     state = {
@@ -426,6 +526,8 @@ def init_trace_poll_state(
         "max_poll_attempts": max(1, min(10, int(max_poll_attempts))),
         "connector_override_id": connector_override_id,
         "profile_override_id": profile_override_id,
+        "frozen_connector_snapshot": frozen_connector_snapshot,
+        "frozen_profile_snapshot": frozen_profile_snapshot,
         "terminal": False,
         "updated_at": _utcnow().isoformat(),
     }
@@ -566,63 +668,57 @@ def collect_trace_for_turn(
                 "current_epoch": current_epoch,
             }
 
-    # Preserve frozen connector/profile overrides from durable state across restarts
+    # Preserve frozen connector/profile snapshots from durable epoch state across restarts (F03)
     eff_connector_override = connector_override_id or poll_state.get("connector_override_id")
     eff_profile_override = profile_override_id or poll_state.get("profile_override_id")
 
     run_snap = json.loads(run.config_snapshot_json or "{}")
-    trace_cfg_snap = run_snap.get("trace_config") if isinstance(run_snap, dict) else None
 
-    # Resolve connector config (override or frozen run snapshot)
+    frozen_conn_snap = (
+        poll_state.get("frozen_connector_snapshot")
+        if current_epoch > 0 and isinstance(poll_state.get("frozen_connector_snapshot"), dict)
+        else None
+    )
+    frozen_prof_snap = (
+        poll_state.get("frozen_profile_snapshot")
+        if current_epoch > 0 and isinstance(poll_state.get("frozen_profile_snapshot"), dict)
+        else None
+    )
+
+    if frozen_conn_snap is None or frozen_prof_snap is None:
+        resolved_conn, resolved_prof = _build_frozen_epoch_snapshots(
+            db,
+            run=run,
+            connector_override_id=eff_connector_override,
+            profile_override_id=eff_profile_override,
+        )
+        if frozen_conn_snap is None:
+            frozen_conn_snap = resolved_conn
+        if frozen_prof_snap is None:
+            frozen_prof_snap = resolved_prof
+
     connector_id: str | None = None
     connector_cfg: TraceConnectorConfig | None = None
-    if eff_connector_override:
-        conn_row = db.get(TraceConnector, eff_connector_override)
-        if conn_row is None or conn_row.project_id != run.project_id:
+    if isinstance(frozen_conn_snap, dict):
+        connector_id = frozen_conn_snap.get("connector_id")
+        connector_cfg = TraceConnectorConfig.model_validate(frozen_conn_snap.get("config") or {})
+        if connector_cfg.allow_live_calls and LIVE_TRACE_LOCKED_P42:
             raise AppError(
-                status_code=404,
-                code="TRACE_CONNECTOR_NOT_FOUND",
-                message="Trace connector not found in this project.",
+                status_code=400,
+                code="LIVE_TRACE_LOCKED_P42",
+                message="Live Langfuse/cloud trace calls are locked in Phase 4.2 ($0 policy).",
             )
-        connector_id = conn_row.id
-        connector_cfg = TraceConnectorConfig.model_validate(
-            json.loads(conn_row.config_json or "{}")
-        )
-    elif isinstance(trace_cfg_snap, dict) and isinstance(trace_cfg_snap.get("connector"), dict):
-        conn_node = trace_cfg_snap["connector"]
-        connector_id = conn_node.get("connector_id")
-        connector_cfg = TraceConnectorConfig.model_validate(conn_node.get("config") or {})
 
     if connector_cfg is None or connector_cfg.connector_type == "none":
         turn.trace_status = "not_configured"
         db.commit()
         return {"status": "not_configured", "turn_execution_id": turn_execution_id}
 
-    # Resolve extraction profile (override or frozen run snapshot or default preset)
-    profile_id: str | None = None
-    profile_cfg: TraceExtractionProfileConfig
-    if eff_profile_override:
-        prof_row = db.get(TraceExtractionProfile, eff_profile_override)
-        if prof_row is None or prof_row.project_id != run.project_id:
-            raise AppError(
-                status_code=404,
-                code="TRACE_PROFILE_NOT_FOUND",
-                message="Trace extraction profile not found in this project.",
-            )
-        profile_id = prof_row.id
-        profile_cfg = TraceExtractionProfileConfig.model_validate(
-            json.loads(prof_row.config_json or "{}")
-        )
-    elif isinstance(trace_cfg_snap, dict) and isinstance(
-        trace_cfg_snap.get("extraction_profile"), dict
-    ):
-        prof_node = trace_cfg_snap["extraction_profile"]
-        profile_id = prof_node.get("profile_id")
-        profile_cfg = TraceExtractionProfileConfig.model_validate(prof_node.get("config") or {})
-    else:
-        profile_cfg = build_default_langfuse_extraction_profile()
-
-    profile_hash = compute_extraction_profile_hash(profile_cfg)
+    profile_id: str | None = frozen_prof_snap.get("profile_id")
+    profile_cfg = TraceExtractionProfileConfig.model_validate(frozen_prof_snap.get("config") or {})
+    profile_hash = str(
+        frozen_prof_snap.get("config_hash") or compute_extraction_profile_hash(profile_cfg)
+    )
 
     # Fetch latest TurnAttempt for strict request_correlation_id & attempt_no
     latest_attempt = db.execute(
@@ -657,15 +753,22 @@ def collect_trace_for_turn(
             )
         )
 
-    # Authoritative durable attempt counter (survives worker restart / Redis loss — IA420-04)
+    # Authoritative durable attempt counter (survives worker restart / Redis loss — IA420-04, F03)
     if current_epoch == 0:
         poll_state = init_trace_poll_state(
             turn,
             max_poll_attempts=connector_cfg.max_poll_attempts,
             connector_override_id=eff_connector_override,
             profile_override_id=eff_profile_override,
+            frozen_connector_snapshot=frozen_conn_snap,
+            frozen_profile_snapshot=frozen_prof_snap,
         )
         current_epoch = int(poll_state["trace_job_epoch"])
+    else:
+        if not isinstance(poll_state.get("frozen_connector_snapshot"), dict):
+            poll_state["frozen_connector_snapshot"] = frozen_conn_snap
+        if not isinstance(poll_state.get("frozen_profile_snapshot"), dict):
+            poll_state["frozen_profile_snapshot"] = frozen_prof_snap
     durable_attempts_used = int(poll_state.get("attempts_used") or 0)
     effective_poll_attempt = max(int(poll_attempt), durable_attempts_used + 1)
     max_polls = int(poll_state.get("max_poll_attempts") or connector_cfg.max_poll_attempts)
@@ -1048,12 +1151,24 @@ def request_trace_refetch_for_turn(
             message="Turn execution not found in this run.",
         )
 
-    max_polls = _resolve_max_poll_attempts(db, run=run, connector_override_id=connector_override_id)
+    frozen_conn, frozen_prof = _build_frozen_epoch_snapshots(
+        db,
+        run=run,
+        connector_override_id=connector_override_id,
+        profile_override_id=profile_override_id,
+    )
+    max_polls = (
+        int(frozen_conn["config"].get("max_poll_attempts", 3))
+        if isinstance(frozen_conn, dict) and isinstance(frozen_conn.get("config"), dict)
+        else 3
+    )
     poll_state = init_trace_poll_state(
         turn,
         max_poll_attempts=max_polls,
         connector_override_id=connector_override_id,
         profile_override_id=profile_override_id,
+        frozen_connector_snapshot=frozen_conn,
+        frozen_profile_snapshot=frozen_prof,
     )
     new_epoch = int(poll_state["trace_job_epoch"])
 
@@ -1172,7 +1287,17 @@ def request_trace_refetch_for_run(
         }
 
     nonce = uuid.uuid4().hex[:10]
-    max_polls = _resolve_max_poll_attempts(db, run=run, connector_override_id=connector_override_id)
+    frozen_conn, frozen_prof = _build_frozen_epoch_snapshots(
+        db,
+        run=run,
+        connector_override_id=connector_override_id,
+        profile_override_id=profile_override_id,
+    )
+    max_polls = (
+        int(frozen_conn["config"].get("max_poll_attempts", 3))
+        if isinstance(frozen_conn, dict) and isinstance(frozen_conn.get("config"), dict)
+        else 3
+    )
     for t in sorted(turns, key=lambda x: x.id):
         locked_t = _lock_row(db, TurnExecution, TurnExecution.id, t.id)
         if locked_t is None:
@@ -1182,6 +1307,8 @@ def request_trace_refetch_for_run(
             max_poll_attempts=max_polls,
             connector_override_id=connector_override_id,
             profile_override_id=profile_override_id,
+            frozen_connector_snapshot=frozen_conn,
+            frozen_profile_snapshot=frozen_prof,
         )
         new_epoch = int(pstate["trace_job_epoch"])
         locked_t.trace_status = "pending"
@@ -1217,18 +1344,26 @@ def request_trace_refetch_for_run(
 
 # --- Offline JSON / JSONL Trace Import Preview & Commit (R10, F02 IA420-02, F03 IA420-03) ---
 
-_TurnLookupEntry = tuple[TurnExecution, CaseExecution, str, set[str], int | None]
+_TurnLookupEntry = tuple[
+    TurnExecution,
+    CaseExecution,
+    str,
+    dict[int, str],
+    set[str],
+    int | None,
+]
 
-
-def _build_run_turn_lookup(
-    db: Session, run: Run
-) -> tuple[
+_RunTurnLookups = tuple[
     dict[str, _TurnLookupEntry],
     dict[str, list[_TurnLookupEntry]],
     dict[str, list[_TurnLookupEntry]],
     dict[tuple[str, int], list[_TurnLookupEntry]],
     dict[tuple[str, int], list[_TurnLookupEntry]],
-]:
+    dict[str, set[str]],
+]
+
+
+def _build_run_turn_lookup(db: Session, run: Run) -> _RunTurnLookups:
     run_snap = json.loads(run.config_snapshot_json or "{}")
     rows = db.execute(
         select(TurnExecution, CaseExecution)
@@ -1241,6 +1376,7 @@ def _build_run_turn_lookup(
     by_corr_id: dict[str, list[_TurnLookupEntry]] = {}
     by_session_turn: dict[tuple[str, int], list[_TurnLookupEntry]] = {}
     by_case_turn: dict[tuple[str, int], list[_TurnLookupEntry]] = {}
+    trace_id_owners: dict[str, set[str]] = {}
 
     turn_ids = [t.id for t, _ in rows]
     attempts_by_turn: dict[str, list[TurnAttempt]] = {}
@@ -1257,28 +1393,62 @@ def _build_run_turn_lookup(
         for att in att_rows:
             attempts_by_turn.setdefault(att.turn_execution_id, []).append(att)
 
+    ev_trace_rows = db.execute(
+        select(TurnTraceEvidence.turn_execution_id, TurnTraceEvidence.matched_trace_id).where(
+            TurnTraceEvidence.run_id == run.id,
+            TurnTraceEvidence.matched_trace_id.is_not(None),
+        )
+    ).all()
+    for ev_tid, ev_trace_id in ev_trace_rows:
+        if ev_trace_id:
+            trace_id_owners.setdefault(str(ev_trace_id), set()).add(str(ev_tid))
+
     for turn, case_exec in rows:
         atts = attempts_by_turn.get(turn.id, [])
         latest_att = atts[0] if atts else None
         actual_session_id = _resolve_turn_session_id(run_snap, case_exec, turn, latest_att)
-        corr_ids = {a.request_correlation_id for a in atts if a.request_correlation_id}
+        attempt_corr_by_attempt: dict[int, str] = {}
+        corr_ids: set[str] = set()
+        for a in atts:
+            if a.request_correlation_id:
+                attempt_corr_by_attempt[int(a.attempt_no)] = a.request_correlation_id
+                corr_ids.add(a.request_correlation_id)
         latest_attempt_no = latest_att.attempt_no if latest_att is not None else None
-        entry: _TurnLookupEntry = (turn, case_exec, actual_session_id, corr_ids, latest_attempt_no)
+        entry: _TurnLookupEntry = (
+            turn,
+            case_exec,
+            actual_session_id,
+            attempt_corr_by_attempt,
+            corr_ids,
+            latest_attempt_no,
+        )
 
         by_turn_id[turn.id] = entry
         if turn.trace_ref_id:
+            trace_id_owners.setdefault(turn.trace_ref_id, set()).add(turn.id)
             by_trace_id.setdefault(turn.trace_ref_id, []).append(entry)
         for cid in corr_ids:
             by_corr_id.setdefault(cid, []).append(entry)
         by_session_turn.setdefault((actual_session_id, turn.turn_index), []).append(entry)
         by_case_turn.setdefault((case_exec.external_case_key, turn.turn_index), []).append(entry)
 
-    return by_turn_id, by_trace_id, by_corr_id, by_session_turn, by_case_turn
+    # Ensure evidence-owned trace_ids also appear in by_trace_id (without duplicates per turn)
+    for trace_id_val, owner_tids in trace_id_owners.items():
+        existing_turn_ids = {e[0].id for e in by_trace_id.get(trace_id_val, [])}
+        for otid in sorted(owner_tids):
+            if otid in by_turn_id and otid not in existing_turn_ids:
+                by_trace_id.setdefault(trace_id_val, []).append(by_turn_id[otid])
+
+    return by_turn_id, by_trace_id, by_corr_id, by_session_turn, by_case_turn, trace_id_owners
 
 
-def _validate_offline_record_contradictions(rec: Any, entry: _TurnLookupEntry) -> str | None:
-    """Reject ANY contradictory supplied identity field against the matched turn (IA420-02)."""
-    turn, case_exec, actual_session_id, corr_ids, latest_attempt_no = entry
+def _validate_offline_record_contradictions(
+    rec: Any,
+    entry: _TurnLookupEntry,
+    trace_id_owners: dict[str, set[str]],
+) -> str | None:
+    """Reject ANY contradictory supplied identity, cross-turn trace_id, or mismatched pair (F02)."""
+    turn, case_exec, actual_session_id, attempt_corr_by_attempt, corr_ids, latest_attempt_no = entry
     if rec.run_id and rec.run_id != turn.run_id:
         return "contradictory_run_id"
     if rec.case_execution_id and rec.case_execution_id != turn.case_execution_id:
@@ -1291,34 +1461,43 @@ def _validate_offline_record_contradictions(rec: Any, entry: _TurnLookupEntry) -
         return "contradictory_external_case_key"
     if rec.turn_index is not None and rec.turn_index != turn.turn_index:
         return "contradictory_turn_index"
+    if rec.trace_id:
+        if turn.trace_ref_id and rec.trace_id != turn.trace_ref_id:
+            return "contradictory_trace_id"
+        owners = trace_id_owners.get(rec.trace_id, set())
+        if any(owner_tid != turn.id for owner_tid in owners):
+            return "trace_id_owned_by_other_turn"
     if rec.attempt_no is not None and latest_attempt_no is not None:
         if rec.attempt_no != latest_attempt_no:
             return "contradictory_attempt_no"
-    if rec.request_correlation_id and corr_ids and rec.request_correlation_id not in corr_ids:
-        return "contradictory_request_correlation_id"
+    if rec.request_correlation_id:
+        if corr_ids and rec.request_correlation_id not in corr_ids:
+            return "contradictory_request_correlation_id"
+        if rec.attempt_no is not None:
+            expected_corr = attempt_corr_by_attempt.get(int(rec.attempt_no))
+            if expected_corr is not None and rec.request_correlation_id != expected_corr:
+                return "contradictory_attempt_correlation_pair"
+            if expected_corr is None and corr_ids:
+                return "contradictory_attempt_correlation_pair"
     return None
 
 
 def _match_offline_record(
     rec: Any,
-    lookups: tuple[
-        dict[str, _TurnLookupEntry],
-        dict[str, list[_TurnLookupEntry]],
-        dict[str, list[_TurnLookupEntry]],
-        dict[tuple[str, int], list[_TurnLookupEntry]],
-        dict[tuple[str, int], list[_TurnLookupEntry]],
-    ],
+    lookups: _RunTurnLookups,
 ) -> tuple[str, _TurnLookupEntry | None, str]:
-    by_turn_id, by_trace_id, by_corr_id, by_session_turn, by_case_turn = lookups
+    by_turn_id, by_trace_id, by_corr_id, by_session_turn, by_case_turn, trace_id_owners = lookups
     if rec.parse_status != "ok":
         return "malformed", None, "malformed_json"
+    if getattr(rec, "conflicting_identity_fields", None):
+        return "unmatched", None, f"conflicting_{rec.conflicting_identity_fields[0]}_aliases"
     if getattr(rec, "invalid_identity_fields", None):
         return "malformed", None, f"invalid_{rec.invalid_identity_fields[0]}"
 
     def _verify(
         entry: _TurnLookupEntry, matched_by: str
     ) -> tuple[str, _TurnLookupEntry | None, str]:
-        contradiction = _validate_offline_record_contradictions(rec, entry)
+        contradiction = _validate_offline_record_contradictions(rec, entry, trace_id_owners)
         if contradiction is not None:
             return "unmatched", None, contradiction
         return "matched", entry, matched_by
@@ -1509,13 +1688,96 @@ def commit_offline_trace_import(
             continue
         matched_batch.append((rec, entry, matched_by))
 
-    # Deterministic turn-ID ordering + row-level SELECT FOR UPDATE prevents PG16 races (IA420-02)
+    # Deterministic turn-ID order + row-level SELECT FOR UPDATE prevents PG16 races (IA420-02, F02)
     matched_batch.sort(key=lambda item: (item[1][0].id, item[0].record_index))
+    claimed_trace_ids_in_batch: dict[str, str] = {}
 
     for rec, entry, matched_by in matched_batch:
-        turn_ref, case_exec, actual_session_id, _, _ = entry
+        turn_ref, case_exec, actual_session_id, _, _, _ = entry
         turn = _lock_row(db, TurnExecution, TurnExecution.id, turn_ref.id)
         if turn is None:
+            continue
+
+        # Re-verify trace_id ownership & attempt/correlation pairing under row lock (F02)
+        lock_rejection: str | None = None
+        if rec.trace_id:
+            if turn.trace_ref_id and turn.trace_ref_id != rec.trace_id:
+                lock_rejection = "contradictory_trace_id"
+            elif (
+                rec.trace_id in claimed_trace_ids_in_batch
+                and claimed_trace_ids_in_batch[rec.trace_id] != turn.id
+            ):
+                lock_rejection = "trace_id_owned_by_other_turn"
+            else:
+                other_turn_owner = db.execute(
+                    select(TurnExecution.id)
+                    .where(
+                        TurnExecution.run_id == run.id,
+                        TurnExecution.id != turn.id,
+                        TurnExecution.trace_ref_id == rec.trace_id,
+                    )
+                    .limit(1)
+                ).scalar_one_or_none()
+                if other_turn_owner is not None:
+                    lock_rejection = "trace_id_owned_by_other_turn"
+                else:
+                    other_ev_owner = db.execute(
+                        select(TurnTraceEvidence.turn_execution_id)
+                        .where(
+                            TurnTraceEvidence.run_id == run.id,
+                            TurnTraceEvidence.turn_execution_id != turn.id,
+                            TurnTraceEvidence.matched_trace_id == rec.trace_id,
+                        )
+                        .limit(1)
+                    ).scalar_one_or_none()
+                    if other_ev_owner is not None:
+                        lock_rejection = "trace_id_owned_by_other_turn"
+
+        if lock_rejection is None and (rec.attempt_no is not None or rec.request_correlation_id):
+            live_atts = (
+                db.execute(
+                    select(TurnAttempt)
+                    .where(TurnAttempt.turn_execution_id == turn.id)
+                    .order_by(TurnAttempt.attempt_no.desc())
+                )
+                .scalars()
+                .all()
+            )
+            live_latest_no = live_atts[0].attempt_no if live_atts else None
+            live_attempt_corr = {
+                int(a.attempt_no): a.request_correlation_id
+                for a in live_atts
+                if a.request_correlation_id
+            }
+            live_corr_ids = set(live_attempt_corr.values())
+            if (
+                rec.attempt_no is not None
+                and live_latest_no is not None
+                and rec.attempt_no != live_latest_no
+            ):
+                lock_rejection = "contradictory_attempt_no"
+            elif rec.request_correlation_id:
+                if live_corr_ids and rec.request_correlation_id not in live_corr_ids:
+                    lock_rejection = "contradictory_request_correlation_id"
+                elif rec.attempt_no is not None:
+                    exp_corr = live_attempt_corr.get(int(rec.attempt_no))
+                    if exp_corr is not None and rec.request_correlation_id != exp_corr:
+                        lock_rejection = "contradictory_attempt_correlation_pair"
+                    elif exp_corr is None and live_corr_ids:
+                        lock_rejection = "contradictory_attempt_correlation_pair"
+
+        if lock_rejection is not None:
+            skipped_unmatched += 1
+            rejected_records.append(
+                {
+                    "record_index": rec.record_index,
+                    "outcome": "unmatched",
+                    "reason": lock_rejection,
+                    "raw_slice_sha256": sha256_bytes(rec.raw_bytes),
+                    "raw_byte_provenance": rec.raw_byte_provenance,
+                    "error_message": rec.error_message,
+                }
+            )
             continue
 
         norm = extract_and_normalize_trace(rec.raw_bytes, profile_cfg)
@@ -1541,6 +1803,8 @@ def commit_offline_trace_import(
             and existing_curr.status == final_status
             and existing_curr.matched_trace_id == rec.trace_id
         ):
+            if rec.trace_id:
+                claimed_trace_ids_in_batch[rec.trace_id] = turn.id
             finalize_trace_poll_state(turn, bump_epoch=True)
             db.commit()
             idempotent_noop_count += 1
@@ -1601,6 +1865,8 @@ def commit_offline_trace_import(
             event_type="trace_offline_imported",
             next_attempt_override=next_att,
         )
+        if rec.trace_id:
+            claimed_trace_ids_in_batch[rec.trace_id] = turn.id
         if final_status == "partial":
             partial_count += 1
         else:

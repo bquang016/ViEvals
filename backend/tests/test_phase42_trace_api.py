@@ -631,6 +631,12 @@ def test_ia420_02_ia420_03_offline_contradictions_mandatory_raw_and_bundle_prese
                 TurnExecution.case_execution_id == ce1.id, TurnExecution.turn_index == 1
             )
         ).scalar_one()
+        t2 = db.execute(
+            select(TurnExecution).where(
+                TurnExecution.case_execution_id == ce2.id, TurnExecution.turn_index == 1
+            )
+        ).scalar_one()
+        t2_known_trace_id = t2.trace_ref_id or "good-4"
 
     # IA420-03: Even though profile had preserve_raw_trace=False, raw artifact MUST be stored!
     t1_trace = client.get(f"/api/v1/runs/{run_id}/turns/{t1.id}/trace").json()
@@ -640,7 +646,7 @@ def test_ia420_02_ia420_03_offline_contradictions_mandatory_raw_and_bundle_prese
     # IA420-02 reproductions:
     # Record 0: explicit turn_a (t1.id) WITH session_b (ce2.session_id) -> MUST reject!
     # Record 1: case_a (CASE-001) fallback WITH session_b (ce2.session_id) -> MUST reject!
-    # Record 2: valid match for ce2 turn 1 with custom whitespace
+    # Record 2: valid match for ce2 turn 1 with custom whitespace & consistent trace_id
     contradictory_bundle = (
         "[\n"
         f'  {{"id": "bad-1", "turn_execution_id": "{t1.id}", "sessionId": "{ce2.session_id}", '
@@ -649,7 +655,7 @@ def test_ia420_02_ia420_03_offline_contradictions_mandatory_raw_and_bundle_prese
         '"turn_index": 1, "output": {"response_text": "wrong cross-case"}},\n'
         '  {"id": "bad-3", "external_case_key": "CASE-001", "sessionId": "nonexistent-sess-999", '
         '"turn_index": 1, "output": {"response_text": "wrong fallback"}},\n'
-        f'  {{"id": "good-4",   "sessionId": "{ce2.session_id}", "turn_index": 1, '
+        f'  {{"id": "{t2_known_trace_id}",   "sessionId": "{ce2.session_id}", "turn_index": 1, '
         '"output": {"response_text": "exact match"}}\n'
         "]"
     )
@@ -837,3 +843,366 @@ def test_ia420_04_durable_bounded_polling_overrides_and_stale_job_fencing(
         )
         assert stale["status"] == "stale_ignored"
         assert stale["reason"] == "stale_trace_job_epoch"
+
+
+def test_f01_f02_offline_rejects_alias_conflicts_other_turn_trace_id_and_bad_attempt_pair(
+    tmp_path: Path,
+) -> None:
+    """F01 + F02 / AC01 + AC02: reject alias conflicts, other-turn trace_id, bad (attempt, corr)."""
+    from vieval_backend.models import CaseExecution, TurnAttempt, TurnExecution, TurnTraceEvidence
+    from vieval_worker.execution_worker import execute_turn_job
+
+    client, app = _make_client(tmp_path)
+    project_id, target_version_id, dataset_version_id = _seed_project_target_and_dataset(
+        client, two_reset_cases=False
+    )
+
+    # Create a run without trace connector (offline import will supply traces)
+    pre = client.post(
+        f"/api/v1/projects/{project_id}/runs/preflight",
+        json={
+            "name": "F01 F02 Offline Integrity Run",
+            "dataset_version_id": dataset_version_id,
+            "target_version_id": target_version_id,
+            "run_mode": "mock",
+        },
+    ).json()
+    run = client.post(
+        f"/api/v1/projects/{project_id}/runs",
+        json={
+            "name": "F01 F02 Offline Integrity Run",
+            "dataset_version_id": dataset_version_id,
+            "target_version_id": target_version_id,
+            "run_mode": "mock",
+            "preflight_token": pre["preflight_token"],
+            "auto_start": True,
+        },
+    ).json()
+    run_id = run["id"]
+
+    sf = app.state.session_factory
+    store = app.state.artifact_store
+    settings = app.state.settings
+    for _ in range(5):
+        with sf() as db:
+            tids = [
+                t.id
+                for t in db.execute(
+                    select(TurnExecution).where(
+                        TurnExecution.run_id == run_id, TurnExecution.status == "queued"
+                    )
+                )
+                .scalars()
+                .all()
+            ]
+        if not tids:
+            break
+        for tid in tids:
+            execute_turn_job(tid, session_factory=sf, artifact_store=store, settings=settings)
+
+    with sf() as db:
+        turns = db.execute(
+            select(TurnExecution, CaseExecution)
+            .join(CaseExecution, TurnExecution.case_execution_id == CaseExecution.id)
+            .where(TurnExecution.run_id == run_id)
+            .order_by(TurnExecution.turn_index.asc())
+        ).all()
+        assert len(turns) == 2
+        turn_a, ce = turns[0]
+        turn_b, _ = turns[1]
+        turn_a_id = turn_a.id
+        turn_b_id = turn_b.id
+        session_a = ce.session_id
+
+        # Assign trace_id="TB" to turn_b, leave turn_a unassigned (trace_ref_id=None)
+        turn_a.trace_ref_id = None
+        turn_b.trace_ref_id = "TB"
+
+        # Give turn_a two attempts: attempt 1 with K1, attempt 2 (latest) with K2
+        att1 = db.execute(
+            select(TurnAttempt).where(TurnAttempt.turn_execution_id == turn_a_id)
+        ).scalar_one()
+        att1.request_correlation_id = "K1"
+        att2 = TurnAttempt(
+            turn_execution_id=turn_a_id,
+            attempt_no=2,
+            session_id=session_a,
+            request_correlation_id="K2",
+            outcome="succeeded",
+        )
+        db.add(att2)
+        turn_a.attempt_count = 2
+        db.commit()
+
+    # Build bundle containing 4 bad records (F01 + F02 repros) and 1 legitimate unassigned trace:
+    # 0. F01: conflicting sessionId vs session_id
+    # 1. F01: conflicting top-level turn_index=2 vs metadata.turn_index=1
+    # 2. F02: turn_execution_id=turn_a, session_id=session_a, trace_id="TB" (belongs to turn_b!)
+    # 3. F02: old correlation K1 paired with latest attempt_no=2
+    # 4. Valid unassigned offline trace with consistent identity (attempt_no=2, corr=K2)
+    bundle = json.dumps(
+        [
+            {
+                "id": "TA-bad-sess",
+                "turn_execution_id": turn_a_id,
+                "sessionId": session_a,
+                "session_id": "OTHER-SESSION",
+                "turn_index": 1,
+                "output": {"response_text": "bad sess alias"},
+            },
+            {
+                "id": "TA-bad-tidx",
+                "turn_execution_id": turn_a_id,
+                "sessionId": session_a,
+                "turn_index": 2,
+                "metadata": {"turn_index": 1},
+                "output": {"response_text": "bad turn_index alias"},
+            },
+            {
+                "id": "TB",
+                "turn_execution_id": turn_a_id,
+                "sessionId": session_a,
+                "turn_index": 1,
+                "attempt_no": 2,
+                "request_correlation_id": "K2",
+                "output": {"response_text": "stolen trace_id from turn_b"},
+            },
+            {
+                "id": "TA-bad-pair",
+                "turn_execution_id": turn_a_id,
+                "sessionId": session_a,
+                "turn_index": 1,
+                "attempt_no": 2,
+                "request_correlation_id": "K1",
+                "output": {"response_text": "old corr K1 with attempt 2"},
+            },
+            {
+                "id": "TA-valid-unassigned",
+                "turn_execution_id": turn_a_id,
+                "sessionId": session_a,
+                "turn_index": 1,
+                "attempt_no": 2,
+                "request_correlation_id": "K2",
+                "output": {"response_text": "legitimate unassigned trace"},
+            },
+        ]
+    )
+
+    prev = client.post(
+        f"/api/v1/runs/{run_id}/traces/import/preview",
+        json={"content_text": bundle},
+    )
+    assert prev.status_code == 200, prev.text
+    pbody = prev.json()
+    assert pbody["matched_count"] == 1
+    assert pbody["unmatched_count"] == 4
+    items = pbody["preview_items"]
+    assert items[0]["outcome"] == "unmatched"
+    assert items[0]["matched_by"] == "conflicting_session_id_aliases"
+    assert items[1]["outcome"] == "unmatched"
+    assert items[1]["matched_by"] == "conflicting_turn_index_aliases"
+    assert items[2]["outcome"] == "unmatched"
+    assert items[2]["matched_by"] == "trace_id_owned_by_other_turn"
+    assert items[3]["outcome"] == "unmatched"
+    assert items[3]["matched_by"] == "contradictory_attempt_correlation_pair"
+    assert items[4]["outcome"] == "matched"
+    assert items[4]["trace_id"] == "TA-valid-unassigned"
+
+    comm = client.post(
+        f"/api/v1/runs/{run_id}/traces/import/commit",
+        json={"content_text": bundle},
+    )
+    assert comm.status_code == 200, comm.text
+    cbody = comm.json()
+    assert cbody["imported_count"] == 1
+    assert cbody["skipped_unmatched"] == 4
+    reasons = {r["record_index"]: r["reason"] for r in cbody["rejected_records"]}
+    assert reasons[0] == "conflicting_session_id_aliases"
+    assert reasons[1] == "conflicting_turn_index_aliases"
+    assert reasons[2] == "trace_id_owned_by_other_turn"
+    assert reasons[3] == "contradictory_attempt_correlation_pair"
+
+    with sf() as db:
+        curr_a = (
+            db.execute(
+                select(TurnTraceEvidence).where(
+                    TurnTraceEvidence.turn_execution_id == turn_a_id,
+                    TurnTraceEvidence.is_current.is_(True),
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(curr_a) == 1
+        assert curr_a[0].matched_trace_id == "TA-valid-unassigned"
+        # Verify turn_b still owns TB and was untouched
+        tb_ref = db.get(TurnExecution, turn_b_id)
+        assert tb_ref is not None and tb_ref.trace_ref_id == "TB"
+
+
+def test_f03_frozen_epoch_connector_config_unaffected_by_mutable_edit_until_new_epoch(
+    tmp_path: Path,
+) -> None:
+    """F03 / AC03: connector edit after poll 1 does not alter poll 2/recovery; new epoch uses it."""
+    from vieval_backend.execution_service import reconcile_durable_execution
+    from vieval_backend.models import TurnAttempt, TurnExecution
+    from vieval_backend.trace_service import collect_trace_for_turn, get_trace_poll_state
+    from vieval_worker.execution_worker import execute_turn_job
+
+    client, app = _make_client(tmp_path)
+    project_id, target_version_id, dataset_version_id = _seed_project_target_and_dataset(
+        client, two_reset_cases=False
+    )
+
+    conn_mut = client.post(
+        f"/api/v1/projects/{project_id}/trace-connectors",
+        json={
+            "name": "Mutable Connector F03",
+            "connector_type": "langfuse_mock",
+            "config": {
+                "max_poll_attempts": 3,
+                "poll_backoff_sec": 0.05,
+                "mock_behavior": {"delay_until_attempt": 2},
+            },
+        },
+    ).json()
+
+    pre = client.post(
+        f"/api/v1/projects/{project_id}/runs/preflight",
+        json={
+            "name": "F03 Epoch Freeze Run",
+            "dataset_version_id": dataset_version_id,
+            "target_version_id": target_version_id,
+            "run_mode": "mock",
+            "trace_connector_id": conn_mut["id"],
+        },
+    ).json()
+    run = client.post(
+        f"/api/v1/projects/{project_id}/runs",
+        json={
+            "name": "F03 Epoch Freeze Run",
+            "dataset_version_id": dataset_version_id,
+            "target_version_id": target_version_id,
+            "run_mode": "mock",
+            "trace_connector_id": conn_mut["id"],
+            "preflight_token": pre["preflight_token"],
+            "auto_start": True,
+        },
+    ).json()
+    run_id = run["id"]
+
+    sf = app.state.session_factory
+    store = app.state.artifact_store
+    settings = app.state.settings
+    for _ in range(5):
+        with sf() as db:
+            tids = [
+                t.id
+                for t in db.execute(
+                    select(TurnExecution).where(
+                        TurnExecution.run_id == run_id, TurnExecution.status == "queued"
+                    )
+                )
+                .scalars()
+                .all()
+            ]
+        if not tids:
+            break
+        for tid in tids:
+            execute_turn_job(tid, session_factory=sf, artifact_store=store, settings=settings)
+
+    with sf() as db:
+        t1 = db.execute(
+            select(TurnExecution).where(
+                TurnExecution.run_id == run_id, TurnExecution.turn_index == 1
+            )
+        ).scalar_one()
+        t1_id = t1.id
+        att_count_before = len(
+            db.execute(select(TurnAttempt).where(TurnAttempt.turn_execution_id == t1_id))
+            .scalars()
+            .all()
+        )
+
+    # Start async refetch epoch with mutable connector override (delay_until_attempt=2)
+    rf1 = client.post(
+        f"/api/v1/runs/{run_id}/turns/{t1_id}/trace/refetch",
+        json={"connector_override_id": conn_mut["id"], "execute_sync": False},
+    ).json()
+    epoch_a = rf1["trace_job_epoch"]
+
+    # Poll 1 -> retry_poll (freezes config with delay_until_attempt=2 in _trace_poll_state)
+    with sf() as db:
+        r1 = collect_trace_for_turn(
+            db,
+            turn_execution_id=t1_id,
+            artifact_store=store,
+            poll_attempt=1,
+            trace_job_epoch=epoch_a,
+        )
+        assert r1["status"] == "retry_poll"
+        pstate_after_p1 = get_trace_poll_state(db.get(TurnExecution, t1_id))  # type: ignore[arg-type]
+        assert (
+            pstate_after_p1["frozen_connector_snapshot"]["config"]["mock_behavior"][
+                "delay_until_attempt"
+            ]
+            == 2
+        )
+
+    # MUTATE the TraceConnector in DB AFTER poll 1 (would break poll 2 if DB were re-read!)
+    patch_res = client.patch(
+        f"/api/v1/projects/{project_id}/trace-connectors/{conn_mut['id']}",
+        json={
+            "config": {
+                "max_poll_attempts": 1,
+                "mock_behavior": {"force_ambiguous": True, "delay_until_attempt": 99},
+            }
+        },
+    )
+    assert patch_res.status_code == 200, patch_res.text
+
+    # Reconcile (simulating Redis loss) and execute poll 2 in epoch_a -> MUST STILL SUCCEED!
+    reconciled: list[dict[str, Any]] = []
+    with sf() as db:
+        reconcile_durable_execution(
+            db,
+            dispatch_fn=lambda q, p: reconciled.append(p),
+            run_id=run_id,
+            stale_queued_after_sec=0.0,
+        )
+    rec_t1 = [
+        p
+        for p in reconciled
+        if p.get("kind") == "collect_trace" and p.get("turn_execution_id") == t1_id
+    ]
+    assert rec_t1
+    with sf() as db:
+        r2 = collect_trace_for_turn(
+            db,
+            turn_execution_id=t1_id,
+            artifact_store=store,
+            poll_attempt=rec_t1[-1]["poll_attempt"],
+            trace_job_epoch=rec_t1[-1]["trace_job_epoch"],
+            connector_override_id=rec_t1[-1]["connector_override_id"],
+        )
+        assert r2["status"] == "collected"
+
+    # Start a NEW re-fetch epoch with the same connector -> MUST freeze & use the mutated config!
+    rf2 = client.post(
+        f"/api/v1/runs/{run_id}/turns/{t1_id}/trace/refetch",
+        json={"connector_override_id": conn_mut["id"], "execute_sync": True},
+    )
+    assert rf2.status_code == 200, rf2.text
+    rf2_body = rf2.json()
+    assert rf2_body["trace_job_epoch"] == epoch_a + 1
+    assert rf2_body["status"] == "missing"  # max_poll_attempts=1 & delay_until_attempt=99
+    assert rf2_body["chatbot_replayed"] is False
+
+    # Verify zero chatbot replay across all epochs
+    with sf() as db:
+        att_count_after = len(
+            db.execute(select(TurnAttempt).where(TurnAttempt.turn_execution_id == t1_id))
+            .scalars()
+            .all()
+        )
+        assert att_count_after == att_count_before

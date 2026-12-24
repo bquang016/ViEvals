@@ -60,6 +60,7 @@ from vieval_backend.trace_service import (
     create_trace_extraction_profile_version,
     get_run_trace_summary,
     request_trace_refetch_for_turn,
+    update_trace_connector,
 )
 from vieval_core.artifacts import LocalFilesystemArtifactStore
 from vieval_core.execution_engine import ExecutionPolicyConfig, canonical_json_hash
@@ -109,9 +110,7 @@ def _snapshot_table_hashes(db_url: str) -> dict[str, tuple[int, str]]:
         with eng.connect() as conn:
             for tbl in tables:
                 rows = conn.execute(text(f'SELECT * FROM "{tbl}"')).mappings().all()
-                canonical = sorted(
-                    json.dumps(dict(r), sort_keys=True, default=str) for r in rows
-                )
+                canonical = sorted(json.dumps(dict(r), sort_keys=True, default=str) for r in rows)
                 digest = hashlib.sha256("\n".join(canonical).encode("utf-8")).hexdigest()
                 out[tbl] = (len(rows), digest)
     finally:
@@ -287,7 +286,9 @@ def _run_stress_batch(
             trace_extraction_profile_id=prof_id,
         )
         run_id = run.id
-        relay_outbox_events(db, dispatch_fn=dispatch_outbox_to_dramatiq, run_id=run_id, batch_size=2000)
+        relay_outbox_events(
+            db, dispatch_fn=dispatch_outbox_to_dramatiq, run_id=run_id, batch_size=2000
+        )
 
     deadline = time.perf_counter() + timeout_sec
     summary: dict[str, Any] = {}
@@ -308,7 +309,9 @@ def _run_stress_batch(
     expected_missing = num_cases // missing_every_n
     expected_collected = num_cases - expected_missing
     sc = summary["status_counts"]
-    assert sc["collected"] == expected_collected, f"{label}: expected {expected_collected}, got {sc}"
+    assert sc["collected"] == expected_collected, (
+        f"{label}: expected {expected_collected}, got {sc}"
+    )
     assert sc["missing"] == expected_missing, f"{label}: expected {expected_missing}, got {sc}"
     assert summary["unique_matched_trace_ids"] == expected_collected, (
         f"{label}: unique trace_ids mismatch: {summary}"
@@ -323,7 +326,9 @@ def _run_stress_batch(
                 .where(TurnTraceEvidence.run_id == run_id, TurnTraceEvidence.is_current.is_(True))
             ).scalar_one()
         )
-        assert curr_count == num_cases, f"{label}: expected {num_cases} current evidence, got {curr_count}"
+        assert curr_count == num_cases, (
+            f"{label}: expected {num_cases} current evidence, got {curr_count}"
+        )
 
     # Verify Re-fetch idempotency & zero chatbot replay at BOTH 100 and 1,000 scales (F05, F-AC05)
     with sf() as db:
@@ -423,15 +428,13 @@ def _verify_pg16_concurrency_and_redis_loss_recovery(
         time.sleep(0.2)
 
     with sf() as db:
-        t_rows = (
-            db.execute(
-                select(TurnExecution, CaseExecution)
-                .join(CaseExecution, TurnExecution.case_execution_id == CaseExecution.id)
-                .where(TurnExecution.run_id == run_id)
-            )
-            .all()
-        )
+        t_rows = db.execute(
+            select(TurnExecution, CaseExecution)
+            .join(CaseExecution, TurnExecution.case_execution_id == CaseExecution.id)
+            .where(TurnExecution.run_id == run_id)
+        ).all()
         t1_id = t_rows[0][0].id
+        t1_trace_ref = t_rows[0][0].trace_ref_id or "pg16-concurrent-off-1"
         s1 = t_rows[0][1].session_id
         t2_id = t_rows[1][0].id
 
@@ -439,7 +442,7 @@ def _verify_pg16_concurrency_and_redis_loss_recovery(
     offline_payload = json.dumps(
         [
             {
-                "id": "pg16-concurrent-off-1",
+                "id": t1_trace_ref,
                 "sessionId": s1,
                 "turn_index": 1,
                 "output": {"response_text": "Concurrent offline trace"},
@@ -511,12 +514,30 @@ def _verify_pg16_concurrency_and_redis_loss_recovery(
             execute_sync=False,
         )
         ep = rf["trace_job_epoch"]
-        # Execute attempt 1 -> retry_poll, then FLUSHALL Redis!
+        # Execute attempt 1 -> retry_poll, then MUTATE connector in PG AND FLUSHALL Redis!
         r1 = collect_trace_for_turn(
             db, turn_execution_id=t2_id, artifact_store=store, poll_attempt=1, trace_job_epoch=ep
         )
         assert r1["status"] == "retry_poll"
         assert r1["next_poll_attempt"] == 2
+
+        # F03: Mutate TraceConnector in PG after poll 1 (would fail poll 2 if not frozen per epoch!)
+        update_trace_connector(
+            db,
+            project_id=proj_id,
+            connector_id=ov_conn.id,
+            config={
+                "max_poll_attempts": 1,
+                "mock_behavior": {"delay_until_attempt": 99},
+            },
+        )
+        att_before_t2 = int(
+            db.execute(
+                select(func.count())
+                .select_from(TurnAttempt)
+                .where(TurnAttempt.turn_execution_id == t2_id)
+            ).scalar_one()
+        )
 
     rc = redis.Redis.from_url(redis_url)
     try:
@@ -524,7 +545,7 @@ def _verify_pg16_concurrency_and_redis_loss_recovery(
     finally:
         rc.close()
 
-    # Reconcile after Redis FLUSHALL and let real Dramatiq worker finish attempt 2!
+    # Reconcile after Redis FLUSHALL and let real Dramatiq worker finish attempt 2 (FROZEN config)!
     with sf() as db:
         reconcile_durable_execution(
             db,
@@ -542,13 +563,91 @@ def _verify_pg16_concurrency_and_redis_loss_recovery(
             if recovered_status == "collected":
                 break
         time.sleep(0.25)
-    assert recovered_status == "collected", f"Expected collected after Redis FLUSHALL, got {recovered_status}"
+    assert recovered_status == "collected", (
+        f"Expected collected after edit + FLUSHALL (frozen epoch), got {recovered_status}"
+    )
+
+    # F03: Start a NEW re-fetch epoch -> MUST pick up mutated connector config (missing) & 0 replay
+    with sf() as db:
+        r = db.get(Run, run_id)
+        assert r is not None
+        rf_new = request_trace_refetch_for_turn(
+            db,
+            run=r,
+            turn_execution_id=t2_id,
+            artifact_store=store,
+            connector_override_id=ov_conn.id,
+            execute_sync=False,
+            dispatch_fn=dispatch_outbox_to_dramatiq,
+        )
+        assert rf_new["trace_job_epoch"] == ep + 1
+    deadline3 = time.perf_counter() + 25.0
+    new_epoch_status = ""
+    while time.perf_counter() < deadline3:
+        with sf() as db:
+            t2 = db.get(TurnExecution, t2_id)
+            assert t2 is not None
+            new_epoch_status = t2.trace_status
+            if new_epoch_status == "missing":
+                break
+        time.sleep(0.25)
+    assert new_epoch_status == "missing", (
+        f"Expected new epoch to use mutated connector config (missing), got {new_epoch_status}"
+    )
+    with sf() as db:
+        att_after_t2 = int(
+            db.execute(
+                select(func.count())
+                .select_from(TurnAttempt)
+                .where(TurnAttempt.turn_execution_id == t2_id)
+            ).scalar_one()
+        )
+        assert att_after_t2 == att_before_t2, "Chatbot target was replayed during trace refetch!"
+
+        # F02 on PG16: verify offline commit rejects trace_id owned by another turn in same run
+        t2_ev = db.execute(
+            select(TurnTraceEvidence)
+            .where(
+                TurnTraceEvidence.turn_execution_id == t2_id,
+                TurnTraceEvidence.matched_trace_id.is_not(None),
+            )
+            .limit(1)
+        ).scalar_one()
+        stolen_payload = json.dumps(
+            [
+                {
+                    "id": t2_ev.matched_trace_id,
+                    "turn_execution_id": t1_id,
+                    "sessionId": s1,
+                    "turn_index": 1,
+                    "output": {"response_text": "PG16 cross-turn trace steal attempt"},
+                }
+            ]
+        ).encode("utf-8")
+        r = db.get(Run, run_id)
+        assert r is not None
+        steal_res = commit_offline_trace_import(
+            db, run=r, raw_bytes=stolen_payload, artifact_store=store
+        )
+        assert steal_res["imported_count"] == 0
+        assert steal_res["skipped_unmatched"] == 1
+        assert steal_res["rejected_records"][0]["reason"] in {
+            "contradictory_trace_id",
+            "trace_id_owned_by_other_turn",
+        }
 
     return {
         "pg16_concurrent_exact_one_current": True,
         "pg16_concurrent_attempts": all_attempts,
-        "concurrent_outcomes": {"offline": res_off.get("imported_count"), "worker": res_wrk.get("status")},
-        "redis_flushall_durable_override_recovered": True,
+        "concurrent_outcomes": {
+            "offline": res_off.get("imported_count"),
+            "worker": res_wrk.get("status"),
+        },
+        "pg16_cross_turn_trace_id_rejected": True,
+        "redis_flushall_durable_frozen_epoch_recovered": True,
+        "mutable_connector_edit_isolated_from_inflight_epoch": True,
+        "new_refetch_epoch_picked_up_mutated_config": True,
+        "zero_chatbot_replay": True,
     }
 
 
@@ -637,22 +736,25 @@ def main() -> int:
                     sf=sf, store=store, redis_url=redis_url
                 )
             )
-            results["stress_100_cases"] = _run_stress_batch(
-                sf=sf,
-                store=store,
-                num_cases=100,
-                missing_every_n=20,
-                label="c100",
-                timeout_sec=90.0,
-            )
-            results["stress_1000_cases"] = _run_stress_batch(
-                sf=sf,
-                store=store,
-                num_cases=1000,
-                missing_every_n=100,
-                label="c1000",
-                timeout_sec=240.0,
-            )
+            if "--skip-stress" not in sys.argv:
+                results["stress_100_cases"] = _run_stress_batch(
+                    sf=sf,
+                    store=store,
+                    num_cases=100,
+                    missing_every_n=20,
+                    label="c100",
+                    timeout_sec=90.0,
+                )
+                results["stress_1000_cases"] = _run_stress_batch(
+                    sf=sf,
+                    store=store,
+                    num_cases=1000,
+                    missing_every_n=100,
+                    label="c1000",
+                    timeout_sec=240.0,
+                )
+            else:
+                results["stress_skipped_per_ac04"] = True
             results["worker_pid"] = worker_proc.pid
             results["all_passed"] = True
             print(json.dumps(results, indent=2))

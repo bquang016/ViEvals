@@ -2435,13 +2435,23 @@ def commit_turn_outcome(
                 )
 
                 conn_node = trace_cfg_node.get("connector") or {}
+                prof_node = trace_cfg_node.get("extraction_profile")
                 conn_cfg_dict = conn_node.get("config") if isinstance(conn_node, dict) else {}
                 max_polls = (
                     int(conn_cfg_dict.get("max_poll_attempts", 3))
                     if isinstance(conn_cfg_dict, dict)
                     else 3
                 )
-                pstate = init_trace_poll_state(te, max_poll_attempts=max_polls)
+                pstate = init_trace_poll_state(
+                    te,
+                    max_poll_attempts=max_polls,
+                    frozen_connector_snapshot=(
+                        dict(conn_node) if isinstance(conn_node, dict) and conn_node else None
+                    ),
+                    frozen_profile_snapshot=(
+                        dict(prof_node) if isinstance(prof_node, dict) else None
+                    ),
+                )
                 te.trace_status = "pending"
                 enqueue_outbox_trace_collection(
                     db,

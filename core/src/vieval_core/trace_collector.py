@@ -595,19 +595,115 @@ def _parse_optional_strict_int(val: Any) -> tuple[bool, int | None]:
     return False, None
 
 
+def _resolve_unique_alias_str(
+    values: list[Any],
+) -> tuple[Literal["ok", "conflict", "invalid"], str | None]:
+    """Resolve string identity across aliases/nested keys; reject conflicts or non-scalars (F01)."""
+    seen: list[str] = []
+    for val in values:
+        if val is None:
+            continue
+        if isinstance(val, (bool, dict, list)):
+            return "invalid", None
+        text = str(val).strip()
+        if not text:
+            continue
+        seen.append(text)
+    if len(set(seen)) > 1:
+        return "conflict", None
+    return ("ok", seen[0]) if seen else ("ok", None)
+
+
+def _resolve_unique_alias_int(
+    values: list[Any],
+) -> tuple[Literal["ok", "conflict", "invalid"], int | None]:
+    """Resolve int identity across top-level/nested keys; reject conflicts or bad ints (F01)."""
+    seen: list[int] = []
+    for val in values:
+        if val is None:
+            continue
+        ok, parsed = _parse_optional_strict_int(val)
+        if not ok:
+            return "invalid", None
+        if parsed is not None:
+            seen.append(parsed)
+    if len(set(seen)) > 1:
+        return "conflict", None
+    return ("ok", seen[0]) if seen else ("ok", None)
+
+
+def _extract_strict_identity_fields(
+    obj: dict[str, Any],
+) -> tuple[dict[str, Any], list[str], list[str]]:
+    """Extract and validate all identity aliases across top-level & metadata before precedence."""
+    meta = _extract_candidate_meta(obj)
+    invalid_fields: list[str] = []
+    conflicting_fields: list[str] = []
+    resolved: dict[str, Any] = {}
+
+    str_specs: list[tuple[str, list[Any]]] = [
+        ("trace_id", [obj.get("id"), obj.get("trace_id"), meta.get("trace_id")]),
+        (
+            "session_id",
+            [
+                obj.get("sessionId"),
+                obj.get("session_id"),
+                meta.get("sessionId"),
+                meta.get("session_id"),
+            ],
+        ),
+        ("run_id", [obj.get("run_id"), meta.get("run_id")]),
+        ("case_execution_id", [obj.get("case_execution_id"), meta.get("case_execution_id")]),
+        ("turn_execution_id", [obj.get("turn_execution_id"), meta.get("turn_execution_id")]),
+        ("external_case_key", [obj.get("external_case_key"), meta.get("external_case_key")]),
+        (
+            "request_correlation_id",
+            [
+                obj.get("request_correlation_id"),
+                obj.get("correlation_id"),
+                meta.get("request_correlation_id"),
+                meta.get("correlation_id"),
+            ],
+        ),
+    ]
+    for field_name, candidates_vals in str_specs:
+        status, val = _resolve_unique_alias_str(candidates_vals)
+        if status == "conflict":
+            conflicting_fields.append(field_name)
+        elif status == "invalid":
+            invalid_fields.append(field_name)
+        resolved[field_name] = val
+
+    int_specs: list[tuple[str, list[Any]]] = [
+        ("turn_index", [obj.get("turn_index"), meta.get("turn_index")]),
+        ("attempt_no", [obj.get("attempt_no"), meta.get("attempt_no")]),
+    ]
+    for field_name, candidates_vals in int_specs:
+        int_status, int_val = _resolve_unique_alias_int(candidates_vals)
+        if int_status == "conflict":
+            conflicting_fields.append(field_name)
+        elif int_status == "invalid":
+            invalid_fields.append(field_name)
+        resolved[field_name] = int_val
+
+    return resolved, invalid_fields, conflicting_fields
+
+
 def correlate_trace_candidates(
     query: TraceCorrelationQuery,
     candidates: list[dict[str, Any]],
     *,
     strategy: TraceCorrelationStrategy = "trace_id_then_session_turn",
 ) -> TraceCorrelationResult:
-    """Strictly correlate a single trace to a turn (R03, AC01, AC02, IA420-01).
+    """Strictly correlate a single trace to a turn (R03, AC01, AC02, IA420-01, F01).
 
     Rules:
     - NEVER infer correlation from user_id alone (same user across $RESET sessions must isolate).
+    - Reject ANY candidate with conflicting aliases/top-level vs nested identity values or
+      malformed scalar/integer fields BEFORE choosing precedence (F01).
     - Reject ANY candidate with contradictory supplied identifiers across ALL tiers
       (run_id, case_execution_id, turn_execution_id, session_id, turn_index, attempt_no,
-      trace_id, request_correlation_id) or malformed integer indices.
+      trace_id, request_correlation_id).
     - Prefer trace_id -> request_correlation_id -> (session_id, turn_index, attempt_no).
     - Ambiguous multi-match returns explicit 'ambiguous' error instead of guessing.
     """
@@ -624,35 +720,24 @@ def correlate_trace_candidates(
             rejected_reasons.append("non_object_candidate")
             continue
 
-        meta = _extract_candidate_meta(cand)
-        cand_trace_id = cand.get("id") or cand.get("trace_id")
-        cand_session_id = cand.get("sessionId") or cand.get("session_id") or meta.get("session_id")
-        cand_case_exec_id = cand.get("case_execution_id") or meta.get("case_execution_id")
-        cand_turn_exec_id = cand.get("turn_execution_id") or meta.get("turn_execution_id")
-        cand_run_id = cand.get("run_id") or meta.get("run_id")
-        cand_corr_id = (
-            cand.get("request_correlation_id")
-            or meta.get("request_correlation_id")
-            or meta.get("correlation_id")
-        )
-        raw_turn_index = (
-            meta.get("turn_index") if meta.get("turn_index") is not None else cand.get("turn_index")
-        )
-        raw_attempt_no = (
-            meta.get("attempt_no") if meta.get("attempt_no") is not None else cand.get("attempt_no")
-        )
+        ident, invalid_fields, conflicting_fields = _extract_strict_identity_fields(cand)
+        if conflicting_fields:
+            rejected_count += 1
+            rejected_reasons.append(f"conflicting_{conflicting_fields[0]}_aliases")
+            continue
+        if invalid_fields:
+            rejected_count += 1
+            rejected_reasons.append(f"invalid_{invalid_fields[0]}")
+            continue
 
-        # Safe strict integer parsing (no uncaught ValueError on "invalid" — IA420-01)
-        ok_tidx, cand_turn_index = _parse_optional_strict_int(raw_turn_index)
-        if not ok_tidx:
-            rejected_count += 1
-            rejected_reasons.append("invalid_turn_index")
-            continue
-        ok_att, cand_attempt_no = _parse_optional_strict_int(raw_attempt_no)
-        if not ok_att:
-            rejected_count += 1
-            rejected_reasons.append("invalid_attempt_no")
-            continue
+        cand_trace_id: str | None = ident["trace_id"]
+        cand_session_id: str | None = ident["session_id"]
+        cand_case_exec_id: str | None = ident["case_execution_id"]
+        cand_turn_exec_id: str | None = ident["turn_execution_id"]
+        cand_run_id: str | None = ident["run_id"]
+        cand_corr_id: str | None = ident["request_correlation_id"]
+        cand_turn_index: int | None = ident["turn_index"]
+        cand_attempt_no: int | None = ident["attempt_no"]
 
         # Cross-tier contradiction guards: reject ANY conflicting supplied identifier (IA420-01)
         if cand_session_id is not None and str(cand_session_id) != query.session_id:
@@ -750,8 +835,8 @@ def correlate_trace_candidates(
                 ),
             )
         chosen = matches[0]
-        meta = _extract_candidate_meta(chosen)
-        tid = str(chosen.get("id") or chosen.get("trace_id") or "") or None
+        chosen_ident, _, _ = _extract_strict_identity_fields(chosen)
+        tid = chosen_ident["trace_id"]
         return TraceCorrelationResult(
             status="matched",
             matched_trace=chosen,
@@ -759,13 +844,10 @@ def correlate_trace_candidates(
             correlation_proof={
                 "matched_by": matched_by,
                 "matched_trace_id": tid,
-                "matched_session_id": chosen.get("sessionId")
-                or chosen.get("session_id")
-                or meta.get("session_id"),
-                "matched_turn_index": meta.get("turn_index", chosen.get("turn_index")),
-                "matched_attempt_no": meta.get("attempt_no", chosen.get("attempt_no")),
-                "matched_request_correlation_id": chosen.get("request_correlation_id")
-                or meta.get("request_correlation_id"),
+                "matched_session_id": chosen_ident["session_id"],
+                "matched_turn_index": chosen_ident["turn_index"],
+                "matched_attempt_no": chosen_ident["attempt_no"],
+                "matched_request_correlation_id": chosen_ident["request_correlation_id"],
                 "user_id_inference_used": False,
                 "candidate_count": len(candidates),
                 "rejected_candidates_count": rejected_count,
@@ -1541,6 +1623,7 @@ class OfflineTraceImportRecord(BaseModel):
     attempt_no: int | None = None
     request_correlation_id: str | None = None
     invalid_identity_fields: list[str] = Field(default_factory=list)
+    conflicting_identity_fields: list[str] = Field(default_factory=list)
     parsed_obj: dict[str, Any] | None = None
     error_message: str | None = None
 
@@ -1666,56 +1749,31 @@ def parse_offline_trace_import(raw_bytes: bytes) -> OfflineTraceImportParseResul
                 parse_status="malformed_json",
                 error_message="Trace record must be a JSON object.",
             )
-        raw_meta = obj.get("metadata")
-        meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
-        raw_tidx = (
-            obj.get("turn_index") if obj.get("turn_index") is not None else meta.get("turn_index")
-        )
-        raw_att = (
-            obj.get("attempt_no") if obj.get("attempt_no") is not None else meta.get("attempt_no")
-        )
-        invalid_fields: list[str] = []
-        ok_tidx, tidx = _parse_optional_strict_int(raw_tidx)
-        if not ok_tidx:
-            invalid_fields.append("turn_index")
-        ok_att, att_no = _parse_optional_strict_int(raw_att)
-        if not ok_att:
-            invalid_fields.append("attempt_no")
+        ident, invalid_fields, conflicting_fields = _extract_strict_identity_fields(obj)
+        err_msg: str | None = None
+        if conflicting_fields:
+            err_msg = f"Conflicting identity aliases: {', '.join(conflicting_fields)}"
+        elif invalid_fields:
+            err_msg = f"Invalid identity fields: {', '.join(invalid_fields)}"
 
         return OfflineTraceImportRecord(
             record_index=idx,
             raw_bytes=rec_bytes,
             raw_byte_provenance=provenance,
             parse_status="ok",
-            trace_id=str(obj.get("id") or obj.get("trace_id") or "") or None,
-            run_id=str(obj.get("run_id") or meta.get("run_id") or "") or None,
-            case_execution_id=str(
-                obj.get("case_execution_id") or meta.get("case_execution_id") or ""
-            )
-            or None,
-            turn_execution_id=str(
-                obj.get("turn_execution_id") or meta.get("turn_execution_id") or ""
-            )
-            or None,
-            session_id=str(
-                obj.get("sessionId") or obj.get("session_id") or meta.get("session_id") or ""
-            )
-            or None,
-            external_case_key=str(
-                obj.get("external_case_key") or meta.get("external_case_key") or ""
-            )
-            or None,
-            turn_index=tidx,
-            attempt_no=att_no,
-            request_correlation_id=str(
-                obj.get("request_correlation_id")
-                or meta.get("request_correlation_id")
-                or meta.get("correlation_id")
-                or ""
-            )
-            or None,
+            trace_id=ident["trace_id"],
+            run_id=ident["run_id"],
+            case_execution_id=ident["case_execution_id"],
+            turn_execution_id=ident["turn_execution_id"],
+            session_id=ident["session_id"],
+            external_case_key=ident["external_case_key"],
+            turn_index=ident["turn_index"],
+            attempt_no=ident["attempt_no"],
+            request_correlation_id=ident["request_correlation_id"],
             invalid_identity_fields=invalid_fields,
+            conflicting_identity_fields=conflicting_fields,
             parsed_obj=obj,
+            error_message=err_msg,
         )
 
     # Try strict UTF-8 JSON first (array, {traces: [...]}, {data: [...]}, or single object)

@@ -419,3 +419,105 @@ def test_ia420_03_lossless_original_raw_slices_and_mandatory_redaction() -> None
         norm.normalized_evidence["selected_fields"]["note_with_bearer"]["value"]
     )
     assert norm.redaction_summary["mandatory_secret_redaction"] is True
+
+
+def test_f01_rejects_conflicting_aliases_and_nested_top_level_ids() -> None:
+    """F01 / AC01: conflicting aliases & top-level vs metadata IDs rejected before precedence."""
+    q = TraceCorrelationQuery(
+        run_id="run-1",
+        case_execution_id="ce-1",
+        turn_execution_id="te-1",
+        turn_index=2,
+        attempt_no=1,
+        session_id="S",
+        request_correlation_id="corr-1",
+        trace_ref_id="trace-1",
+    )
+
+    # 1. Repro: sessionId="S" AND session_id="OTHER" -> MUST be rejected (never pick sessionId)
+    cand_conflict_session = {
+        "id": "trace-1",
+        "sessionId": "S",
+        "session_id": "OTHER",
+        "metadata": {"turn_index": 2, "attempt_no": 1},
+    }
+    res_sess = correlate_trace_candidates(q, [cand_conflict_session])
+    assert res_sess.status == "missing"
+    assert "conflicting_session_id_aliases" in res_sess.correlation_proof["rejected_reasons"]
+
+    # 2. Repro: top-level turn_index=1 AND metadata.turn_index=2 (query turn=2) -> MUST be rejected
+    cand_conflict_turn = {
+        "id": "trace-1",
+        "sessionId": "S",
+        "turn_index": 1,
+        "metadata": {"turn_index": 2, "attempt_no": 1},
+    }
+    res_turn = correlate_trace_candidates(q, [cand_conflict_turn])
+    assert res_turn.status == "missing"
+    assert "conflicting_turn_index_aliases" in res_turn.correlation_proof["rejected_reasons"]
+
+    # 3. Conflicting id vs trace_id, attempt_no vs metadata.attempt_no, correlation aliases
+    cand_conflict_tid = {
+        "id": "trace-1",
+        "trace_id": "trace-OTHER",
+        "sessionId": "S",
+        "turn_index": 2,
+    }
+    cand_conflict_att = {
+        "id": "trace-1",
+        "sessionId": "S",
+        "turn_index": 2,
+        "attempt_no": 1,
+        "metadata": {"attempt_no": 2},
+    }
+    cand_conflict_corr = {
+        "id": "trace-1",
+        "sessionId": "S",
+        "turn_index": 2,
+        "request_correlation_id": "corr-1",
+        "metadata": {"correlation_id": "corr-OTHER"},
+    }
+    cand_malformed_nested = {
+        "id": "trace-1",
+        "sessionId": "S",
+        "turn_index": 2,
+        "metadata": {"turn_index": "not-an-int"},
+    }
+    res_multi = correlate_trace_candidates(
+        q, [cand_conflict_tid, cand_conflict_att, cand_conflict_corr, cand_malformed_nested]
+    )
+    assert res_multi.status == "missing"
+    reasons = set(res_multi.correlation_proof["rejected_reasons"])
+    assert "conflicting_trace_id_aliases" in reasons
+    assert "conflicting_attempt_no_aliases" in reasons
+    assert "conflicting_request_correlation_id_aliases" in reasons
+    assert "invalid_turn_index" in reasons
+
+    # 4. Consistent duplicated aliases & top-level/nested values MUST still match cleanly!
+    valid_consistent = {
+        "id": "trace-1",
+        "trace_id": "trace-1",
+        "sessionId": "S",
+        "session_id": "S",
+        "turn_index": 2,
+        "metadata": {"session_id": "S", "turn_index": 2, "attempt_no": 1},
+    }
+    res_ok = correlate_trace_candidates(
+        q, [cand_conflict_session, cand_conflict_turn, valid_consistent]
+    )
+    assert res_ok.status == "matched"
+    assert res_ok.matched_trace_id == "trace-1"
+
+    # 5. Same F01 checks in parse_offline_trace_import (collector & offline parser parity)
+    bundle = json.dumps(
+        [cand_conflict_session, cand_conflict_turn, cand_conflict_tid, valid_consistent]
+    ).encode("utf-8")
+    parsed = parse_offline_trace_import(bundle)
+    assert len(parsed.records) == 4
+    assert "session_id" in parsed.records[0].conflicting_identity_fields
+    assert "turn_index" in parsed.records[1].conflicting_identity_fields
+    assert "trace_id" in parsed.records[2].conflicting_identity_fields
+    assert parsed.records[3].conflicting_identity_fields == []
+    assert parsed.records[3].invalid_identity_fields == []
+    assert parsed.records[3].session_id == "S"
+    assert parsed.records[3].turn_index == 2
