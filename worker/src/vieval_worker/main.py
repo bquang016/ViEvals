@@ -76,6 +76,10 @@ def main() -> int:
             str(threads),
         ]
         proc = subprocess.Popen(cmd)  # noqa: S603
+        pid_file = os.environ.get("VIEVALS_CHILD_PID_FILE")
+        if pid_file:
+            with open(pid_file, "w", encoding="utf-8") as fh:
+                fh.write(str(proc.pid))
         return int(proc.wait())
     except KeyboardInterrupt:
         if proc is not None and proc.poll() is None:

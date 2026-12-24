@@ -203,6 +203,9 @@ test("Phase 4.1.1 H-AC12: Real browser SSE disconnect/reconnect catches up >2,00
   await expect(page.getByText(`#${TOTAL_EVENTS} · run_finished`)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(`#${TOTAL_EVENTS} · run_finished`)).toHaveCount(1);
   expect(historyCalls).toBeGreaterThanOrEqual(11);
+  if (process.env.PW_SCREENSHOT_PATH) {
+    await page.screenshot({ path: process.env.PW_SCREENSHOT_PATH, fullPage: true });
+  }
 
   // Verify no-code Create Run modal & 0-retry / JSON parity in real browser
   await page.getByTestId("open-create-run-btn").click();

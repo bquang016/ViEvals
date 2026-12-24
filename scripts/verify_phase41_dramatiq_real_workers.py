@@ -14,6 +14,7 @@ import base64
 import concurrent.futures
 import json
 import os
+import signal
 import statistics
 import subprocess
 import sys
@@ -354,6 +355,22 @@ def main() -> int:
             worker_env["VIEVALS_WORKER_THREADS"] = "6"
             worker_env["VIEVALS_RECONCILE_INTERVAL_SEC"] = "1.0"
 
+            child_pid_file = Path(tmpdir) / "dramatiq_child.pid"
+            worker_env["VIEVALS_CHILD_PID_FILE"] = str(child_pid_file)
+
+            def _hard_kill_worker(proc: subprocess.Popen[str]) -> None:
+                if child_pid_file.exists():
+                    try:
+                        cpid = int(child_pid_file.read_text(encoding="utf-8").strip())
+                        os.kill(cpid, signal.SIGTERM)
+                    except (OSError, ValueError):
+                        pass
+                proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+
             # Launch ACTUAL worker/main.py entrypoint (autonomous reconciler + Dramatiq — H01)
             log_file = (
                 open(worker_log_path, "w", encoding="utf-8")  # noqa: SIM115
@@ -410,6 +427,7 @@ def main() -> int:
             report["real_dramatiq_100_cases_saturation"] = _collect_run_metrics(
                 sf, r100_id, dur100, "100_cases_2turns_cap3_workers6"
             )
+            print(f"[STEP 1/6] 100 cases saturation done in {dur100:.2f}s", flush=True)
 
             # 2. IA410-01 Real 1,000 Cases on Real Dramatiq Worker Process
             s1000 = _seed_dataset(
@@ -453,6 +471,7 @@ def main() -> int:
             report["real_dramatiq_1000_cases"] = _collect_run_metrics(
                 sf, r1000_id, dur1000, "1000_cases_1turn_cap10_workers6"
             )
+            print(f"[STEP 2/6] 1000 cases done in {dur1000:.2f}s", flush=True)
 
             # 3. IA410-06 Real FastAPI SSE Terminal Backlog Drain (>1,000 events = 2,003 events!)
             cfg_app = Settings(
@@ -486,6 +505,7 @@ def main() -> int:
             }
             assert len(sse_ids) == report["real_dramatiq_1000_cases"]["total_events"]
             assert len(sse_ids) > 1000
+            print(f"[STEP 3/6] SSE 1000-case drain verified ({len(sse_ids)} events)", flush=True)
 
             # 4. IA410-01 Real Redis FLUSHALL (published-but-lost messages) recovery from PG16
             s_lost = _seed_dataset(sf, num_cases=6, turns_per_case=1)
@@ -533,6 +553,7 @@ def main() -> int:
             assert (
                 report["ia411_01_autonomous_redis_loss_recovery"]["metrics"]["completed_turns"] == 6
             )
+            print("[STEP 4/6] Autonomous Redis FLUSHALL recovery verified", flush=True)
 
             # 5. IA410-02 Real PG16 concurrent claim race & active heartbeat on long request
             s_race = _seed_dataset(
@@ -581,7 +602,7 @@ def main() -> int:
             def _concurrent_claim(wid: str) -> str:
                 with sf() as db_c:
                     _ = db_c.get(TurnExecution, race_turn_id)  # Populate identity map before lock!
-                    barrier.wait()
+                    barrier.wait(timeout=15)
                     res = claim_turn_lease_detailed(
                         db_c, turn_execution_id=race_turn_id, worker_id=wid
                     )
@@ -593,6 +614,7 @@ def main() -> int:
                 )
             report["ia410_02_pg16_concurrent_claim_race"] = race_outcomes
             assert race_outcomes == ["claimed", "not_claimable"]
+            print(f"[STEP 5a/6] PG16 concurrent claim race verified: {race_outcomes}", flush=True)
 
             # Active Heartbeat Proof: 4.2s invocation > 2s initial lease with 1s beats (H-AC03)
             s_hb = _seed_dataset(
@@ -647,6 +669,10 @@ def main() -> int:
             }
             assert hb_res["status"] == "committed"
             assert hb_res.get("heartbeats_sent", 0) >= 3
+            print(
+                f"[STEP 5b/6] Active heartbeat verified: beats={hb_res.get('heartbeats_sent')}",
+                flush=True,
+            )
 
             # 6. H-AC05: Abrupt OS worker process kill -> fresh worker/main.py recovers autonomously
             s_kill = _seed_dataset(
@@ -690,20 +716,10 @@ def main() -> int:
                 )
                 r_kill_id = r_kill.id
                 relay_outbox_events(db, dispatch_fn=dispatch_outbox_to_dramatiq, run_id=r_kill_id)
-            # Wait briefly so worker claims and enters running state, then kill worker tree
+            # Wait briefly so worker claims and enters running state, then hard-kill worker + child
             time.sleep(1.0)
-            if os.name == "nt":
-                taskkill_exe = (
-                    Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
-                )
-                subprocess.run(  # noqa: S603
-                    [str(taskkill_exe), "/F", "/T", "/PID", str(worker_proc.pid)],
-                    capture_output=True,
-                    check=False,
-                )
-            else:
-                worker_proc.kill()
-            worker_proc.wait(timeout=5)
+            print(f"[STEP 6/6] Hard-killing worker_proc pid={worker_proc.pid}", flush=True)
+            _hard_kill_worker(worker_proc)
             # Spawn fresh worker/main.py process to autonomously sweep expired lease & finish run
             worker_proc = subprocess.Popen(  # noqa: S603
                 [sys.executable, "-m", "vieval_worker.main"],
@@ -713,6 +729,7 @@ def main() -> int:
                 text=True,
             )
             report["recovery_worker_pid"] = worker_proc.pid
+            print(f"[STEP 6/6] Spawned recovery worker pid={worker_proc.pid}", flush=True)
             _wait_run_terminal_autonomous(sf, r_kill_id, timeout_sec=60.0)
             kill_metrics = _collect_run_metrics(sf, r_kill_id, 1.0, "abrupt_worker_kill_recovery")
             report["h_ac05_abrupt_worker_kill_recovery"] = {
@@ -722,6 +739,14 @@ def main() -> int:
             assert kill_metrics["run_status"] == "completed"
             assert kill_metrics["completed_turns"] == 2
             assert kill_metrics["lost_committed_results"] == 0
+            print("[STEP 6/6] Abrupt worker kill recovery verified", flush=True)
+
+            # Stop worker cleanly before TemporaryDirectory exits on Windows
+            if worker_proc is not None:
+                _hard_kill_worker(worker_proc)
+                worker_proc = None
+            if worker_log_path and hasattr(log_file, "close"):
+                log_file.close()
 
         eng.dispose()
     finally:

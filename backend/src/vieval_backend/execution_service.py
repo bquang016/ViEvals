@@ -2327,7 +2327,6 @@ def reconcile_durable_execution(
     """
     sweep = sweep_stale_leases(db, run_id=run_id)
     now = _utcnow()
-    cutoff = now - timedelta(seconds=stale_queued_after_sec)
 
     run_stmt = select(Run).where(Run.status == "running")
     if run_id is not None:
@@ -2335,18 +2334,47 @@ def reconcile_durable_execution(
     active_runs = db.execute(run_stmt).scalars().all()
 
     reconciled_turns = 0
-    bucket = int(now.timestamp() // max(1, int(stale_queued_after_sec)))
     for r in active_runs:
+        # If unpublished outbox rows already exist for this run, relay them first without flooding
+        has_unpublished = (
+            db.execute(
+                select(OutboxEvent.id)
+                .where(OutboxEvent.run_id == r.id, OutboxEvent.published_at.is_(None))
+                .limit(1)
+            ).scalar_one_or_none()
+            is not None
+        )
+        if has_unpublished:
+            continue
+
+        ledger = db.get(RunBudgetLedger, r.id)
+        active_conc = int(ledger.active_concurrency) if ledger is not None else 0
+        max_conc = int(ledger.max_concurrency) if ledger is not None else 5
+
+        if active_conc > 0:
+            # Workers are actively processing this run; avoid queue amplification by only
+            # re-enqueuing if a slot is idle and turns have been untouched for a long cooldown.
+            if active_conc >= max_conc:
+                continue
+            eff_stale_sec = max(stale_queued_after_sec * 15.0, 30.0)
+            limit_n = max(1, max_conc - active_conc)
+        else:
+            # No active workers on this running run (e.g. Redis FLUSHALL / broker loss / restart)
+            eff_stale_sec = stale_queued_after_sec
+            limit_n = max(max_conc * 2, 20)
+
+        run_cutoff = now - timedelta(seconds=eff_stale_sec)
+        bucket = int(now.timestamp() // max(1, int(eff_stale_sec)))
         waiting = (
             db.execute(
                 select(TurnExecution)
                 .where(
                     TurnExecution.run_id == r.id,
                     TurnExecution.status.in_(["queued", "retry_wait"]),
-                    TurnExecution.updated_at <= cutoff,
+                    TurnExecution.updated_at <= run_cutoff,
                 )
                 .order_by(TurnExecution.turn_index.asc(), TurnExecution.id.asc())
-                .limit(200)
+                .limit(limit_n)
             )
             .scalars()
             .all()
