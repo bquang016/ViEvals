@@ -22,11 +22,13 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
 import redis
 from sqlalchemy import create_engine, func, inspect, select, text
 
@@ -59,6 +61,7 @@ from vieval_backend.trace_service import (
     create_trace_connector,
     create_trace_extraction_profile_version,
     get_run_trace_summary,
+    preview_offline_trace_import,
     request_trace_refetch_for_turn,
     update_trace_connector,
 )
@@ -651,6 +654,282 @@ def _verify_pg16_concurrency_and_redis_loss_recovery(
     }
 
 
+def _verify_pg16_atomic_cross_turn_trace_ownership(
+    *, sf: Any, store: LocalFilesystemArtifactStore
+) -> dict[str, Any]:
+    """Verify H01 (preview/commit parity) & H02 (PG16 synchronized cross-turn ownership race)."""
+    user_id, proj_id, tv_id, dv_id, _, prof_id = _seed_stress_dataset(
+        sf, num_cases=4, missing_every_n=99, label="h02race"
+    )
+    with sf() as db:
+        http_conn = create_trace_connector(
+            db,
+            project_id=proj_id,
+            user_id=user_id,
+            name="H02 Competing Collector PG16",
+            connector_type="langfuse_mock",
+            base_url="http://127.0.0.1:19992",
+            secret_ref_id=None,
+            config={"max_poll_attempts": 1, "use_http_mock": True},
+        )
+        http_conn_id = http_conn.id
+
+    policy = ExecutionPolicyConfig(concurrency_limit=4, max_safe_retries=0, repeats=1)
+    with sf() as db:
+        pre = run_preflight(
+            db,
+            project_id=proj_id,
+            user_id=user_id,
+            name="P42 H01 H02 Atomic Ownership",
+            dataset_version_id=dv_id,
+            target_version_id=tv_id,
+            run_mode="mock",
+            suite_id=None,
+            selected_case_ids=None,
+            policy=policy,
+        )
+        run = create_run_from_preflight(
+            db,
+            project_id=proj_id,
+            user_id=user_id,
+            name="P42 H01 H02 Atomic Ownership",
+            dataset_version_id=dv_id,
+            target_version_id=tv_id,
+            run_mode="mock",
+            suite_id=None,
+            selected_case_ids=None,
+            policy=policy,
+            preflight_token=pre["preflight_token"],
+            auto_start=True,
+        )
+        run_id = run.id
+        relay_outbox_events(db, dispatch_fn=dispatch_outbox_to_dramatiq, run_id=run_id)
+
+    # Wait for all 4 turns to finish execution (no trace connector configured -> unassigned!)
+    deadline = time.perf_counter() + 30.0
+    while time.perf_counter() < deadline:
+        with sf() as db:
+            done_cnt = int(
+                db.execute(
+                    select(func.count())
+                    .select_from(TurnExecution)
+                    .where(TurnExecution.run_id == run_id, TurnExecution.status == "succeeded")
+                ).scalar_one()
+            )
+            if done_cnt >= 4:
+                break
+        time.sleep(0.2)
+
+    with sf() as db:
+        t_rows = db.execute(
+            select(TurnExecution, CaseExecution)
+            .join(CaseExecution, TurnExecution.case_execution_id == CaseExecution.id)
+            .where(TurnExecution.run_id == run_id)
+            .order_by(CaseExecution.external_case_key.asc())
+        ).all()
+        assert len(t_rows) == 4
+        for t, _ in t_rows:
+            t.trace_ref_id = None
+        db.commit()
+        turns_info = [(t.id, ce.session_id, t.turn_index) for t, ce in t_rows]
+
+    (t0_id, s0, i0), (t1_id, s1, i1), (t2_id, s2, i2), (t3_id, s3, i3) = turns_info
+
+    # 1. H01 on PG16: duplicate unassigned trace_id across distinct turns -> preview & commit agree
+    dup_bundle = json.dumps(
+        [
+            {"id": "pg16-dup-X", "turn_execution_id": t0_id, "sessionId": s0, "turn_index": i0},
+            {"id": "pg16-dup-X", "turn_execution_id": t1_id, "sessionId": s1, "turn_index": i1},
+        ]
+    ).encode("utf-8")
+    with sf() as db:
+        r = db.get(Run, run_id)
+        assert r is not None
+        p_dup = preview_offline_trace_import(db, run=r, raw_bytes=dup_bundle)
+        c_dup = commit_offline_trace_import(db, run=r, raw_bytes=dup_bundle, artifact_store=store)
+    assert p_dup["matched_count"] == 0 and p_dup["ambiguous_count"] == 2
+    assert c_dup["imported_count"] == 0 and c_dup["skipped_ambiguous"] == 2
+
+    # 2. H02 Offline vs Offline synchronized PG16 race on two different turns claiming same trace_id
+    barrier_off = threading.Barrier(2)
+    payload_a = json.dumps(
+        [
+            {
+                "id": "pg16-atomic-race-1",
+                "turn_execution_id": t0_id,
+                "sessionId": s0,
+                "turn_index": i0,
+                "output": {"response_text": "tx A"},
+            }
+        ]
+    ).encode("utf-8")
+    payload_b = json.dumps(
+        [
+            {
+                "id": "pg16-atomic-race-1",
+                "turn_execution_id": t1_id,
+                "sessionId": s1,
+                "turn_index": i1,
+                "output": {"response_text": "tx B"},
+            }
+        ]
+    ).encode("utf-8")
+
+    def _race_offline(payload: bytes) -> dict[str, Any]:
+        with sf() as db:
+            r = db.get(Run, run_id)
+            assert r is not None
+            barrier_off.wait(timeout=10)
+            return commit_offline_trace_import(db, run=r, raw_bytes=payload, artifact_store=store)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        fa = pool.submit(_race_offline, payload_a)
+        fb = pool.submit(_race_offline, payload_b)
+        ra = fa.result(timeout=15)
+        rb = fb.result(timeout=15)
+
+    assert ra["imported_count"] + rb["imported_count"] == 1, f"Expected 1 winner: {ra} vs {rb}"
+    assert ra["skipped_unmatched"] + rb["skipped_unmatched"] == 1
+    with sf() as db:
+        te_owners = list(
+            db.execute(
+                select(TurnExecution.id).where(
+                    TurnExecution.run_id == run_id,
+                    TurnExecution.trace_ref_id == "pg16-atomic-race-1",
+                )
+            )
+            .scalars()
+            .all()
+        )
+        ev_owners = list(
+            db.execute(
+                select(TurnTraceEvidence.turn_execution_id)
+                .where(
+                    TurnTraceEvidence.run_id == run_id,
+                    TurnTraceEvidence.matched_trace_id == "pg16-atomic-race-1",
+                )
+                .distinct()
+            )
+            .scalars()
+            .all()
+        )
+    assert len(te_owners) == 1 and len(ev_owners) == 1 and te_owners == ev_owners
+
+    # 3. H02 Offline vs Collector synchronized PG16 race on two different turns claiming same trace
+    barrier_mix = threading.Barrier(2)
+    payload_c = json.dumps(
+        [
+            {
+                "id": "pg16-atomic-race-2",
+                "turn_execution_id": t2_id,
+                "sessionId": s2,
+                "turn_index": i2,
+                "output": {"response_text": "offline C"},
+            }
+        ]
+    ).encode("utf-8")
+
+    def _race_offline_c() -> dict[str, Any]:
+        with sf() as db:
+            r = db.get(Run, run_id)
+            assert r is not None
+            barrier_mix.wait(timeout=10)
+            return commit_offline_trace_import(db, run=r, raw_bytes=payload_c, artifact_store=store)
+
+    def _race_collector_d() -> dict[str, Any]:
+        def _handler(_req: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "pg16-atomic-race-2",
+                            "sessionId": s3,
+                            "metadata": {"turn_index": i3, "attempt_no": 1},
+                            "output": {"response_text": "collector D"},
+                        }
+                    ]
+                },
+            )
+
+        hc = httpx.Client(transport=httpx.MockTransport(_handler))
+        try:
+            with sf() as db:
+                barrier_mix.wait(timeout=10)
+                return collect_trace_for_turn(
+                    db,
+                    turn_execution_id=t3_id,
+                    artifact_store=store,
+                    connector_override_id=http_conn_id,
+                    profile_override_id=prof_id,
+                    allowed_local_origins=["http://127.0.0.1:19992"],
+                    http_client=hc,
+                )
+        finally:
+            hc.close()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        fc = pool.submit(_race_offline_c)
+        fd = pool.submit(_race_collector_d)
+        rc_res = fc.result(timeout=15)
+        rd_res = fd.result(timeout=15)
+
+    with sf() as db:
+        te_owners_2 = list(
+            db.execute(
+                select(TurnExecution.id).where(
+                    TurnExecution.run_id == run_id,
+                    TurnExecution.trace_ref_id == "pg16-atomic-race-2",
+                )
+            )
+            .scalars()
+            .all()
+        )
+        ev_owners_2 = list(
+            db.execute(
+                select(TurnTraceEvidence.turn_execution_id)
+                .where(
+                    TurnTraceEvidence.run_id == run_id,
+                    TurnTraceEvidence.matched_trace_id == "pg16-atomic-race-2",
+                )
+                .distinct()
+            )
+            .scalars()
+            .all()
+        )
+        # Verify at most 1 current evidence per turn across all 4 turns
+        for tid_check, _, _ in turns_info:
+            cc = int(
+                db.execute(
+                    select(func.count())
+                    .select_from(TurnTraceEvidence)
+                    .where(
+                        TurnTraceEvidence.turn_execution_id == tid_check,
+                        TurnTraceEvidence.is_current.is_(True),
+                    )
+                ).scalar_one()
+            )
+            assert cc <= 1, f"Turn {tid_check} has {cc} current evidences!"
+
+    assert len(te_owners_2) == 1 and len(ev_owners_2) == 1 and te_owners_2 == ev_owners_2
+
+    return {
+        "h01_pg16_preview_commit_parity": True,
+        "h02_offline_vs_offline_exact_one_owner": True,
+        "h02_offline_vs_offline_winner_turn_id": te_owners[0],
+        "h02_offline_vs_offline_outcomes": {
+            "tx_a_imported": ra["imported_count"],
+            "tx_b_imported": rb["imported_count"],
+        },
+        "h02_offline_vs_collector_exact_one_owner": True,
+        "h02_offline_vs_collector_winner_turn_id": te_owners_2[0],
+        "h02_offline_vs_collector_outcomes": {
+            "offline_imported": rc_res["imported_count"],
+            "collector_status": rd_res["status"],
+        },
+    }
+
+
 def main() -> int:
     admin_url = os.environ["VIEVALS_PG_ADMIN_URL"]
     base_url = os.environ["VIEVALS_PG_BASE_URL"]
@@ -735,6 +1014,9 @@ def main() -> int:
                 _verify_pg16_concurrency_and_redis_loss_recovery(
                     sf=sf, store=store, redis_url=redis_url
                 )
+            )
+            results["pg16_atomic_cross_turn_trace_ownership"] = (
+                _verify_pg16_atomic_cross_turn_trace_ownership(sf=sf, store=store)
             )
             if "--skip-stress" not in sys.argv:
                 results["stress_100_cases"] = _run_stress_batch(

@@ -1206,3 +1206,340 @@ def test_f03_frozen_epoch_connector_config_unaffected_by_mutable_edit_until_new_
             .all()
         )
         assert att_count_after == att_count_before
+
+
+def test_h01_preview_and_commit_agree_on_duplicate_unassigned_trace_id_across_turns(
+    tmp_path: Path,
+) -> None:
+    """H01 / H-AC01: preview & commit agree on duplicate unassigned trace_id across turns."""
+    from vieval_backend.models import CaseExecution, TurnExecution, TurnTraceEvidence
+    from vieval_worker.execution_worker import execute_turn_job
+
+    client, app = _make_client(tmp_path)
+    project_id, target_version_id, dataset_version_id = _seed_project_target_and_dataset(
+        client, two_reset_cases=True
+    )
+
+    pre = client.post(
+        f"/api/v1/projects/{project_id}/runs/preflight",
+        json={
+            "name": "H01 Preview Commit Parity Run",
+            "dataset_version_id": dataset_version_id,
+            "target_version_id": target_version_id,
+            "run_mode": "mock",
+        },
+    ).json()
+    run = client.post(
+        f"/api/v1/projects/{project_id}/runs",
+        json={
+            "name": "H01 Preview Commit Parity Run",
+            "dataset_version_id": dataset_version_id,
+            "target_version_id": target_version_id,
+            "run_mode": "mock",
+            "preflight_token": pre["preflight_token"],
+            "auto_start": True,
+        },
+    ).json()
+    run_id = run["id"]
+
+    sf = app.state.session_factory
+    store = app.state.artifact_store
+    settings = app.state.settings
+    for _ in range(10):
+        with sf() as db:
+            tids = [
+                t.id
+                for t in db.execute(
+                    select(TurnExecution).where(
+                        TurnExecution.run_id == run_id, TurnExecution.status == "queued"
+                    )
+                )
+                .scalars()
+                .all()
+            ]
+        if not tids:
+            break
+        for tid in tids:
+            execute_turn_job(tid, session_factory=sf, artifact_store=store, settings=settings)
+
+    with sf() as db:
+        rows = db.execute(
+            select(TurnExecution, CaseExecution)
+            .join(CaseExecution, TurnExecution.case_execution_id == CaseExecution.id)
+            .where(TurnExecution.run_id == run_id)
+            .order_by(CaseExecution.external_case_key.asc(), TurnExecution.turn_index.asc())
+        ).all()
+        assert len(rows) >= 3
+        turn_a, ce_a = rows[0]
+        turn_b, ce_b = rows[1]
+        turn_c, ce_c = rows[2]
+        # Ensure all 3 turns are initially unassigned
+        for t, _ in rows:
+            t.trace_ref_id = None
+        db.commit()
+        ta_id, tb_id, tc_id = turn_a.id, turn_b.id, turn_c.id
+        sa, sb, sc = ce_a.session_id, ce_b.session_id, ce_c.session_id
+        ta_idx, tb_idx, tc_idx = turn_a.turn_index, turn_b.turn_index, turn_c.turn_index
+
+    # 1. Exact repro: two distinct unassigned turns claim the same new trace-X
+    repro_bundle = json.dumps(
+        [
+            {
+                "id": "trace-X",
+                "turn_execution_id": ta_id,
+                "sessionId": sa,
+                "turn_index": ta_idx,
+                "output": {"response_text": "claim A"},
+            },
+            {
+                "id": "trace-X",
+                "turn_execution_id": tb_id,
+                "sessionId": sb,
+                "turn_index": tb_idx,
+                "output": {"response_text": "claim B"},
+            },
+        ]
+    )
+    prev_only = client.post(
+        f"/api/v1/runs/{run_id}/traces/import/preview",
+        json={"content_text": repro_bundle},
+    ).json()
+    assert prev_only["matched_count"] == 0
+    assert prev_only["ambiguous_count"] == 2
+    assert prev_only["unmatched_count"] == 0
+    assert prev_only["can_commit"] is False
+    assert (
+        prev_only["preview_items"][0]["matched_by"] == "duplicate_trace_id_across_turns_in_bundle"
+    )
+    assert (
+        prev_only["preview_items"][1]["matched_by"] == "duplicate_trace_id_across_turns_in_bundle"
+    )
+
+    comm_only = client.post(
+        f"/api/v1/runs/{run_id}/traces/import/commit",
+        json={"content_text": repro_bundle},
+    ).json()
+    assert comm_only["imported_count"] == 0
+    assert comm_only["skipped_ambiguous"] == 2
+    assert comm_only["skipped_unmatched"] == 0
+    assert comm_only["raw_bundle_artifact_id"] is not None
+    assert len(comm_only["rejected_records"]) == 2
+    assert all(
+        r["reason"] == "duplicate_trace_id_across_turns_in_bundle"
+        and r["raw_byte_provenance"] == "exact_source_slice"
+        for r in comm_only["rejected_records"]
+    )
+
+    # 2. Mixed bundle: conflicting trace-X (turn A & B) + valid unassigned trace-Y (turn C)
+    mixed_bundle = json.dumps(
+        [
+            {
+                "id": "trace-X",
+                "turn_execution_id": ta_id,
+                "sessionId": sa,
+                "turn_index": ta_idx,
+                "output": {"response_text": "claim A"},
+            },
+            {
+                "id": "trace-X",
+                "turn_execution_id": tb_id,
+                "sessionId": sb,
+                "turn_index": tb_idx,
+                "output": {"response_text": "claim B"},
+            },
+            {
+                "id": "trace-Y",
+                "turn_execution_id": tc_id,
+                "sessionId": sc,
+                "turn_index": tc_idx,
+                "output": {"response_text": "valid C"},
+            },
+        ]
+    )
+    prev_mix = client.post(
+        f"/api/v1/runs/{run_id}/traces/import/preview",
+        json={"content_text": mixed_bundle},
+    ).json()
+    assert prev_mix["matched_count"] == 1
+    assert prev_mix["ambiguous_count"] == 2
+    assert prev_mix["can_commit"] is True
+
+    comm_mix = client.post(
+        f"/api/v1/runs/{run_id}/traces/import/commit",
+        json={"content_text": mixed_bundle},
+    ).json()
+    assert comm_mix["imported_count"] == 1
+    assert comm_mix["skipped_ambiguous"] == 2
+    assert comm_mix["skipped_unmatched"] == 0
+
+    # 3. Same-turn idempotency: re-importing trace-Y for turn_c twice in one bundle is idempotent
+    same_turn_bundle = json.dumps(
+        [
+            {
+                "id": "trace-Y",
+                "turn_execution_id": tc_id,
+                "sessionId": sc,
+                "turn_index": tc_idx,
+                "output": {"response_text": "valid C"},
+            },
+            {
+                "id": "trace-Y",
+                "turn_execution_id": tc_id,
+                "sessionId": sc,
+                "turn_index": tc_idx,
+                "output": {"response_text": "valid C"},
+            },
+        ]
+    )
+    prev_idem = client.post(
+        f"/api/v1/runs/{run_id}/traces/import/preview",
+        json={"content_text": same_turn_bundle},
+    ).json()
+    assert prev_idem["matched_count"] == 2
+    assert prev_idem["ambiguous_count"] == 0
+    comm_idem = client.post(
+        f"/api/v1/runs/{run_id}/traces/import/commit",
+        json={"content_text": same_turn_bundle},
+    ).json()
+    assert comm_idem["idempotent_noop_count"] == 2
+    assert comm_idem["imported_count"] == 0
+
+    with sf() as db:
+        ev_c = (
+            db.execute(
+                select(TurnTraceEvidence).where(
+                    TurnTraceEvidence.turn_execution_id == tc_id,
+                    TurnTraceEvidence.is_current.is_(True),
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(ev_c) == 1
+        assert ev_c[0].matched_trace_id == "trace-Y"
+
+
+def test_h02_collector_rejects_trace_id_owned_by_other_turn(tmp_path: Path) -> None:
+    """H02 / H-AC02: collector path rejects matched_trace_id already owned by another turn."""
+    import httpx
+
+    from vieval_backend.models import CaseExecution, TurnExecution, TurnTraceEvidence
+    from vieval_backend.trace_service import collect_trace_for_turn
+    from vieval_worker.execution_worker import execute_turn_job
+
+    client, app = _make_client(tmp_path)
+    project_id, target_version_id, dataset_version_id = _seed_project_target_and_dataset(
+        client, two_reset_cases=False
+    )
+
+    conn_http = client.post(
+        f"/api/v1/projects/{project_id}/trace-connectors",
+        json={
+            "name": "Local Mock HTTP Collector H02",
+            "connector_type": "langfuse_mock",
+            "base_url": "http://127.0.0.1:19991",
+            "config": {"max_poll_attempts": 1, "use_http_mock": True},
+        },
+    ).json()
+
+    pre = client.post(
+        f"/api/v1/projects/{project_id}/runs/preflight",
+        json={
+            "name": "H02 Collector Ownership Run",
+            "dataset_version_id": dataset_version_id,
+            "target_version_id": target_version_id,
+            "run_mode": "mock",
+            "trace_connector_id": conn_http["id"],
+        },
+    ).json()
+    run = client.post(
+        f"/api/v1/projects/{project_id}/runs",
+        json={
+            "name": "H02 Collector Ownership Run",
+            "dataset_version_id": dataset_version_id,
+            "target_version_id": target_version_id,
+            "run_mode": "mock",
+            "trace_connector_id": conn_http["id"],
+            "preflight_token": pre["preflight_token"],
+            "auto_start": True,
+        },
+    ).json()
+    run_id = run["id"]
+
+    sf = app.state.session_factory
+    store = app.state.artifact_store
+    settings = app.state.settings
+    for _ in range(5):
+        with sf() as db:
+            tids = [
+                t.id
+                for t in db.execute(
+                    select(TurnExecution).where(
+                        TurnExecution.run_id == run_id, TurnExecution.status == "queued"
+                    )
+                )
+                .scalars()
+                .all()
+            ]
+        if not tids:
+            break
+        for tid in tids:
+            execute_turn_job(tid, session_factory=sf, artifact_store=store, settings=settings)
+
+    with sf() as db:
+        rows = db.execute(
+            select(TurnExecution, CaseExecution)
+            .join(CaseExecution, TurnExecution.case_execution_id == CaseExecution.id)
+            .where(TurnExecution.run_id == run_id)
+            .order_by(TurnExecution.turn_index.asc())
+        ).all()
+        turn_a, ce = rows[0]
+        turn_b, _ = rows[1]
+        turn_a.trace_ref_id = "SHARED-OWNED-TRACE"
+        turn_b.trace_ref_id = None
+        db.commit()
+        turn_b_id = turn_b.id
+        sess = ce.session_id
+
+    def _mock_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "SHARED-OWNED-TRACE",
+                        "sessionId": sess,
+                        "metadata": {"turn_index": 2, "attempt_no": 1},
+                        "output": {"response_text": "conflicting trace returned by collector"},
+                    }
+                ]
+            },
+        )
+
+    mock_http_client = httpx.Client(transport=httpx.MockTransport(_mock_handler))
+    try:
+        with sf() as db:
+            res = collect_trace_for_turn(
+                db,
+                turn_execution_id=turn_b_id,
+                artifact_store=store,
+                allowed_local_origins=["http://127.0.0.1:19991"],
+                http_client=mock_http_client,
+            )
+    finally:
+        mock_http_client.close()
+
+    assert res["status"] == "error"
+    assert res["matched_trace_id"] is None
+    with sf() as db:
+        tb_after = db.get(TurnExecution, turn_b_id)
+        assert tb_after is not None
+        assert tb_after.trace_ref_id is None
+        ev_b = db.execute(
+            select(TurnTraceEvidence).where(
+                TurnTraceEvidence.turn_execution_id == turn_b_id,
+                TurnTraceEvidence.is_current.is_(True),
+            )
+        ).scalar_one()
+        assert ev_b.error_code == "TRACE_ID_OWNED_BY_OTHER_TURN"
+        assert ev_b.matched_trace_id is None

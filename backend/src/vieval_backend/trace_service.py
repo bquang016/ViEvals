@@ -11,6 +11,7 @@ Provides:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from collections.abc import Callable
@@ -19,7 +20,7 @@ from typing import Any
 
 import httpx
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from vieval_backend.errors import AppError
@@ -54,6 +55,60 @@ from vieval_core.trace_collector import (
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def _acquire_trace_ownership_lock(db: Session, *, run_id: str, trace_id: str | None) -> None:
+    """Serialize cross-turn ownership claims for (run_id, trace_id) via PG advisory xact lock (H02).
+
+    Lock ordering invariant across all callers:
+    1. Row lock on TurnExecution (`_lock_row`)
+    2. Transaction-scoped advisory lock on `(run_id, trace_id)`
+    Automatically released on COMMIT or ROLLBACK; zero schema changes required.
+    """
+    if not trace_id:
+        return
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        digest = hashlib.sha256(f"vieval:trace_owner:{run_id}:{trace_id}".encode()).digest()
+        lock_key = int.from_bytes(digest[:8], "big", signed=True)
+        db.execute(text("SELECT pg_advisory_xact_lock(:lock_key)"), {"lock_key": lock_key})
+
+
+def _check_trace_id_ownership_conflict(
+    db: Session,
+    *,
+    run_id: str,
+    turn: TurnExecution,
+    trace_id: str | None,
+) -> str | None:
+    """Verify under lock that `trace_id` does not contradict `turn` or belong to another turn."""
+    if not trace_id:
+        return None
+    if turn.trace_ref_id and turn.trace_ref_id != trace_id:
+        return "contradictory_trace_id"
+    other_turn_owner = db.execute(
+        select(TurnExecution.id)
+        .where(
+            TurnExecution.run_id == run_id,
+            TurnExecution.id != turn.id,
+            TurnExecution.trace_ref_id == trace_id,
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+    if other_turn_owner is not None:
+        return "trace_id_owned_by_other_turn"
+    other_ev_owner = db.execute(
+        select(TurnTraceEvidence.turn_execution_id)
+        .where(
+            TurnTraceEvidence.run_id == run_id,
+            TurnTraceEvidence.turn_execution_id != turn.id,
+            TurnTraceEvidence.matched_trace_id == trace_id,
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+    if other_ev_owner is not None:
+        return "trace_id_owned_by_other_turn"
+    return None
 
 
 def _validate_project_secret_ref(
@@ -896,7 +951,7 @@ def collect_trace_for_turn(
             connector_id=connector_id,
             profile_id=profile_id,
             profile_hash=profile_hash,
-            matched_trace_id=fetch_res.matched_trace_id,
+            matched_trace_id=None,
             correlation_proof=fetch_res.correlation_proof,
             raw_artifact_id=None,
             raw_sha256=None,
@@ -910,6 +965,48 @@ def collect_trace_for_turn(
             error_message=fetch_res.error_message or "Trace collection failed.",
             event_type="trace_missing" if final_status == "missing" else "trace_error",
         )
+
+    # H02: Serialize cross-turn ownership of (run_id, matched_trace_id) across collector & offline
+    if fetch_res.matched_trace_id:
+        _acquire_trace_ownership_lock(db, run_id=run.id, trace_id=fetch_res.matched_trace_id)
+        ownership_err = _check_trace_id_ownership_conflict(
+            db,
+            run_id=run.id,
+            turn=turn,
+            trace_id=fetch_res.matched_trace_id,
+        )
+        if ownership_err is not None:
+            finalize_trace_poll_state(turn, attempts_used=effective_poll_attempt)
+            return _persist_evidence_snapshot(
+                db,
+                run=run,
+                case_exec=case_exec,
+                turn=turn,
+                status="error",
+                provenance=fetch_res.provenance,
+                connector_id=connector_id,
+                profile_id=profile_id,
+                profile_hash=profile_hash,
+                matched_trace_id=None,
+                correlation_proof={
+                    **fetch_res.correlation_proof,
+                    "rejected_trace_id": fetch_res.matched_trace_id,
+                    "ownership_conflict": ownership_err,
+                },
+                raw_artifact_id=None,
+                raw_sha256=None,
+                parse_status="unavailable",
+                normalized_evidence={},
+                normalized_sha256=None,
+                missing_flags=[f.field_key for f in profile_cfg.fields if f.enabled and f.required],
+                redaction_summary={},
+                poll_attempts=effective_poll_attempt,
+                error_code=ownership_err.upper(),
+                error_message=(
+                    f"Trace ID '{fetch_res.matched_trace_id}' rejected due to {ownership_err}."
+                ),
+                event_type="trace_error",
+            )
 
     # Found raw trace payload -> extract & normalize
     norm = extract_and_normalize_trace(fetch_res.raw_trace_bytes, profile_cfg)
@@ -1540,15 +1637,51 @@ def _match_offline_record(
     return "unmatched", None, "no_strict_correlation_match"
 
 
+def _evaluate_offline_import_batch(
+    records: list[Any],
+    lookups: _RunTurnLookups,
+) -> list[tuple[Any, str, _TurnLookupEntry | None, str]]:
+    """Shared deterministic batch matching for preview & commit (H01, IA420-FINAL-01).
+
+    Policy: if two or more distinct turns in the same uploaded bundle claim the same
+    unassigned `trace_id`, reject ALL conflicting claims deterministically as `ambiguous`
+    (`duplicate_trace_id_across_turns_in_bundle`) rather than guessing a winner. Same-turn
+    duplicates remain allowed (idempotent). Unrelated valid records in the bundle are preserved.
+    """
+    initial: list[tuple[Any, str, _TurnLookupEntry | None, str]] = []
+    claimed_turns_by_trace_id: dict[str, set[str]] = {}
+
+    for rec in records:
+        outcome, entry, matched_by = _match_offline_record(rec, lookups)
+        initial.append((rec, outcome, entry, matched_by))
+        if outcome == "matched" and entry is not None and rec.trace_id:
+            claimed_turns_by_trace_id.setdefault(rec.trace_id, set()).add(entry[0].id)
+
+    conflicting_bundle_trace_ids = {
+        tid for tid, turn_ids in claimed_turns_by_trace_id.items() if len(turn_ids) > 1
+    }
+    if not conflicting_bundle_trace_ids:
+        return initial
+
+    resolved: list[tuple[Any, str, _TurnLookupEntry | None, str]] = []
+    for rec, outcome, entry, matched_by in initial:
+        if outcome == "matched" and rec.trace_id in conflicting_bundle_trace_ids:
+            resolved.append((rec, "ambiguous", None, "duplicate_trace_id_across_turns_in_bundle"))
+        else:
+            resolved.append((rec, outcome, entry, matched_by))
+    return resolved
+
+
 def preview_offline_trace_import(
     db: Session,
     *,
     run: Run,
     raw_bytes: bytes,
 ) -> dict[str, Any]:
-    """Zero-write preview of offline JSON/JSONL trace import against run turns (R10, IA420-02)."""
+    """Zero-write preview of offline JSON/JSONL trace import against run turns (R10, H01)."""
     parsed = parse_offline_trace_import(raw_bytes)
     lookups = _build_run_turn_lookup(db, run)
+    evaluated = _evaluate_offline_import_batch(parsed.records, lookups)
 
     matched_count = 0
     unmatched_count = 0
@@ -1556,8 +1689,7 @@ def preview_offline_trace_import(
     malformed_count = 0
     preview_items: list[dict[str, Any]] = []
 
-    for rec in parsed.records:
-        outcome, entry, matched_by = _match_offline_record(rec, lookups)
+    for rec, outcome, entry, matched_by in evaluated:
         if outcome == "matched":
             matched_count += 1
         elif outcome == "ambiguous":
@@ -1666,8 +1798,7 @@ def commit_offline_trace_import(
     rejected_records: list[dict[str, Any]] = []
 
     matched_batch: list[tuple[Any, _TurnLookupEntry, str]] = []
-    for rec in parsed.records:
-        outcome, entry, matched_by = _match_offline_record(rec, lookups)
+    for rec, outcome, entry, matched_by in _evaluate_offline_import_batch(parsed.records, lookups):
         if outcome != "matched" or entry is None:
             if outcome == "ambiguous":
                 skipped_ambiguous += 1
@@ -1688,7 +1819,7 @@ def commit_offline_trace_import(
             continue
         matched_batch.append((rec, entry, matched_by))
 
-    # Deterministic turn-ID order + row-level SELECT FOR UPDATE prevents PG16 races (IA420-02, F02)
+    # Deterministic turn-ID order + row lock + PG advisory xact lock on (run_id, trace_id) (H02)
     matched_batch.sort(key=lambda item: (item[1][0].id, item[0].record_index))
     claimed_trace_ids_in_batch: dict[str, str] = {}
 
@@ -1698,40 +1829,19 @@ def commit_offline_trace_import(
         if turn is None:
             continue
 
-        # Re-verify trace_id ownership & attempt/correlation pairing under row lock (F02)
+        # Re-verify trace_id ownership atomically under (run_id, trace_id) lock (H02)
         lock_rejection: str | None = None
         if rec.trace_id:
-            if turn.trace_ref_id and turn.trace_ref_id != rec.trace_id:
-                lock_rejection = "contradictory_trace_id"
-            elif (
+            _acquire_trace_ownership_lock(db, run_id=run.id, trace_id=rec.trace_id)
+            if (
                 rec.trace_id in claimed_trace_ids_in_batch
                 and claimed_trace_ids_in_batch[rec.trace_id] != turn.id
             ):
                 lock_rejection = "trace_id_owned_by_other_turn"
             else:
-                other_turn_owner = db.execute(
-                    select(TurnExecution.id)
-                    .where(
-                        TurnExecution.run_id == run.id,
-                        TurnExecution.id != turn.id,
-                        TurnExecution.trace_ref_id == rec.trace_id,
-                    )
-                    .limit(1)
-                ).scalar_one_or_none()
-                if other_turn_owner is not None:
-                    lock_rejection = "trace_id_owned_by_other_turn"
-                else:
-                    other_ev_owner = db.execute(
-                        select(TurnTraceEvidence.turn_execution_id)
-                        .where(
-                            TurnTraceEvidence.run_id == run.id,
-                            TurnTraceEvidence.turn_execution_id != turn.id,
-                            TurnTraceEvidence.matched_trace_id == rec.trace_id,
-                        )
-                        .limit(1)
-                    ).scalar_one_or_none()
-                    if other_ev_owner is not None:
-                        lock_rejection = "trace_id_owned_by_other_turn"
+                lock_rejection = _check_trace_id_ownership_conflict(
+                    db, run_id=run.id, turn=turn, trace_id=rec.trace_id
+                )
 
         if lock_rejection is None and (rec.attempt_no is not None or rec.request_correlation_id):
             live_atts = (
@@ -1767,6 +1877,7 @@ def commit_offline_trace_import(
                         lock_rejection = "contradictory_attempt_correlation_pair"
 
         if lock_rejection is not None:
+            db.rollback()
             skipped_unmatched += 1
             rejected_records.append(
                 {
