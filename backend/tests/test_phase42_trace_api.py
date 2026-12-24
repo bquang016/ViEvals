@@ -560,3 +560,280 @@ def test_ac05_ac07_r10_delayed_missing_malformed_no_trace_and_offline_import(
     assert t2_trace["history"][0]["status"] == "imported_offline"
     assert t2_trace["history"][0]["provenance"] == "offline_json_import"
     assert t2_trace["history"][1]["status"] == "missing"
+
+
+def test_ia420_02_ia420_03_offline_contradictions_mandatory_raw_and_bundle_preservation(
+    tmp_path: Path,
+) -> None:
+    """Audit reproductions IA420-02 & IA420-03: reject offline contradictions, keep raw bundle."""
+    client, app = _make_client(tmp_path)
+    project_id, target_version_id, dataset_version_id = _seed_project_target_and_dataset(
+        client, two_reset_cases=True
+    )
+
+    # Profile with preserve_raw_trace=False MUST STILL persist raw artifact (IA420-03)
+    prof_cfg = build_default_langfuse_extraction_profile().model_dump(mode="json")
+    prof_cfg["preserve_raw_trace"] = False
+    prof_resp = client.post(
+        f"/api/v1/projects/{project_id}/trace-profiles",
+        json={
+            "profile_key": "try_omit_raw",
+            "name": "Try Omit Raw",
+            "config": prof_cfg,
+        },
+    )
+    assert prof_resp.status_code == 200
+    conn = client.post(
+        f"/api/v1/projects/{project_id}/trace-connectors",
+        json={"name": "Mock LF", "connector_type": "langfuse_mock", "config": {}},
+    ).json()
+
+    pre = client.post(
+        f"/api/v1/projects/{project_id}/runs/preflight",
+        json={
+            "name": "IA420-02/03 Run",
+            "dataset_version_id": dataset_version_id,
+            "target_version_id": target_version_id,
+            "run_mode": "mock",
+            "trace_connector_id": conn["id"],
+            "trace_extraction_profile_id": prof_resp.json()["id"],
+        },
+    ).json()
+    run = client.post(
+        f"/api/v1/projects/{project_id}/runs",
+        json={
+            "name": "IA420-02/03 Run",
+            "dataset_version_id": dataset_version_id,
+            "target_version_id": target_version_id,
+            "run_mode": "mock",
+            "trace_connector_id": conn["id"],
+            "trace_extraction_profile_id": prof_resp.json()["id"],
+            "preflight_token": pre["preflight_token"],
+            "auto_start": True,
+        },
+    ).json()
+    run_id = run["id"]
+    _drain_turn_and_trace_jobs(app, run_id)
+
+    with app.state.session_factory() as db:
+        ce1 = db.execute(
+            select(CaseExecution).where(
+                CaseExecution.run_id == run_id, CaseExecution.external_case_key == "CASE-001"
+            )
+        ).scalar_one()
+        ce2 = db.execute(
+            select(CaseExecution).where(
+                CaseExecution.run_id == run_id, CaseExecution.external_case_key == "CASE-002"
+            )
+        ).scalar_one()
+        t1 = db.execute(
+            select(TurnExecution).where(
+                TurnExecution.case_execution_id == ce1.id, TurnExecution.turn_index == 1
+            )
+        ).scalar_one()
+
+    # IA420-03: Even though profile had preserve_raw_trace=False, raw artifact MUST be stored!
+    t1_trace = client.get(f"/api/v1/runs/{run_id}/turns/{t1.id}/trace").json()
+    assert t1_trace["current_evidence"]["raw_trace_artifact_id"] is not None
+    assert t1_trace["current_evidence"]["raw_trace_sha256"] is not None
+
+    # IA420-02 reproductions:
+    # Record 0: explicit turn_a (t1.id) WITH session_b (ce2.session_id) -> MUST reject!
+    # Record 1: case_a (CASE-001) fallback WITH session_b (ce2.session_id) -> MUST reject!
+    # Record 2: valid match for ce2 turn 1 with custom whitespace
+    contradictory_bundle = (
+        "[\n"
+        f'  {{"id": "bad-1", "turn_execution_id": "{t1.id}", "sessionId": "{ce2.session_id}", '
+        '"turn_index": 1, "output": {"response_text": "wrong"}},\n'
+        f'  {{"id": "bad-2", "external_case_key": "CASE-001", "sessionId": "{ce2.session_id}", '
+        '"turn_index": 1, "output": {"response_text": "wrong cross-case"}},\n'
+        '  {"id": "bad-3", "external_case_key": "CASE-001", "sessionId": "nonexistent-sess-999", '
+        '"turn_index": 1, "output": {"response_text": "wrong fallback"}},\n'
+        f'  {{"id": "good-4",   "sessionId": "{ce2.session_id}", "turn_index": 1, '
+        '"output": {"response_text": "exact match"}}\n'
+        "]"
+    )
+    prev = client.post(
+        f"/api/v1/runs/{run_id}/traces/import/preview",
+        json={"content_text": contradictory_bundle},
+    ).json()
+    assert prev["matched_count"] == 1
+    assert prev["unmatched_count"] == 3
+    assert prev["preview_items"][0]["outcome"] == "unmatched"
+    assert prev["preview_items"][0]["matched_by"] == "contradictory_session_id"
+    assert prev["preview_items"][1]["outcome"] == "unmatched"
+    assert prev["preview_items"][1]["matched_by"] == "contradictory_external_case_key"
+    assert prev["preview_items"][2]["outcome"] == "unmatched"
+    assert prev["preview_items"][2]["matched_by"] == "session_id_mismatch"
+    assert prev["preview_items"][3]["outcome"] == "matched"
+
+    comm = client.post(
+        f"/api/v1/runs/{run_id}/traces/import/commit",
+        json={"content_text": contradictory_bundle},
+    ).json()
+    assert comm["imported_count"] == 1
+    assert comm["skipped_unmatched"] == 3
+    assert comm["raw_bundle_artifact_id"] is not None
+    assert len(comm["rejected_records"]) == 3
+    assert comm["rejected_records"][0]["reason"] == "contradictory_session_id"
+    assert comm["rejected_records"][1]["reason"] == "contradictory_external_case_key"
+    assert comm["rejected_records"][2]["reason"] == "session_id_mismatch"
+
+
+def test_ia420_04_durable_bounded_polling_overrides_and_stale_job_fencing(
+    tmp_path: Path,
+) -> None:
+    """Audit reproduction IA420-04: durable poll count, frozen overrides & stale epoch fencing."""
+    from vieval_backend.execution_service import reconcile_durable_execution
+    from vieval_backend.trace_service import collect_trace_for_turn, get_trace_poll_state
+
+    client, app = _make_client(tmp_path)
+    project_id, target_version_id, dataset_version_id = _seed_project_target_and_dataset(
+        client, two_reset_cases=False
+    )
+
+    # Connector 1: delayed beyond max_poll_attempts=2 (will exhaust)
+    conn_delayed = client.post(
+        f"/api/v1/projects/{project_id}/trace-connectors",
+        json={
+            "name": "Delayed Exhaust Connector",
+            "connector_type": "langfuse_mock",
+            "config": {
+                "max_poll_attempts": 2,
+                "mock_behavior": {"delay_until_attempt": 5},
+            },
+        },
+    ).json()
+    # Connector 2: healthy override connector (delay_until_attempt=2, max_poll_attempts=3)
+    conn_override = client.post(
+        f"/api/v1/projects/{project_id}/trace-connectors",
+        json={
+            "name": "Override Connector",
+            "connector_type": "langfuse_mock",
+            "config": {
+                "max_poll_attempts": 3,
+                "mock_behavior": {"delay_until_attempt": 2, "mock_flow": "override_flow_v2"},
+            },
+        },
+    ).json()
+
+    pre = client.post(
+        f"/api/v1/projects/{project_id}/runs/preflight",
+        json={
+            "name": "IA420-04 Durable Poll Run",
+            "dataset_version_id": dataset_version_id,
+            "target_version_id": target_version_id,
+            "run_mode": "mock",
+            "trace_connector_id": conn_delayed["id"],
+        },
+    ).json()
+    run = client.post(
+        f"/api/v1/projects/{project_id}/runs",
+        json={
+            "name": "IA420-04 Durable Poll Run",
+            "dataset_version_id": dataset_version_id,
+            "target_version_id": target_version_id,
+            "run_mode": "mock",
+            "trace_connector_id": conn_delayed["id"],
+            "preflight_token": pre["preflight_token"],
+            "auto_start": True,
+        },
+    ).json()
+    run_id = run["id"]
+
+    # Execute turns only (without draining traces)
+    sf = app.state.session_factory
+    store = app.state.artifact_store
+    settings = app.state.settings
+    for _ in range(5):
+        with sf() as db:
+            tids = [
+                t.id
+                for t in db.execute(
+                    select(TurnExecution).where(
+                        TurnExecution.run_id == run_id, TurnExecution.status == "queued"
+                    )
+                )
+                .scalars()
+                .all()
+            ]
+        if not tids:
+            break
+        for tid in tids:
+            execute_turn_job(tid, session_factory=sf, artifact_store=store, settings=settings)
+
+    with sf() as db:
+        t1 = db.execute(
+            select(TurnExecution).where(
+                TurnExecution.run_id == run_id, TurnExecution.turn_index == 1
+            )
+        ).scalar_one()
+        t1_id = t1.id
+
+    # Request async re-fetch with conn_override (bumps epoch -> 2, freezes connector_override_id)
+    rf = client.post(
+        f"/api/v1/runs/{run_id}/turns/{t1_id}/trace/refetch",
+        json={"connector_override_id": conn_override["id"], "execute_sync": False},
+    ).json()
+    epoch2 = rf["trace_job_epoch"]
+    assert epoch2 >= 2
+
+    # Run attempt 1 under epoch2 -> returns retry_poll, durable attempts_used == 1
+    with sf() as db:
+        r1 = collect_trace_for_turn(
+            db,
+            turn_execution_id=t1_id,
+            artifact_store=store,
+            poll_attempt=1,
+            trace_job_epoch=epoch2,
+        )
+        assert r1["status"] == "retry_poll"
+        assert r1["next_poll_attempt"] == 2
+        assert r1["connector_override_id"] == conn_override["id"]
+
+    # Simulate worker crash & Redis FLUSHALL: reconcile_durable_execution MUST preserve
+    # poll_attempt=2, trace_job_epoch=epoch2, AND connector_override_id (NEVER reset to 1!)
+    reconciled_payloads: list[dict[str, Any]] = []
+    with sf() as db:
+        reconcile_durable_execution(
+            db,
+            dispatch_fn=lambda q, p: reconciled_payloads.append(p),
+            run_id=run_id,
+            stale_queued_after_sec=0.0,
+        )
+    t1_reconciled = [
+        p
+        for p in reconciled_payloads
+        if p.get("kind") == "collect_trace" and p.get("turn_execution_id") == t1_id
+    ]
+    assert len(t1_reconciled) >= 1
+    last_p = t1_reconciled[-1]
+    assert last_p["poll_attempt"] == 2
+    assert last_p["trace_job_epoch"] == epoch2
+    assert last_p["connector_override_id"] == conn_override["id"]
+
+    # Execute recovered attempt 2 -> succeeds using frozen conn_override!
+    with sf() as db:
+        r2 = collect_trace_for_turn(
+            db,
+            turn_execution_id=t1_id,
+            artifact_store=store,
+            poll_attempt=last_p["poll_attempt"],
+            trace_job_epoch=last_p["trace_job_epoch"],
+            connector_override_id=last_p["connector_override_id"],
+        )
+        assert r2["status"] == "collected"
+        st = get_trace_poll_state(db.get(TurnExecution, t1_id))  # type: ignore[arg-type]
+        assert st["terminal"] is True
+
+    # Verify stale delayed job from old epoch=1 is FENCED OUT and cannot overwrite newer evidence!
+    with sf() as db:
+        stale = collect_trace_for_turn(
+            db,
+            turn_execution_id=t1_id,
+            artifact_store=store,
+            poll_attempt=2,
+            trace_job_epoch=1,
+        )
+        assert stale["status"] == "stale_ignored"
+        assert stale["reason"] == "stale_trace_job_epoch"

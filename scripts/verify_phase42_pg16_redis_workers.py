@@ -15,6 +15,7 @@ Covers AC08, AC09, AC10, R08, R09, R12:
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -26,15 +27,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import redis
 from sqlalchemy import create_engine, func, inspect, select, text
 
 from vieval_backend.db import build_engine, build_session_factory
 from vieval_backend.execution_service import (
     create_run_from_preflight,
+    reconcile_durable_execution,
     relay_outbox_events,
     run_preflight,
 )
 from vieval_backend.models import (
+    CaseExecution,
     Dataset,
     DatasetVersion,
     Project,
@@ -50,6 +54,8 @@ from vieval_backend.models import (
 )
 from vieval_backend.security import hash_password
 from vieval_backend.trace_service import (
+    collect_trace_for_turn,
+    commit_offline_trace_import,
     create_trace_connector,
     create_trace_extraction_profile_version,
     get_run_trace_summary,
@@ -319,42 +325,39 @@ def _run_stress_batch(
         )
         assert curr_count == num_cases, f"{label}: expected {num_cases} current evidence, got {curr_count}"
 
-    # For 100-case run, also verify Re-fetch without chatbot replay on a collected turn
-    refetch_verified = False
-    if num_cases == 100:
-        with sf() as db:
-            run_obj = db.get(Run, run_id)
-            assert run_obj is not None
-            first_turn = db.execute(
-                select(TurnExecution)
-                .where(TurnExecution.run_id == run_id, TurnExecution.trace_status == "collected")
-                .limit(1)
+    # Verify Re-fetch idempotency & zero chatbot replay at BOTH 100 and 1,000 scales (F05, F-AC05)
+    with sf() as db:
+        run_obj = db.get(Run, run_id)
+        assert run_obj is not None
+        first_turn = db.execute(
+            select(TurnExecution)
+            .where(TurnExecution.run_id == run_id, TurnExecution.trace_status == "collected")
+            .limit(1)
+        ).scalar_one()
+        att_before = int(
+            db.execute(
+                select(func.count())
+                .select_from(TurnAttempt)
+                .where(TurnAttempt.turn_execution_id == first_turn.id)
             ).scalar_one()
-            att_before = int(
-                db.execute(
-                    select(func.count())
-                    .select_from(TurnAttempt)
-                    .where(TurnAttempt.turn_execution_id == first_turn.id)
-                ).scalar_one()
-            )
-            rf = request_trace_refetch_for_turn(
-                db,
-                run=run_obj,
-                turn_execution_id=first_turn.id,
-                artifact_store=store,
-                execute_sync=True,
-            )
-            att_after = int(
-                db.execute(
-                    select(func.count())
-                    .select_from(TurnAttempt)
-                    .where(TurnAttempt.turn_execution_id == first_turn.id)
-                ).scalar_one()
-            )
-            assert rf["chatbot_replayed"] is False
-            assert rf["idempotent_noop"] is True
-            assert att_before == att_after
-            refetch_verified = True
+        )
+        rf = request_trace_refetch_for_turn(
+            db,
+            run=run_obj,
+            turn_execution_id=first_turn.id,
+            artifact_store=store,
+            execute_sync=True,
+        )
+        att_after = int(
+            db.execute(
+                select(func.count())
+                .select_from(TurnAttempt)
+                .where(TurnAttempt.turn_execution_id == first_turn.id)
+            ).scalar_one()
+        )
+        assert rf["chatbot_replayed"] is False
+        assert rf["idempotent_noop"] is True
+        assert att_before == att_after
 
     return {
         "cases": num_cases,
@@ -363,7 +366,189 @@ def _run_stress_batch(
         "missing": sc["missing"],
         "unique_matched_trace_ids": summary["unique_matched_trace_ids"],
         "zero_lost_or_duplicate": True,
-        "refetch_idempotent_no_replay": refetch_verified,
+        "refetch_idempotent_no_replay": True,
+    }
+
+
+def _verify_pg16_concurrency_and_redis_loss_recovery(
+    *, sf: Any, store: LocalFilesystemArtifactStore, redis_url: str
+) -> dict[str, Any]:
+    """Verify F-AC02 (PG16 concurrent worker + offline import) & F-AC04 (Redis loss recovery)."""
+    user_id, proj_id, tv_id, dv_id, conn_id, prof_id = _seed_stress_dataset(
+        sf, num_cases=2, missing_every_n=99, label="fault"
+    )
+    policy = ExecutionPolicyConfig(concurrency_limit=2, max_safe_retries=0, repeats=1)
+    with sf() as db:
+        pre = run_preflight(
+            db,
+            project_id=proj_id,
+            user_id=user_id,
+            name="P42 Concurrency & Recovery",
+            dataset_version_id=dv_id,
+            target_version_id=tv_id,
+            run_mode="mock",
+            suite_id=None,
+            selected_case_ids=None,
+            policy=policy,
+            trace_connector_id=conn_id,
+            trace_extraction_profile_id=prof_id,
+        )
+        run = create_run_from_preflight(
+            db,
+            project_id=proj_id,
+            user_id=user_id,
+            name="P42 Concurrency & Recovery",
+            dataset_version_id=dv_id,
+            target_version_id=tv_id,
+            run_mode="mock",
+            suite_id=None,
+            selected_case_ids=None,
+            policy=policy,
+            preflight_token=pre["preflight_token"],
+            auto_start=True,
+            trace_connector_id=conn_id,
+            trace_extraction_profile_id=prof_id,
+        )
+        run_id = run.id
+        relay_outbox_events(db, dispatch_fn=dispatch_outbox_to_dramatiq, run_id=run_id)
+
+    # Wait for both turns to finish
+    deadline = time.perf_counter() + 30.0
+    while time.perf_counter() < deadline:
+        with sf() as db:
+            relay_outbox_events(db, dispatch_fn=dispatch_outbox_to_dramatiq, run_id=run_id)
+            s = get_run_trace_summary(db, run_id=run_id)
+            if s["status_counts"]["collected"] >= 2:
+                break
+        time.sleep(0.2)
+
+    with sf() as db:
+        t_rows = (
+            db.execute(
+                select(TurnExecution, CaseExecution)
+                .join(CaseExecution, TurnExecution.case_execution_id == CaseExecution.id)
+                .where(TurnExecution.run_id == run_id)
+            )
+            .all()
+        )
+        t1_id = t_rows[0][0].id
+        s1 = t_rows[0][1].session_id
+        t2_id = t_rows[1][0].id
+
+    # 1. PG16 concurrent worker re-fetch + offline trace import on the exact same turn (F-AC02)
+    offline_payload = json.dumps(
+        [
+            {
+                "id": "pg16-concurrent-off-1",
+                "sessionId": s1,
+                "turn_index": 1,
+                "output": {"response_text": "Concurrent offline trace"},
+            }
+        ]
+    ).encode("utf-8")
+
+    def _run_offline_commit() -> dict[str, Any]:
+        with sf() as db:
+            r = db.get(Run, run_id)
+            assert r is not None
+            return commit_offline_trace_import(
+                db, run=r, raw_bytes=offline_payload, artifact_store=store
+            )
+
+    def _run_worker_collect() -> dict[str, Any]:
+        with sf() as db:
+            return collect_trace_for_turn(db, turn_execution_id=t1_id, artifact_store=store)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(_run_offline_commit)
+        f2 = pool.submit(_run_worker_collect)
+        res_off = f1.result(timeout=15)
+        res_wrk = f2.result(timeout=15)
+
+    with sf() as db:
+        curr_cnt = int(
+            db.execute(
+                select(func.count())
+                .select_from(TurnTraceEvidence)
+                .where(
+                    TurnTraceEvidence.turn_execution_id == t1_id,
+                    TurnTraceEvidence.is_current.is_(True),
+                )
+            ).scalar_one()
+        )
+        all_attempts = list(
+            db.execute(
+                select(TurnTraceEvidence.collection_attempt_no)
+                .where(TurnTraceEvidence.turn_execution_id == t1_id)
+                .order_by(TurnTraceEvidence.collection_attempt_no.asc())
+            )
+            .scalars()
+            .all()
+        )
+    assert curr_cnt == 1, f"Expected exactly 1 current evidence on PG16, got {curr_cnt}"
+    assert all_attempts == list(range(1, len(all_attempts) + 1))
+
+    # 2. Redis FLUSHALL durable bounded polling + frozen override recovery (F-AC04)
+    with sf() as db:
+        ov_conn = create_trace_connector(
+            db,
+            project_id=proj_id,
+            user_id=user_id,
+            name="Delayed Override PG16",
+            connector_type="langfuse_mock",
+            base_url=None,
+            secret_ref_id=None,
+            config={"max_poll_attempts": 3, "mock_behavior": {"delay_until_attempt": 2}},
+        )
+        r = db.get(Run, run_id)
+        assert r is not None
+        rf = request_trace_refetch_for_turn(
+            db,
+            run=r,
+            turn_execution_id=t2_id,
+            artifact_store=store,
+            connector_override_id=ov_conn.id,
+            execute_sync=False,
+        )
+        ep = rf["trace_job_epoch"]
+        # Execute attempt 1 -> retry_poll, then FLUSHALL Redis!
+        r1 = collect_trace_for_turn(
+            db, turn_execution_id=t2_id, artifact_store=store, poll_attempt=1, trace_job_epoch=ep
+        )
+        assert r1["status"] == "retry_poll"
+        assert r1["next_poll_attempt"] == 2
+
+    rc = redis.Redis.from_url(redis_url)
+    try:
+        rc.flushall()
+    finally:
+        rc.close()
+
+    # Reconcile after Redis FLUSHALL and let real Dramatiq worker finish attempt 2!
+    with sf() as db:
+        reconcile_durable_execution(
+            db,
+            dispatch_fn=dispatch_outbox_to_dramatiq,
+            run_id=run_id,
+            stale_queued_after_sec=0.0,
+        )
+    deadline2 = time.perf_counter() + 25.0
+    recovered_status = ""
+    while time.perf_counter() < deadline2:
+        with sf() as db:
+            t2 = db.get(TurnExecution, t2_id)
+            assert t2 is not None
+            recovered_status = t2.trace_status
+            if recovered_status == "collected":
+                break
+        time.sleep(0.25)
+    assert recovered_status == "collected", f"Expected collected after Redis FLUSHALL, got {recovered_status}"
+
+    return {
+        "pg16_concurrent_exact_one_current": True,
+        "pg16_concurrent_attempts": all_attempts,
+        "concurrent_outcomes": {"offline": res_off.get("imported_count"), "worker": res_wrk.get("status")},
+        "redis_flushall_durable_override_recovered": True,
     }
 
 
@@ -447,6 +632,11 @@ def main() -> int:
             sf = build_session_factory(build_engine(fresh_url))
             store = LocalFilesystemArtifactStore(tmp_dir)
 
+            results["pg16_concurrency_and_redis_recovery"] = (
+                _verify_pg16_concurrency_and_redis_loss_recovery(
+                    sf=sf, store=store, redis_url=redis_url
+                )
+            )
             results["stress_100_cases"] = _run_stress_batch(
                 sf=sf,
                 store=store,

@@ -475,6 +475,27 @@ def evaluate_jsonpath(data: Any, expr: str) -> tuple[bool, Any]:
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _PHONE_RE = re.compile(r"(?<!\d)(?:\+?\d{1,3}[\s.-]?)?(?:\d[\s.-]?){9,11}(?!\d)")
+_SECRET_VALUE_RE = re.compile(
+    r"(?:Bearer\s+[A-Za-z0-9._~+/=-]{8,}|(?:sk|pk)(?:-lf)?-[A-Za-z0-9_-]{8,})"
+)
+
+
+def _is_mandatory_secret_key(key_name: str, extra_keys: set[str]) -> bool:
+    k_lower = key_name.strip().lower()
+    if k_lower in extra_keys:
+        return True
+    return any(
+        marker in k_lower
+        for marker in (
+            "secret",
+            "password",
+            "passwd",
+            "api_key",
+            "apikey",
+            "token",
+            "authorization",
+        )
+    )
 
 
 def redact_trace_payload(
@@ -483,8 +504,11 @@ def redact_trace_payload(
     redact_keys: list[str] | tuple[str, ...] = DEFAULT_REDACT_KEYS,
     redact_pii_patterns: bool = False,
 ) -> tuple[Any, dict[str, Any]]:
-    """Deep-redact sensitive keys and optional PII patterns without mutating input."""
-    key_set = {k.strip().lower() for k in redact_keys if k.strip()}
+    """Deep-redact mandatory secrets and optional PII without mutating input (F03, IA420-03)."""
+    # Mandatory DEFAULT_REDACT_KEYS can NEVER be disabled by passing empty redact_keys
+    key_set = {k.strip().lower() for k in DEFAULT_REDACT_KEYS} | {
+        k.strip().lower() for k in redact_keys if k.strip()
+    }
     redacted_paths: list[str] = []
 
     def _walk(node: Any, path: str) -> Any:
@@ -493,10 +517,7 @@ def redact_trace_payload(
             for k, v in node.items():
                 k_str = str(k)
                 child_path = f"{path}.{k_str}" if path else k_str
-                k_lower = k_str.lower()
-                if k_lower in key_set or any(
-                    marker in k_lower for marker in ("secret", "password", "api_key", "token")
-                ):
+                if _is_mandatory_secret_key(k_str, key_set):
                     out[k_str] = "[REDACTED]"
                     redacted_paths.append(child_path)
                 else:
@@ -504,9 +525,11 @@ def redact_trace_payload(
             return out
         if isinstance(node, list):
             return [_walk(item, f"{path}[{idx}]") for idx, item in enumerate(node)]
-        if isinstance(node, str) and redact_pii_patterns:
-            replaced = _EMAIL_RE.sub("[REDACTED_EMAIL]", node)
-            replaced = _PHONE_RE.sub("[REDACTED_PHONE]", replaced)
+        if isinstance(node, str):
+            replaced = _SECRET_VALUE_RE.sub("[REDACTED]", node)
+            if redact_pii_patterns:
+                replaced = _EMAIL_RE.sub("[REDACTED_EMAIL]", replaced)
+                replaced = _PHONE_RE.sub("[REDACTED_PHONE]", replaced)
             if replaced != node:
                 redacted_paths.append(path or "$")
             return replaced
@@ -516,6 +539,7 @@ def redact_trace_payload(
     return sanitized, {
         "redacted_count": len(redacted_paths),
         "redacted_paths": redacted_paths[:50],
+        "mandatory_secret_redaction": True,
     }
 
 
@@ -552,17 +576,38 @@ def _extract_candidate_meta(candidate: dict[str, Any]) -> dict[str, Any]:
     return meta if isinstance(meta, dict) else {}
 
 
+_STRICT_INT_RE = re.compile(r"^-?\d+$")
+
+
+def _parse_optional_strict_int(val: Any) -> tuple[bool, int | None]:
+    """Parse optional integer without raising uncaught ValueError/TypeError (IA420-01)."""
+    if val is None:
+        return True, None
+    if isinstance(val, bool):
+        return False, None
+    if isinstance(val, int):
+        return True, val
+    if isinstance(val, str):
+        stripped = val.strip()
+        if _STRICT_INT_RE.fullmatch(stripped):
+            return True, int(stripped)
+        return False, None
+    return False, None
+
+
 def correlate_trace_candidates(
     query: TraceCorrelationQuery,
     candidates: list[dict[str, Any]],
     *,
     strategy: TraceCorrelationStrategy = "trace_id_then_session_turn",
 ) -> TraceCorrelationResult:
-    """Strictly correlate a single trace to a turn.
+    """Strictly correlate a single trace to a turn (R03, AC01, AC02, IA420-01).
 
-    Rules (R03, AC01, AC02):
+    Rules:
     - NEVER infer correlation from user_id alone (same user across $RESET sessions must isolate).
-    - Reject any candidate whose session_id or case_execution_id contradicts query.
+    - Reject ANY candidate with contradictory supplied identifiers across ALL tiers
+      (run_id, case_execution_id, turn_execution_id, session_id, turn_index, attempt_no,
+      trace_id, request_correlation_id) or malformed integer indices.
     - Prefer trace_id -> request_correlation_id -> (session_id, turn_index, attempt_no).
     - Ambiguous multi-match returns explicit 'ambiguous' error instead of guessing.
     """
@@ -582,41 +627,77 @@ def correlate_trace_candidates(
         meta = _extract_candidate_meta(cand)
         cand_trace_id = cand.get("id") or cand.get("trace_id")
         cand_session_id = cand.get("sessionId") or cand.get("session_id") or meta.get("session_id")
-        cand_case_exec_id = meta.get("case_execution_id")
-        cand_run_id = meta.get("run_id")
+        cand_case_exec_id = cand.get("case_execution_id") or meta.get("case_execution_id")
+        cand_turn_exec_id = cand.get("turn_execution_id") or meta.get("turn_execution_id")
+        cand_run_id = cand.get("run_id") or meta.get("run_id")
         cand_corr_id = (
             cand.get("request_correlation_id")
             or meta.get("request_correlation_id")
             or meta.get("correlation_id")
         )
-        cand_turn_index = meta.get("turn_index")
-        if cand_turn_index is None:
-            cand_turn_index = cand.get("turn_index")
-        cand_attempt_no = meta.get("attempt_no")
-        if cand_attempt_no is None:
-            cand_attempt_no = cand.get("attempt_no")
+        raw_turn_index = (
+            meta.get("turn_index") if meta.get("turn_index") is not None else cand.get("turn_index")
+        )
+        raw_attempt_no = (
+            meta.get("attempt_no") if meta.get("attempt_no") is not None else cand.get("attempt_no")
+        )
 
-        # Hard cross-session / cross-case / cross-run isolation guards ($RESET safety)
+        # Safe strict integer parsing (no uncaught ValueError on "invalid" — IA420-01)
+        ok_tidx, cand_turn_index = _parse_optional_strict_int(raw_turn_index)
+        if not ok_tidx:
+            rejected_count += 1
+            rejected_reasons.append("invalid_turn_index")
+            continue
+        ok_att, cand_attempt_no = _parse_optional_strict_int(raw_attempt_no)
+        if not ok_att:
+            rejected_count += 1
+            rejected_reasons.append("invalid_attempt_no")
+            continue
+
+        # Cross-tier contradiction guards: reject ANY conflicting supplied identifier (IA420-01)
         if cand_session_id is not None and str(cand_session_id) != query.session_id:
             rejected_count += 1
             rejected_reasons.append("session_id_mismatch")
-            continue
-        if cand_case_exec_id is not None and str(cand_case_exec_id) != query.case_execution_id:
-            rejected_count += 1
-            rejected_reasons.append("case_execution_id_mismatch")
             continue
         if cand_run_id is not None and str(cand_run_id) != query.run_id:
             rejected_count += 1
             rejected_reasons.append("run_id_mismatch")
             continue
+        if cand_case_exec_id is not None and str(cand_case_exec_id) != query.case_execution_id:
+            rejected_count += 1
+            rejected_reasons.append("case_execution_id_mismatch")
+            continue
+        if cand_turn_exec_id is not None and str(cand_turn_exec_id) != query.turn_execution_id:
+            rejected_count += 1
+            rejected_reasons.append("turn_execution_id_mismatch")
+            continue
+        if cand_turn_index is not None and cand_turn_index != query.turn_index:
+            rejected_count += 1
+            rejected_reasons.append("turn_index_mismatch")
+            continue
+        if cand_attempt_no is not None and cand_attempt_no != query.attempt_no:
+            rejected_count += 1
+            rejected_reasons.append("attempt_no_mismatch")
+            continue
+        if (
+            query.trace_ref_id
+            and cand_trace_id is not None
+            and str(cand_trace_id) != query.trace_ref_id
+        ):
+            rejected_count += 1
+            rejected_reasons.append("trace_id_mismatch")
+            continue
+        if (
+            query.request_correlation_id
+            and cand_corr_id is not None
+            and str(cand_corr_id) != query.request_correlation_id
+        ):
+            rejected_count += 1
+            rejected_reasons.append("request_correlation_id_mismatch")
+            continue
 
-        # Tier 1: Explicit trace_id match
+        # Tier 1: Explicit trace_id match (other supplied IDs already checked)
         if query.trace_ref_id and cand_trace_id and str(cand_trace_id) == query.trace_ref_id:
-            # Verify turn_index does not contradict if present
-            if cand_turn_index is not None and int(cand_turn_index) != query.turn_index:
-                rejected_count += 1
-                rejected_reasons.append("turn_index_mismatch_on_trace_id")
-                continue
             exact_trace_matches.append(cand)
             continue
 
@@ -639,12 +720,8 @@ def correlate_trace_candidates(
             cand_session_id is not None
             and str(cand_session_id) == query.session_id
             and cand_turn_index is not None
-            and int(cand_turn_index) == query.turn_index
+            and cand_turn_index == query.turn_index
         ):
-            if cand_attempt_no is not None and int(cand_attempt_no) != query.attempt_no:
-                rejected_count += 1
-                rejected_reasons.append("attempt_no_mismatch")
-                continue
             exact_session_turn_matches.append(cand)
             continue
 
@@ -655,20 +732,21 @@ def correlate_trace_candidates(
         if not matches:
             return None
         unique_ids = {str(m.get("id") or m.get("trace_id") or "") for m in matches}
-        if len(matches) > 1 and len(unique_ids) > 1:
+        unique_hashes = {canonical_json_hash(m) for m in matches}
+        if len(matches) > 1 and (len(unique_ids) > 1 or len(unique_hashes) > 1):
             return TraceCorrelationResult(
                 status="ambiguous",
                 correlation_proof={
                     "matched_by": matched_by,
                     "candidate_count": len(candidates),
                     "matching_candidates_count": len(matches),
-                    "matching_trace_ids": sorted(unique_ids),
+                    "matching_trace_ids": sorted(u for u in unique_ids if u),
                     "rejected_candidates_count": rejected_count,
                     "rejected_reasons": sorted(set(rejected_reasons)),
                 },
                 error_code="AMBIGUOUS_TRACE_CORRELATION",
                 error_message=(
-                    f"Multiple trace candidates ({len(unique_ids)}) matched via {matched_by}."
+                    f"Multiple trace candidates ({len(matches)}) matched via {matched_by}."
                 ),
             )
         chosen = matches[0]
@@ -838,18 +916,32 @@ def extract_and_normalize_trace(
                 missing_flags.append(spec.field_key)
             continue
 
-        if spec.redact and val is not None:
+        mandatory_keys = {k.lower() for k in DEFAULT_REDACT_KEYS} | {
+            k.lower() for k in profile.redact_keys if k.strip()
+        }
+        leaf_key = expr.split(".")[-1].strip("[]'\" ")
+        force_redact = (
+            spec.redact
+            or _is_mandatory_secret_key(spec.field_key, mandatory_keys)
+            or _is_mandatory_secret_key(leaf_key, mandatory_keys)
+        )
+        if force_redact and val is not None:
+            if val != "[REDACTED]":
+                redaction_summary["redacted_count"] = (
+                    int(redaction_summary.get("redacted_count", 0)) + 1
+                )
+                paths = list(redaction_summary.get("redacted_paths") or [])
+                if len(paths) < 50:
+                    paths.append(f"selected_fields.{spec.field_key}")
+                redaction_summary["redacted_paths"] = paths
             val = "[REDACTED]"
-            redaction_summary["redacted_count"] = (
-                int(redaction_summary.get("redacted_count", 0)) + 1
-            )
-            paths = list(redaction_summary.get("redacted_paths") or [])
-            if len(paths) < 50:
-                paths.append(f"selected_fields.{spec.field_key}")
-            redaction_summary["redacted_paths"] = paths
 
         type_ok = True if val is None else _check_value_type(val, spec.value_type)
-        field_status = "redacted" if spec.redact else ("extracted" if type_ok else "type_mismatch")
+        field_status = (
+            "redacted"
+            if (force_redact or val == "[REDACTED]")
+            else ("extracted" if type_ok else "type_mismatch")
+        )
         if not type_ok and spec.required:
             missing_flags.append(f"{spec.field_key}:type_mismatch")
 
@@ -1432,13 +1524,23 @@ def build_trace_connector(
 class OfflineTraceImportRecord(BaseModel):
     record_index: int
     raw_bytes: bytes
+    raw_byte_provenance: Literal[
+        "exact_original_bundle",
+        "exact_source_slice",
+        "exact_source_line",
+        "normalized_reconstructed",
+    ] = "exact_source_slice"
     parse_status: Literal["ok", "malformed_json"]
     trace_id: str | None = None
+    run_id: str | None = None
+    case_execution_id: str | None = None
     turn_execution_id: str | None = None
     session_id: str | None = None
     external_case_key: str | None = None
     turn_index: int | None = None
+    attempt_no: int | None = None
     request_correlation_id: str | None = None
+    invalid_identity_fields: list[str] = Field(default_factory=list)
     parsed_obj: dict[str, Any] | None = None
     error_message: str | None = None
 
@@ -1450,11 +1552,89 @@ class OfflineTraceImportParseResult(BaseModel):
     malformed_count: int
 
 
+def _extract_json_array_element_slices(
+    text: str, list_start_idx: int
+) -> list[tuple[Any, bytes]] | None:
+    """Extract exact verbatim UTF-8 byte slices of each JSON array element (F03, IA420-03)."""
+    decoder = json.JSONDecoder()
+    n = len(text)
+    idx = list_start_idx
+    while idx < n and text[idx] in " \t\r\n":
+        idx += 1
+    if idx >= n or text[idx] != "[":
+        return None
+    idx += 1
+    elements: list[tuple[Any, bytes]] = []
+    while idx < n:
+        while idx < n and text[idx] in " \t\r\n":
+            idx += 1
+        if idx < n and text[idx] == "]":
+            return elements
+        elem_start = idx
+        try:
+            obj, elem_end = decoder.raw_decode(text, elem_start)
+        except json.JSONDecodeError:
+            return None
+        elements.append((obj, text[elem_start:elem_end].encode("utf-8")))
+        idx = elem_end
+        while idx < n and text[idx] in " \t\r\n":
+            idx += 1
+        if idx < n and text[idx] == ",":
+            idx += 1
+            continue
+        if idx < n and text[idx] == "]":
+            return elements
+        return None
+    return None
+
+
+def _find_top_level_key_array_start(text: str, target_keys: tuple[str, ...]) -> int | None:
+    """Locate the '[' index for a top-level object property like 'traces' or 'data'."""
+    decoder = json.JSONDecoder()
+    n = len(text)
+    idx = 0
+    while idx < n and text[idx] in " \t\r\n":
+        idx += 1
+    if idx >= n or text[idx] != "{":
+        return None
+    idx += 1
+    while idx < n:
+        while idx < n and text[idx] in " \t\r\n":
+            idx += 1
+        if idx >= n or text[idx] == "}":
+            return None
+        try:
+            key, after_key = decoder.raw_decode(text, idx)
+        except json.JSONDecodeError:
+            return None
+        idx = after_key
+        while idx < n and text[idx] in " \t\r\n":
+            idx += 1
+        if idx >= n or text[idx] != ":":
+            return None
+        idx += 1
+        while idx < n and text[idx] in " \t\r\n":
+            idx += 1
+        if isinstance(key, str) and key in target_keys and idx < n and text[idx] == "[":
+            return idx
+        try:
+            _, after_val = decoder.raw_decode(text, idx)
+        except json.JSONDecodeError:
+            return None
+        idx = after_val
+        while idx < n and text[idx] in " \t\r\n":
+            idx += 1
+        if idx < n and text[idx] == ",":
+            idx += 1
+            continue
+        return None
+    return None
+
+
 def parse_offline_trace_import(raw_bytes: bytes) -> OfflineTraceImportParseResult:
-    """Parse offline JSON or JSONL trace bundle, preserving malformed records explicitly (R10)."""
+    """Parse offline JSON or JSONL trace bundle, preserving exact original raw bytes (F03)."""
     file_hash = sha256_bytes(raw_bytes)
-    text = raw_bytes.decode("utf-8", errors="replace").strip()
-    if not text:
+    if len(raw_bytes.strip()) == 0:
         return OfflineTraceImportParseResult(
             file_sha256=file_hash,
             format_detected="json",
@@ -1465,13 +1645,24 @@ def parse_offline_trace_import(raw_bytes: bytes) -> OfflineTraceImportParseResul
     records: list[OfflineTraceImportRecord] = []
     malformed_count = 0
 
-    def _to_record(idx: int, obj: Any, rec_bytes: bytes) -> OfflineTraceImportRecord:
+    def _to_record(
+        idx: int,
+        obj: Any,
+        rec_bytes: bytes,
+        provenance: Literal[
+            "exact_original_bundle",
+            "exact_source_slice",
+            "exact_source_line",
+            "normalized_reconstructed",
+        ],
+    ) -> OfflineTraceImportRecord:
         nonlocal malformed_count
         if not isinstance(obj, dict):
             malformed_count += 1
             return OfflineTraceImportRecord(
                 record_index=idx,
                 raw_bytes=rec_bytes,
+                raw_byte_provenance=provenance,
                 parse_status="malformed_json",
                 error_message="Trace record must be a JSON object.",
             )
@@ -1480,17 +1671,28 @@ def parse_offline_trace_import(raw_bytes: bytes) -> OfflineTraceImportParseResul
         raw_tidx = (
             obj.get("turn_index") if obj.get("turn_index") is not None else meta.get("turn_index")
         )
-        tidx: int | None = None
-        if raw_tidx is not None and not isinstance(raw_tidx, bool):
-            try:
-                tidx = int(raw_tidx)
-            except (TypeError, ValueError):
-                tidx = None
+        raw_att = (
+            obj.get("attempt_no") if obj.get("attempt_no") is not None else meta.get("attempt_no")
+        )
+        invalid_fields: list[str] = []
+        ok_tidx, tidx = _parse_optional_strict_int(raw_tidx)
+        if not ok_tidx:
+            invalid_fields.append("turn_index")
+        ok_att, att_no = _parse_optional_strict_int(raw_att)
+        if not ok_att:
+            invalid_fields.append("attempt_no")
+
         return OfflineTraceImportRecord(
             record_index=idx,
             raw_bytes=rec_bytes,
+            raw_byte_provenance=provenance,
             parse_status="ok",
             trace_id=str(obj.get("id") or obj.get("trace_id") or "") or None,
+            run_id=str(obj.get("run_id") or meta.get("run_id") or "") or None,
+            case_execution_id=str(
+                obj.get("case_execution_id") or meta.get("case_execution_id") or ""
+            )
+            or None,
             turn_execution_id=str(
                 obj.get("turn_execution_id") or meta.get("turn_execution_id") or ""
             )
@@ -1504,20 +1706,31 @@ def parse_offline_trace_import(raw_bytes: bytes) -> OfflineTraceImportParseResul
             )
             or None,
             turn_index=tidx,
+            attempt_no=att_no,
             request_correlation_id=str(
-                obj.get("request_correlation_id") or meta.get("request_correlation_id") or ""
+                obj.get("request_correlation_id")
+                or meta.get("request_correlation_id")
+                or meta.get("correlation_id")
+                or ""
             )
             or None,
+            invalid_identity_fields=invalid_fields,
             parsed_obj=obj,
         )
 
-    # Try standard JSON first (array, {traces: [...]}, {data: [...]}, or single object)
+    # Try strict UTF-8 JSON first (array, {traces: [...]}, {data: [...]}, or single object)
     try:
-        top = json.loads(text)
+        utf8_text = raw_bytes.decode("utf-8")
+        top = json.loads(utf8_text)
         if isinstance(top, list):
-            for idx, item in enumerate(top):
-                rb = json.dumps(item, ensure_ascii=False).encode("utf-8")
-                records.append(_to_record(idx, item, rb))
+            sliced = _extract_json_array_element_slices(utf8_text, 0)
+            if sliced is not None and len(sliced) == len(top):
+                for idx, (item, exact_slice) in enumerate(sliced):
+                    records.append(_to_record(idx, item, exact_slice, "exact_source_slice"))
+            else:
+                for idx, item in enumerate(top):
+                    rb = json.dumps(item, ensure_ascii=False).encode("utf-8")
+                    records.append(_to_record(idx, item, rb, "normalized_reconstructed"))
             return OfflineTraceImportParseResult(
                 file_sha256=file_hash,
                 format_detected="json",
@@ -1529,33 +1742,43 @@ def parse_offline_trace_import(raw_bytes: bytes) -> OfflineTraceImportParseResul
                 top.get("traces") if isinstance(top.get("traces"), list) else top.get("data")
             )
             if isinstance(nested_list, list):
-                for idx, item in enumerate(nested_list):
-                    rb = json.dumps(item, ensure_ascii=False).encode("utf-8")
-                    records.append(_to_record(idx, item, rb))
+                arr_idx = _find_top_level_key_array_start(utf8_text, ("traces", "data"))
+                sliced = (
+                    _extract_json_array_element_slices(utf8_text, arr_idx)
+                    if arr_idx is not None
+                    else None
+                )
+                if sliced is not None and len(sliced) == len(nested_list):
+                    for idx, (item, exact_slice) in enumerate(sliced):
+                        records.append(_to_record(idx, item, exact_slice, "exact_source_slice"))
+                else:
+                    for idx, item in enumerate(nested_list):
+                        rb = json.dumps(item, ensure_ascii=False).encode("utf-8")
+                        records.append(_to_record(idx, item, rb, "normalized_reconstructed"))
             else:
-                records.append(_to_record(0, top, raw_bytes))
+                records.append(_to_record(0, top, raw_bytes, "exact_original_bundle"))
             return OfflineTraceImportParseResult(
                 file_sha256=file_hash,
                 format_detected="json",
                 records=records,
                 malformed_count=malformed_count,
             )
-    except json.JSONDecodeError:
+    except (UnicodeDecodeError, json.JSONDecodeError):
         pass
 
-    # Fallback: JSONL line-by-line (preserves malformed lines explicitly)
-    lines = [ln for ln in text.splitlines() if ln.strip()]
-    for idx, line in enumerate(lines):
-        lb = line.encode("utf-8")
+    # Fallback: JSONL line-by-line on exact raw bytes (preserves whitespace, malformed & non-UTF8)
+    raw_lines = [ln for ln in raw_bytes.splitlines() if ln.strip()]
+    for idx, line_bytes in enumerate(raw_lines):
         try:
-            item = json.loads(line)
-            records.append(_to_record(idx, item, lb))
-        except json.JSONDecodeError as exc:
+            item = json.loads(line_bytes.decode("utf-8"))
+            records.append(_to_record(idx, item, line_bytes, "exact_source_line"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             malformed_count += 1
             records.append(
                 OfflineTraceImportRecord(
                     record_index=idx,
-                    raw_bytes=lb,
+                    raw_bytes=line_bytes,
+                    raw_byte_provenance="exact_source_line",
                     parse_status="malformed_json",
                     error_message=f"Malformed JSONL line {idx + 1}: {exc}",
                 )

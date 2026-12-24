@@ -297,3 +297,125 @@ def test_r08_r10_r12_mock_http_connector_pii_redaction_and_offline_import() -> N
     assert parsed.malformed_count == 1
     assert parsed.records[0].parse_status == "ok"
     assert parsed.records[1].parse_status == "malformed_json"
+
+
+def test_ia420_01_contradictory_identifiers_and_malformed_indices_rejected() -> None:
+    """Audit reproduction IA420-01: reject contradictions across all tiers & malformed indices."""
+    q = TraceCorrelationQuery(
+        run_id="run-1",
+        case_execution_id="ce-1",
+        turn_execution_id="te-1",
+        turn_index=2,
+        attempt_no=2,
+        session_id="sess-A",
+        request_correlation_id="corr-123",
+        trace_ref_id="trace-123",
+    )
+
+    # 1. Matching trace_id with wrong attempt_no -> MUST be rejected
+    bad_trace_attempt = {
+        "id": "trace-123",
+        "sessionId": "sess-A",
+        "metadata": {"turn_index": 2, "attempt_no": 1},
+    }
+    res1 = correlate_trace_candidates(q, [bad_trace_attempt])
+    assert res1.status == "missing"
+    assert "attempt_no_mismatch" in res1.correlation_proof["rejected_reasons"]
+
+    # 2. Matching request_correlation_id with wrong turn_index or attempt_no -> MUST be rejected
+    bad_corr_turn = {
+        "id": "trace-123",
+        "sessionId": "sess-A",
+        "metadata": {"request_correlation_id": "corr-123", "turn_index": 1, "attempt_no": 2},
+    }
+    res2 = correlate_trace_candidates(q, [bad_corr_turn])
+    assert res2.status == "missing"
+    assert "turn_index_mismatch" in res2.correlation_proof["rejected_reasons"]
+
+    # 3. Invalid turn_index="invalid" & boolean attempt_no=True -> NO uncaught ValueError!
+    malformed_idx = {
+        "id": "trace-123",
+        "sessionId": "sess-A",
+        "metadata": {"turn_index": "invalid", "attempt_no": 2},
+    }
+    malformed_att = {
+        "id": "trace-123",
+        "sessionId": "sess-A",
+        "metadata": {"turn_index": 2, "attempt_no": True},
+    }
+    res3 = correlate_trace_candidates(q, [malformed_idx, malformed_att])
+    assert res3.status == "missing"
+    assert "invalid_turn_index" in res3.correlation_proof["rejected_reasons"]
+    assert "invalid_attempt_no" in res3.correlation_proof["rejected_reasons"]
+
+    # 4. Contradictory turn_execution_id even when trace_id & session match -> rejected
+    bad_turn_exec = {
+        "id": "trace-123",
+        "sessionId": "sess-A",
+        "metadata": {"turn_execution_id": "te-OTHER", "turn_index": 2, "attempt_no": 2},
+    }
+    res4 = correlate_trace_candidates(q, [bad_turn_exec])
+    assert res4.status == "missing"
+    assert "turn_execution_id_mismatch" in res4.correlation_proof["rejected_reasons"]
+
+
+def test_ia420_03_lossless_original_raw_slices_and_mandatory_redaction() -> None:
+    """Audit reproduction IA420-03: verbatim raw byte slices & non-disableable secret redaction."""
+    # Pretty-printed JSON array with custom whitespace & key order -> exact slice preserved!
+    rec1_raw = b'{\n  "z_key": 1,\n  "id":   "t-ws-1",\n  "sessionId": "s1",\n  "turn_index": 1\n}'
+    bundle = b"[\n  " + rec1_raw + b"\n]"
+    parsed = parse_offline_trace_import(bundle)
+    assert parsed.format_detected == "json"
+    assert len(parsed.records) == 1
+    assert parsed.records[0].raw_bytes == rec1_raw
+    assert parsed.records[0].raw_byte_provenance == "exact_source_slice"
+
+    # Non-UTF8 malformed JSONL line preserved verbatim byte-for-byte
+    non_utf8_line = b'{"id":"bad",\xff\xfe}'
+    jsonl = b'{"id":"ok-1","sessionId":"s1","turn_index":1}\n' + non_utf8_line + b"\n"
+    parsed_jsonl = parse_offline_trace_import(jsonl)
+    assert parsed_jsonl.format_detected == "jsonl"
+    assert parsed_jsonl.malformed_count == 1
+    assert parsed_jsonl.records[1].raw_bytes == non_utf8_line
+    assert parsed_jsonl.records[1].raw_byte_provenance == "exact_source_line"
+
+    # Mandatory secret redaction CANNOT be disabled by empty redact_keys or redact=False field
+    prof = TraceExtractionProfileConfig(
+        fields=[
+            TraceExtractionFieldSpec(
+                field_key="leaked_key",
+                label="Try to leak api_key",
+                category="custom",
+                source_mode="path",
+                source_path="$.metadata.api_key",
+                value_type="string",
+                required=False,
+                redact=False,
+            ),
+            TraceExtractionFieldSpec(
+                field_key="note_with_bearer",
+                label="Bearer in normal field",
+                category="custom",
+                source_mode="path",
+                source_path="$.output.note",
+                value_type="string",
+                required=False,
+                redact=False,
+            ),
+        ],
+        preserve_raw_trace=False,
+        redact_keys=[],
+    )
+    raw = json.dumps(
+        {
+            "metadata": {"api_key": "sk-live-secret-99999999"},
+            "output": {"note": "Authorization: Bearer supersecret_token_value_12345"},
+        }
+    ).encode("utf-8")
+    norm = extract_and_normalize_trace(raw, prof)
+    assert norm.normalized_evidence["selected_fields"]["leaked_key"]["value"] == "[REDACTED]"
+    assert norm.normalized_evidence["selected_fields"]["leaked_key"]["status"] == "redacted"
+    assert "supersecret_token_value_12345" not in str(
+        norm.normalized_evidence["selected_fields"]["note_with_bearer"]["value"]
+    )
+    assert norm.redaction_summary["mandatory_secret_redaction"] is True

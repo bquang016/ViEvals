@@ -48,6 +48,7 @@ from vieval_core.trace_collector import (
     compute_extraction_profile_hash,
     extract_and_normalize_trace,
     parse_offline_trace_import,
+    sha256_bytes,
 )
 
 
@@ -351,9 +352,17 @@ def _store_raw_trace_artifact(
     attempt_no: int,
     raw_bytes: bytes,
     is_valid_json: bool = True,
+    prefix: str = "trace",
 ) -> ArtifactRef:
-    art_id = f"trace_{turn_execution_id[:12]}_a{attempt_no}_{uuid.uuid4().hex[:8]}"
-    content_type = "application/json" if is_valid_json else "text/plain"
+    art_id = f"{prefix}_{turn_execution_id[:12]}_a{attempt_no}_{uuid.uuid4().hex[:8]}"
+    if is_valid_json:
+        content_type = "application/json"
+    else:
+        try:
+            raw_bytes.decode("utf-8")
+            content_type = "text/plain"
+        except UnicodeDecodeError:
+            content_type = "application/octet-stream"
     meta = artifact_store.write_bytes(
         project_id=project_id,
         run_id=run_id,
@@ -376,6 +385,90 @@ def _store_raw_trace_artifact(
     return art
 
 
+# --- Durable Trace Polling State & Epoch Fencing Helpers (F04, IA420-04) ---
+
+
+def _read_usage_meta(turn: TurnExecution) -> dict[str, Any]:
+    if not turn.usage_metadata_json:
+        return {}
+    try:
+        parsed = json.loads(turn.usage_metadata_json)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def get_trace_poll_state(turn: TurnExecution) -> dict[str, Any]:
+    meta = _read_usage_meta(turn)
+    state = meta.get("_trace_poll_state")
+    return dict(state) if isinstance(state, dict) else {}
+
+
+def _write_trace_poll_state(turn: TurnExecution, state: dict[str, Any]) -> None:
+    meta = _read_usage_meta(turn)
+    meta["_trace_poll_state"] = state
+    turn.usage_metadata_json = json.dumps(meta, ensure_ascii=False, default=str)
+
+
+def init_trace_poll_state(
+    turn: TurnExecution,
+    *,
+    max_poll_attempts: int = 3,
+    connector_override_id: str | None = None,
+    profile_override_id: str | None = None,
+) -> dict[str, Any]:
+    """Increment monotonic trace_job_epoch and persist frozen overrides & bounded attempt budget."""
+    prev = get_trace_poll_state(turn)
+    new_epoch = int(prev.get("trace_job_epoch") or 0) + 1
+    state = {
+        "trace_job_epoch": new_epoch,
+        "attempts_used": 0,
+        "max_poll_attempts": max(1, min(10, int(max_poll_attempts))),
+        "connector_override_id": connector_override_id,
+        "profile_override_id": profile_override_id,
+        "terminal": False,
+        "updated_at": _utcnow().isoformat(),
+    }
+    _write_trace_poll_state(turn, state)
+    return state
+
+
+def finalize_trace_poll_state(
+    turn: TurnExecution,
+    *,
+    bump_epoch: bool = False,
+    attempts_used: int | None = None,
+) -> dict[str, Any]:
+    state = get_trace_poll_state(turn)
+    epoch = int(state.get("trace_job_epoch") or 0)
+    if bump_epoch:
+        epoch += 1
+    state["trace_job_epoch"] = max(1, epoch)
+    if attempts_used is not None:
+        state["attempts_used"] = attempts_used
+    state["terminal"] = True
+    state["updated_at"] = _utcnow().isoformat()
+    _write_trace_poll_state(turn, state)
+    return state
+
+
+def _resolve_turn_session_id(
+    run_snap: dict[str, Any],
+    case_exec: CaseExecution,
+    turn: TurnExecution,
+    latest_attempt: TurnAttempt | None,
+) -> str:
+    """Resolve actual per-turn session identity including mid-case $RESET overrides (IA420-02)."""
+    if latest_attempt is not None and latest_attempt.session_id:
+        return latest_attempt.session_id
+    compiled = run_snap.get("compiled_execution_contract")
+    if isinstance(compiled, dict):
+        overrides = compiled.get("turn_session_overrides")
+        if isinstance(overrides, dict) and overrides.get(turn.id):
+            return str(overrides[turn.id])
+    return case_exec.session_id
+
+
 # --- Outbox Helper for Trace Collection Jobs ---
 
 
@@ -386,6 +479,7 @@ def enqueue_outbox_trace_collection(
     turn_execution_id: str,
     dedupe_suffix: str,
     poll_attempt: int = 1,
+    trace_job_epoch: int | None = None,
     connector_override_id: str | None = None,
     profile_override_id: str | None = None,
     queue_name: str = "execution_jobs",
@@ -403,6 +497,8 @@ def enqueue_outbox_trace_collection(
         "turn_execution_id": turn_execution_id,
         "poll_attempt": poll_attempt,
     }
+    if trace_job_epoch is not None:
+        payload["trace_job_epoch"] = trace_job_epoch
     if connector_override_id:
         payload["connector_override_id"] = connector_override_id
     if profile_override_id:
@@ -419,7 +515,7 @@ def enqueue_outbox_trace_collection(
     return ev
 
 
-# --- Core Trace Collection Execution for One Turn (R03, R06-R09, AC01-AC07) ---
+# --- Core Trace Collection Execution for One Turn (R03, R06-R09, AC01-AC07, IA420-03/04) ---
 
 
 def collect_trace_for_turn(
@@ -428,6 +524,7 @@ def collect_trace_for_turn(
     turn_execution_id: str,
     artifact_store: LocalFilesystemArtifactStore,
     poll_attempt: int = 1,
+    trace_job_epoch: int | None = None,
     connector_override_id: str | None = None,
     profile_override_id: str | None = None,
     allowed_local_origins: list[str] | None = None,
@@ -436,9 +533,9 @@ def collect_trace_for_turn(
     """Collect, correlate, extract, and persist immutable trace evidence for a single turn.
 
     - NEVER invokes TargetAdapter or replays the chatbot!
-    - Preserves previous TurnTraceEvidence rows (flips is_current=False, inserts new attempt).
-    - Idempotent when identical raw_trace_sha256 + extraction_profile_hash already current.
-    - Bounded polling: returns {'status': 'retry_poll', ...} when delayed and poll_attempt < max.
+    - Enforces monotonic trace_job_epoch fencing so stale jobs never supersede newer evidence.
+    - Tracks durable attempts_used & frozen overrides in PG so worker restarts cannot reset retries.
+    - Always persists mandatory lossless raw evidence whenever raw bytes exist (IA420-03).
     """
     turn = _lock_row(db, TurnExecution, TurnExecution.id, turn_execution_id)
     if turn is None:
@@ -449,14 +546,38 @@ def collect_trace_for_turn(
     if run is None or case_exec is None:
         return {"status": "not_found", "turn_execution_id": turn_execution_id}
 
+    # Durable poll state & stale job fencing (F04, IA420-04)
+    poll_state = get_trace_poll_state(turn)
+    current_epoch = int(poll_state.get("trace_job_epoch") or 0)
+    if trace_job_epoch is not None and current_epoch > 0:
+        if trace_job_epoch < current_epoch:
+            return {
+                "status": "stale_ignored",
+                "reason": "stale_trace_job_epoch",
+                "turn_execution_id": turn.id,
+                "expected_epoch": trace_job_epoch,
+                "current_epoch": current_epoch,
+            }
+        if trace_job_epoch == current_epoch and bool(poll_state.get("terminal", False)):
+            return {
+                "status": "stale_ignored",
+                "reason": "trace_job_already_terminal",
+                "turn_execution_id": turn.id,
+                "current_epoch": current_epoch,
+            }
+
+    # Preserve frozen connector/profile overrides from durable state across restarts
+    eff_connector_override = connector_override_id or poll_state.get("connector_override_id")
+    eff_profile_override = profile_override_id or poll_state.get("profile_override_id")
+
     run_snap = json.loads(run.config_snapshot_json or "{}")
     trace_cfg_snap = run_snap.get("trace_config") if isinstance(run_snap, dict) else None
 
     # Resolve connector config (override or frozen run snapshot)
     connector_id: str | None = None
     connector_cfg: TraceConnectorConfig | None = None
-    if connector_override_id:
-        conn_row = db.get(TraceConnector, connector_override_id)
+    if eff_connector_override:
+        conn_row = db.get(TraceConnector, eff_connector_override)
         if conn_row is None or conn_row.project_id != run.project_id:
             raise AppError(
                 status_code=404,
@@ -480,8 +601,8 @@ def collect_trace_for_turn(
     # Resolve extraction profile (override or frozen run snapshot or default preset)
     profile_id: str | None = None
     profile_cfg: TraceExtractionProfileConfig
-    if profile_override_id:
-        prof_row = db.get(TraceExtractionProfile, profile_override_id)
+    if eff_profile_override:
+        prof_row = db.get(TraceExtractionProfile, eff_profile_override)
         if prof_row is None or prof_row.project_id != run.project_id:
             raise AppError(
                 status_code=404,
@@ -536,6 +657,21 @@ def collect_trace_for_turn(
             )
         )
 
+    # Authoritative durable attempt counter (survives worker restart / Redis loss — IA420-04)
+    if current_epoch == 0:
+        poll_state = init_trace_poll_state(
+            turn,
+            max_poll_attempts=connector_cfg.max_poll_attempts,
+            connector_override_id=eff_connector_override,
+            profile_override_id=eff_profile_override,
+        )
+        current_epoch = int(poll_state["trace_job_epoch"])
+    durable_attempts_used = int(poll_state.get("attempts_used") or 0)
+    effective_poll_attempt = max(int(poll_attempt), durable_attempts_used + 1)
+    max_polls = int(poll_state.get("max_poll_attempts") or connector_cfg.max_poll_attempts)
+
+    effective_session_id = _resolve_turn_session_id(run_snap, case_exec, turn, latest_attempt)
+
     query = TraceCorrelationQuery(
         run_id=run.id,
         case_execution_id=case_exec.id,
@@ -544,7 +680,7 @@ def collect_trace_for_turn(
         attempt_no=latest_attempt.attempt_no
         if latest_attempt is not None
         else max(1, turn.attempt_count),
-        session_id=case_exec.session_id,
+        session_id=effective_session_id,
         request_correlation_id=(
             latest_attempt.request_correlation_id if latest_attempt is not None else None
         ),
@@ -578,7 +714,7 @@ def collect_trace_for_turn(
     connector = build_trace_connector(connector_cfg, policy=policy, http_client=http_client)
     fetch_res = connector.fetch_trace(
         query,
-        poll_attempt=poll_attempt,
+        poll_attempt=effective_poll_attempt,
         turn_context={
             "response_preview": turn.response_preview,
             "user_input_text": user_input_text,
@@ -587,22 +723,37 @@ def collect_trace_for_turn(
         },
     )
 
+    # Persist durable attempt count BEFORE deciding retry vs terminal (IA420-04)
+    poll_state["attempts_used"] = effective_poll_attempt
+    poll_state["max_poll_attempts"] = max_polls
+    poll_state["connector_override_id"] = eff_connector_override
+    poll_state["profile_override_id"] = eff_profile_override
+    poll_state["updated_at"] = _utcnow().isoformat()
+
     # Bounded async polling when trace is delayed
     if fetch_res.outcome == "pending_retry":
-        if poll_attempt < connector_cfg.max_poll_attempts:
+        if effective_poll_attempt < max_polls:
             turn.trace_status = "polling"
+            poll_state["terminal"] = False
+            _write_trace_poll_state(turn, poll_state)
             db.commit()
-            delay_ms = int(connector_cfg.poll_backoff_sec * 1000 * (2 ** (poll_attempt - 1)))
+            delay_ms = int(
+                connector_cfg.poll_backoff_sec * 1000 * (2 ** (effective_poll_attempt - 1))
+            )
             return {
                 "status": "retry_poll",
                 "turn_execution_id": turn.id,
                 "run_id": run.id,
-                "next_poll_attempt": poll_attempt + 1,
-                "max_poll_attempts": connector_cfg.max_poll_attempts,
+                "trace_job_epoch": current_epoch,
+                "next_poll_attempt": effective_poll_attempt + 1,
+                "max_poll_attempts": max_polls,
+                "connector_override_id": eff_connector_override,
+                "profile_override_id": eff_profile_override,
                 "delay_ms": min(delay_ms, 30_000),
                 "error_code": fetch_res.error_code,
             }
-        # Exhausted bounded retries -> persist explicit 'missing' snapshot
+        # Exhausted bounded retries -> persist explicit 'missing' snapshot & mark terminal
+        finalize_trace_poll_state(turn, attempts_used=effective_poll_attempt)
         return _persist_evidence_snapshot(
             db,
             run=run,
@@ -622,14 +773,15 @@ def collect_trace_for_turn(
             normalized_sha256=None,
             missing_flags=[f.field_key for f in profile_cfg.fields if f.enabled and f.required],
             redaction_summary={},
-            poll_attempts=poll_attempt,
+            poll_attempts=effective_poll_attempt,
             error_code=fetch_res.error_code or "TRACE_POLL_EXHAUSTED",
             error_message=fetch_res.error_message
-            or f"Trace not found after {poll_attempt} bounded poll attempt(s).",
+            or f"Trace not found after {effective_poll_attempt} bounded poll attempt(s).",
             event_type="trace_missing",
         )
 
     if fetch_res.outcome in {"ambiguous", "error", "missing"}:
+        finalize_trace_poll_state(turn, attempts_used=effective_poll_attempt)
         final_status = "missing" if fetch_res.outcome == "missing" else "error"
         return _persist_evidence_snapshot(
             db,
@@ -650,7 +802,7 @@ def collect_trace_for_turn(
             normalized_sha256=None,
             missing_flags=[f.field_key for f in profile_cfg.fields if f.enabled and f.required],
             redaction_summary={},
-            poll_attempts=poll_attempt,
+            poll_attempts=effective_poll_attempt,
             error_code=fetch_res.error_code or "TRACE_COLLECTION_ERROR",
             error_message=fetch_res.error_message or "Trace collection failed.",
             event_type="trace_missing" if final_status == "missing" else "trace_error",
@@ -682,6 +834,7 @@ def collect_trace_for_turn(
         and existing_curr.status == final_status
         and existing_curr.matched_trace_id == fetch_res.matched_trace_id
     ):
+        finalize_trace_poll_state(turn, attempts_used=effective_poll_attempt)
         turn.trace_status = final_status
         if fetch_res.matched_trace_id:
             turn.trace_ref_id = fetch_res.matched_trace_id
@@ -703,8 +856,9 @@ def collect_trace_for_turn(
     ).scalar_one()
     next_att = int(max_att or 0) + 1
 
+    # Mandatory lossless raw evidence preservation (IA420-03: preserve_raw_trace=False never omits)
     raw_art_id: str | None = None
-    if fetch_res.raw_trace_bytes is not None and profile_cfg.preserve_raw_trace:
+    if fetch_res.raw_trace_bytes is not None:
         art = _store_raw_trace_artifact(
             db,
             artifact_store=artifact_store,
@@ -718,6 +872,7 @@ def collect_trace_for_turn(
         )
         raw_art_id = art.id
 
+    finalize_trace_poll_state(turn, attempts_used=effective_poll_attempt)
     return _persist_evidence_snapshot(
         db,
         run=run,
@@ -737,7 +892,7 @@ def collect_trace_for_turn(
         normalized_sha256=norm.normalized_sha256,
         missing_flags=norm.missing_evidence_flags,
         redaction_summary=norm.redaction_summary,
-        poll_attempts=poll_attempt,
+        poll_attempts=effective_poll_attempt,
         error_code=norm.error_code,
         error_message=norm.error_message,
         event_type="trace_collected",
@@ -858,6 +1013,20 @@ def _persist_evidence_snapshot(
 # --- Re-fetch Without Chatbot Replay (R08, AC06) ---
 
 
+def _resolve_max_poll_attempts(db: Session, *, run: Run, connector_override_id: str | None) -> int:
+    if connector_override_id:
+        c = db.get(TraceConnector, connector_override_id)
+        if c is not None and c.project_id == run.project_id:
+            cfg = TraceConnectorConfig.model_validate(json.loads(c.config_json or "{}"))
+            return cfg.max_poll_attempts
+    snap = json.loads(run.config_snapshot_json or "{}")
+    tc = snap.get("trace_config") if isinstance(snap, dict) else None
+    if isinstance(tc, dict) and isinstance(tc.get("connector"), dict):
+        cfg = TraceConnectorConfig.model_validate(tc["connector"].get("config") or {})
+        return cfg.max_poll_attempts
+    return 3
+
+
 def request_trace_refetch_for_turn(
     db: Session,
     *,
@@ -870,8 +1039,8 @@ def request_trace_refetch_for_turn(
     dispatch_fn: Callable[[str, dict[str, Any]], None] | None = None,
     allowed_local_origins: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Re-fetch trace for a single turn WITHOUT replaying the chatbot target."""
-    turn = db.get(TurnExecution, turn_execution_id)
+    """Re-fetch trace for a single turn WITHOUT replaying the chatbot target (F04, IA420-04)."""
+    turn = _lock_row(db, TurnExecution, TurnExecution.id, turn_execution_id)
     if turn is None or turn.run_id != run.id:
         raise AppError(
             status_code=404,
@@ -879,8 +1048,17 @@ def request_trace_refetch_for_turn(
             message="Turn execution not found in this run.",
         )
 
+    max_polls = _resolve_max_poll_attempts(db, run=run, connector_override_id=connector_override_id)
+    poll_state = init_trace_poll_state(
+        turn,
+        max_poll_attempts=max_polls,
+        connector_override_id=connector_override_id,
+        profile_override_id=profile_override_id,
+    )
+    new_epoch = int(poll_state["trace_job_epoch"])
+
     if execute_sync:
-        # Bounded sync loop for immediate local execution / deterministic testing
+        db.commit()
         poll = 1
         while True:
             res = collect_trace_for_turn(
@@ -888,6 +1066,7 @@ def request_trace_refetch_for_turn(
                 turn_execution_id=turn.id,
                 artifact_store=artifact_store,
                 poll_attempt=poll,
+                trace_job_epoch=new_epoch,
                 connector_override_id=connector_override_id,
                 profile_override_id=profile_override_id,
                 allowed_local_origins=allowed_local_origins,
@@ -898,6 +1077,7 @@ def request_trace_refetch_for_turn(
             return {
                 "mode": "sync",
                 "chatbot_replayed": False,
+                "trace_job_epoch": new_epoch,
                 **res,
             }
 
@@ -907,8 +1087,9 @@ def request_trace_refetch_for_turn(
         db,
         run_id=run.id,
         turn_execution_id=turn.id,
-        dedupe_suffix=f"refetch:{nonce}",
+        dedupe_suffix=f"refetch:e{new_epoch}:{nonce}",
         poll_attempt=1,
+        trace_job_epoch=new_epoch,
         connector_override_id=connector_override_id,
         profile_override_id=profile_override_id,
     )
@@ -916,7 +1097,11 @@ def request_trace_refetch_for_turn(
         db,
         run_id=run.id,
         event_type="trace_refetch_requested",
-        payload={"turn_execution_id": turn.id, "chatbot_replayed": False},
+        payload={
+            "turn_execution_id": turn.id,
+            "trace_job_epoch": new_epoch,
+            "chatbot_replayed": False,
+        },
     )
     db.commit()
     published, failed = (0, 0)
@@ -926,6 +1111,7 @@ def request_trace_refetch_for_turn(
         "mode": "async",
         "status": "pending",
         "turn_execution_id": turn.id,
+        "trace_job_epoch": new_epoch,
         "chatbot_replayed": False,
         "outbox_published": published,
         "outbox_failed": failed,
@@ -986,14 +1172,26 @@ def request_trace_refetch_for_run(
         }
 
     nonce = uuid.uuid4().hex[:10]
-    for t in turns:
-        t.trace_status = "pending"
+    max_polls = _resolve_max_poll_attempts(db, run=run, connector_override_id=connector_override_id)
+    for t in sorted(turns, key=lambda x: x.id):
+        locked_t = _lock_row(db, TurnExecution, TurnExecution.id, t.id)
+        if locked_t is None:
+            continue
+        pstate = init_trace_poll_state(
+            locked_t,
+            max_poll_attempts=max_polls,
+            connector_override_id=connector_override_id,
+            profile_override_id=profile_override_id,
+        )
+        new_epoch = int(pstate["trace_job_epoch"])
+        locked_t.trace_status = "pending"
         enqueue_outbox_trace_collection(
             db,
             run_id=run.id,
-            turn_execution_id=t.id,
-            dedupe_suffix=f"bulk_refetch:{nonce}",
+            turn_execution_id=locked_t.id,
+            dedupe_suffix=f"bulk_refetch:e{new_epoch}:{nonce}",
             poll_attempt=1,
+            trace_job_epoch=new_epoch,
             connector_override_id=connector_override_id,
             profile_override_id=profile_override_id,
         )
@@ -1017,94 +1215,146 @@ def request_trace_refetch_for_run(
     }
 
 
-# --- Offline JSON / JSONL Trace Import Preview & Commit (R10) ---
+# --- Offline JSON / JSONL Trace Import Preview & Commit (R10, F02 IA420-02, F03 IA420-03) ---
+
+_TurnLookupEntry = tuple[TurnExecution, CaseExecution, str, set[str], int | None]
 
 
 def _build_run_turn_lookup(
-    db: Session, run_id: str
+    db: Session, run: Run
 ) -> tuple[
-    dict[str, tuple[TurnExecution, CaseExecution]],
-    dict[str, list[tuple[TurnExecution, CaseExecution]]],
-    dict[str, list[tuple[TurnExecution, CaseExecution]]],
-    dict[tuple[str, int], list[tuple[TurnExecution, CaseExecution]]],
-    dict[tuple[str, int], list[tuple[TurnExecution, CaseExecution]]],
+    dict[str, _TurnLookupEntry],
+    dict[str, list[_TurnLookupEntry]],
+    dict[str, list[_TurnLookupEntry]],
+    dict[tuple[str, int], list[_TurnLookupEntry]],
+    dict[tuple[str, int], list[_TurnLookupEntry]],
 ]:
+    run_snap = json.loads(run.config_snapshot_json or "{}")
     rows = db.execute(
         select(TurnExecution, CaseExecution)
         .join(CaseExecution, TurnExecution.case_execution_id == CaseExecution.id)
-        .where(TurnExecution.run_id == run_id)
+        .where(TurnExecution.run_id == run.id)
     ).all()
 
-    by_turn_id: dict[str, tuple[TurnExecution, CaseExecution]] = {}
-    by_trace_id: dict[str, list[tuple[TurnExecution, CaseExecution]]] = {}
-    by_corr_id: dict[str, list[tuple[TurnExecution, CaseExecution]]] = {}
-    by_session_turn: dict[tuple[str, int], list[tuple[TurnExecution, CaseExecution]]] = {}
-    by_case_turn: dict[tuple[str, int], list[tuple[TurnExecution, CaseExecution]]] = {}
+    by_turn_id: dict[str, _TurnLookupEntry] = {}
+    by_trace_id: dict[str, list[_TurnLookupEntry]] = {}
+    by_corr_id: dict[str, list[_TurnLookupEntry]] = {}
+    by_session_turn: dict[tuple[str, int], list[_TurnLookupEntry]] = {}
+    by_case_turn: dict[tuple[str, int], list[_TurnLookupEntry]] = {}
 
     turn_ids = [t.id for t, _ in rows]
-    attempts_by_turn: dict[str, list[str]] = {}
+    attempts_by_turn: dict[str, list[TurnAttempt]] = {}
     if turn_ids:
-        att_rows = db.execute(
-            select(TurnAttempt.turn_execution_id, TurnAttempt.request_correlation_id).where(
-                TurnAttempt.turn_execution_id.in_(turn_ids)
+        att_rows = (
+            db.execute(
+                select(TurnAttempt)
+                .where(TurnAttempt.turn_execution_id.in_(turn_ids))
+                .order_by(TurnAttempt.attempt_no.desc())
             )
-        ).all()
-        for tid, cid in att_rows:
-            attempts_by_turn.setdefault(str(tid), []).append(str(cid))
+            .scalars()
+            .all()
+        )
+        for att in att_rows:
+            attempts_by_turn.setdefault(att.turn_execution_id, []).append(att)
 
     for turn, case_exec in rows:
-        pair = (turn, case_exec)
-        by_turn_id[turn.id] = pair
+        atts = attempts_by_turn.get(turn.id, [])
+        latest_att = atts[0] if atts else None
+        actual_session_id = _resolve_turn_session_id(run_snap, case_exec, turn, latest_att)
+        corr_ids = {a.request_correlation_id for a in atts if a.request_correlation_id}
+        latest_attempt_no = latest_att.attempt_no if latest_att is not None else None
+        entry: _TurnLookupEntry = (turn, case_exec, actual_session_id, corr_ids, latest_attempt_no)
+
+        by_turn_id[turn.id] = entry
         if turn.trace_ref_id:
-            by_trace_id.setdefault(turn.trace_ref_id, []).append(pair)
-        for cid in attempts_by_turn.get(turn.id, []):
-            by_corr_id.setdefault(cid, []).append(pair)
-        by_session_turn.setdefault((case_exec.session_id, turn.turn_index), []).append(pair)
-        by_case_turn.setdefault((case_exec.external_case_key, turn.turn_index), []).append(pair)
+            by_trace_id.setdefault(turn.trace_ref_id, []).append(entry)
+        for cid in corr_ids:
+            by_corr_id.setdefault(cid, []).append(entry)
+        by_session_turn.setdefault((actual_session_id, turn.turn_index), []).append(entry)
+        by_case_turn.setdefault((case_exec.external_case_key, turn.turn_index), []).append(entry)
 
     return by_turn_id, by_trace_id, by_corr_id, by_session_turn, by_case_turn
+
+
+def _validate_offline_record_contradictions(rec: Any, entry: _TurnLookupEntry) -> str | None:
+    """Reject ANY contradictory supplied identity field against the matched turn (IA420-02)."""
+    turn, case_exec, actual_session_id, corr_ids, latest_attempt_no = entry
+    if rec.run_id and rec.run_id != turn.run_id:
+        return "contradictory_run_id"
+    if rec.case_execution_id and rec.case_execution_id != turn.case_execution_id:
+        return "contradictory_case_execution_id"
+    if rec.turn_execution_id and rec.turn_execution_id != turn.id:
+        return "contradictory_turn_execution_id"
+    if rec.session_id and rec.session_id != actual_session_id:
+        return "contradictory_session_id"
+    if rec.external_case_key and rec.external_case_key != case_exec.external_case_key:
+        return "contradictory_external_case_key"
+    if rec.turn_index is not None and rec.turn_index != turn.turn_index:
+        return "contradictory_turn_index"
+    if rec.attempt_no is not None and latest_attempt_no is not None:
+        if rec.attempt_no != latest_attempt_no:
+            return "contradictory_attempt_no"
+    if rec.request_correlation_id and corr_ids and rec.request_correlation_id not in corr_ids:
+        return "contradictory_request_correlation_id"
+    return None
 
 
 def _match_offline_record(
     rec: Any,
     lookups: tuple[
-        dict[str, tuple[TurnExecution, CaseExecution]],
-        dict[str, list[tuple[TurnExecution, CaseExecution]]],
-        dict[str, list[tuple[TurnExecution, CaseExecution]]],
-        dict[tuple[str, int], list[tuple[TurnExecution, CaseExecution]]],
-        dict[tuple[str, int], list[tuple[TurnExecution, CaseExecution]]],
+        dict[str, _TurnLookupEntry],
+        dict[str, list[_TurnLookupEntry]],
+        dict[str, list[_TurnLookupEntry]],
+        dict[tuple[str, int], list[_TurnLookupEntry]],
+        dict[tuple[str, int], list[_TurnLookupEntry]],
     ],
-) -> tuple[str, tuple[TurnExecution, CaseExecution] | None, str]:
+) -> tuple[str, _TurnLookupEntry | None, str]:
     by_turn_id, by_trace_id, by_corr_id, by_session_turn, by_case_turn = lookups
     if rec.parse_status != "ok":
         return "malformed", None, "malformed_json"
+    if getattr(rec, "invalid_identity_fields", None):
+        return "malformed", None, f"invalid_{rec.invalid_identity_fields[0]}"
 
-    if rec.turn_execution_id and rec.turn_execution_id in by_turn_id:
-        return "matched", by_turn_id[rec.turn_execution_id], "turn_execution_id"
+    def _verify(
+        entry: _TurnLookupEntry, matched_by: str
+    ) -> tuple[str, _TurnLookupEntry | None, str]:
+        contradiction = _validate_offline_record_contradictions(rec, entry)
+        if contradiction is not None:
+            return "unmatched", None, contradiction
+        return "matched", entry, matched_by
+
+    if rec.turn_execution_id:
+        if rec.turn_execution_id in by_turn_id:
+            return _verify(by_turn_id[rec.turn_execution_id], "turn_execution_id")
+        return "unmatched", None, "turn_execution_id_not_found"
 
     if rec.trace_id and rec.trace_id in by_trace_id:
         matches = by_trace_id[rec.trace_id]
         if len(matches) == 1:
-            return "matched", matches[0], "trace_id"
+            return _verify(matches[0], "trace_id")
         return "ambiguous", None, "ambiguous_trace_id"
 
     if rec.request_correlation_id and rec.request_correlation_id in by_corr_id:
         matches = by_corr_id[rec.request_correlation_id]
         if len(matches) == 1:
-            return "matched", matches[0], "request_correlation_id"
+            return _verify(matches[0], "request_correlation_id")
         return "ambiguous", None, "ambiguous_request_correlation_id"
 
-    if rec.session_id and rec.turn_index is not None:
+    if rec.session_id:
+        if rec.turn_index is None:
+            return "unmatched", None, "missing_turn_index_for_session"
         matches = by_session_turn.get((rec.session_id, rec.turn_index), [])
         if len(matches) == 1:
-            return "matched", matches[0], "session_id_and_turn_index"
+            return _verify(matches[0], "session_id_and_turn_index")
         if len(matches) > 1:
             return "ambiguous", None, "ambiguous_session_turn"
+        # NEVER fall back to external_case_key when supplied session_id did not match (IA420-02)
+        return "unmatched", None, "session_id_mismatch"
 
     if rec.external_case_key and rec.turn_index is not None:
         matches = by_case_turn.get((rec.external_case_key, rec.turn_index), [])
         if len(matches) == 1:
-            return "matched", matches[0], "external_case_key_and_turn_index"
+            return _verify(matches[0], "external_case_key_and_turn_index")
         if len(matches) > 1:
             return "ambiguous", None, "ambiguous_case_turn"
 
@@ -1117,9 +1367,9 @@ def preview_offline_trace_import(
     run: Run,
     raw_bytes: bytes,
 ) -> dict[str, Any]:
-    """Zero-write preview of offline JSON/JSONL trace import against run turns (R10)."""
+    """Zero-write preview of offline JSON/JSONL trace import against run turns (R10, IA420-02)."""
     parsed = parse_offline_trace_import(raw_bytes)
-    lookups = _build_run_turn_lookup(db, run.id)
+    lookups = _build_run_turn_lookup(db, run)
 
     matched_count = 0
     unmatched_count = 0
@@ -1128,7 +1378,7 @@ def preview_offline_trace_import(
     preview_items: list[dict[str, Any]] = []
 
     for rec in parsed.records:
-        outcome, pair, matched_by = _match_offline_record(rec, lookups)
+        outcome, entry, matched_by = _match_offline_record(rec, lookups)
         if outcome == "matched":
             matched_count += 1
         elif outcome == "ambiguous":
@@ -1145,11 +1395,12 @@ def preview_offline_trace_import(
                     "outcome": outcome,
                     "matched_by": matched_by,
                     "trace_id": rec.trace_id,
-                    "turn_execution_id": pair[0].id if pair else rec.turn_execution_id,
-                    "external_case_key": pair[1].external_case_key
-                    if pair
+                    "turn_execution_id": entry[0].id if entry else rec.turn_execution_id,
+                    "external_case_key": entry[1].external_case_key
+                    if entry
                     else rec.external_case_key,
-                    "turn_index": pair[0].turn_index if pair else rec.turn_index,
+                    "turn_index": entry[0].turn_index if entry else rec.turn_index,
+                    "raw_byte_provenance": rec.raw_byte_provenance,
                     "error_message": rec.error_message,
                 }
             )
@@ -1176,9 +1427,30 @@ def commit_offline_trace_import(
     artifact_store: LocalFilesystemArtifactStore,
     extraction_profile_id: str | None = None,
 ) -> dict[str, Any]:
-    """Commit offline JSON/JSONL trace import with immutable history & raw preservation (R10)."""
+    """Commit offline JSON/JSONL trace import with lossless raw bundle & PG16 concurrency safety."""
     parsed = parse_offline_trace_import(raw_bytes)
-    lookups = _build_run_turn_lookup(db, run.id)
+    lookups = _build_run_turn_lookup(db, run)
+
+    # Always preserve the exact original uploaded raw bundle bytes verbatim (F03, IA420-03)
+    bundle_is_valid_json = False
+    try:
+        json.loads(raw_bytes.decode("utf-8"))
+        bundle_is_valid_json = True
+    except Exception:
+        bundle_is_valid_json = False
+    bundle_art = _store_raw_trace_artifact(
+        db,
+        artifact_store=artifact_store,
+        project_id=run.project_id,
+        run_id=run.id,
+        user_id=run.created_by,
+        turn_execution_id=run.id,
+        attempt_no=1,
+        raw_bytes=raw_bytes,
+        is_valid_json=bundle_is_valid_json,
+        prefix="offline_bundle",
+    )
+    db.commit()
 
     profile_id: str | None = None
     if extraction_profile_id:
@@ -1208,28 +1480,72 @@ def commit_offline_trace_import(
 
     imported_count = 0
     partial_count = 0
+    idempotent_noop_count = 0
     skipped_unmatched = 0
     skipped_ambiguous = 0
     skipped_malformed = 0
+    rejected_records: list[dict[str, Any]] = []
 
+    matched_batch: list[tuple[Any, _TurnLookupEntry, str]] = []
     for rec in parsed.records:
-        outcome, pair, matched_by = _match_offline_record(rec, lookups)
-        if outcome != "matched" or pair is None:
+        outcome, entry, matched_by = _match_offline_record(rec, lookups)
+        if outcome != "matched" or entry is None:
             if outcome == "ambiguous":
                 skipped_ambiguous += 1
             elif outcome == "malformed":
                 skipped_malformed += 1
             else:
                 skipped_unmatched += 1
+            rejected_records.append(
+                {
+                    "record_index": rec.record_index,
+                    "outcome": outcome,
+                    "reason": matched_by,
+                    "raw_slice_sha256": sha256_bytes(rec.raw_bytes),
+                    "raw_byte_provenance": rec.raw_byte_provenance,
+                    "error_message": rec.error_message,
+                }
+            )
+            continue
+        matched_batch.append((rec, entry, matched_by))
+
+    # Deterministic turn-ID ordering + row-level SELECT FOR UPDATE prevents PG16 races (IA420-02)
+    matched_batch.sort(key=lambda item: (item[1][0].id, item[0].record_index))
+
+    for rec, entry, matched_by in matched_batch:
+        turn_ref, case_exec, actual_session_id, _, _ = entry
+        turn = _lock_row(db, TurnExecution, TurnExecution.id, turn_ref.id)
+        if turn is None:
             continue
 
-        turn, case_exec = pair
         norm = extract_and_normalize_trace(rec.raw_bytes, profile_cfg)
         final_status = (
             "partial"
             if norm.parse_status != "ok" or len(norm.missing_evidence_flags) > 0
             else "imported_offline"
         )
+
+        # Idempotency check under lock (prevents duplicate logical evidence on concurrent import)
+        existing_curr = db.execute(
+            select(TurnTraceEvidence)
+            .where(
+                TurnTraceEvidence.turn_execution_id == turn.id,
+                TurnTraceEvidence.is_current.is_(True),
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        if (
+            existing_curr is not None
+            and existing_curr.raw_trace_sha256 == norm.raw_sha256
+            and existing_curr.extraction_profile_hash == profile_hash
+            and existing_curr.status == final_status
+            and existing_curr.matched_trace_id == rec.trace_id
+        ):
+            finalize_trace_poll_state(turn, bump_epoch=True)
+            db.commit()
+            idempotent_noop_count += 1
+            continue
+
         max_att = db.execute(
             select(func.max(TurnTraceEvidence.collection_attempt_no)).where(
                 TurnTraceEvidence.turn_execution_id == turn.id
@@ -1248,6 +1564,8 @@ def commit_offline_trace_import(
             raw_bytes=rec.raw_bytes,
             is_valid_json=(norm.parse_status == "ok"),
         )
+        # Bump trace_job_epoch & mark terminal so any stale in-flight worker poll is fenced out
+        finalize_trace_poll_state(turn, bump_epoch=True)
         _persist_evidence_snapshot(
             db,
             run=run,
@@ -1262,10 +1580,12 @@ def commit_offline_trace_import(
             correlation_proof={
                 "matched_by": matched_by,
                 "matched_trace_id": rec.trace_id,
-                "matched_session_id": case_exec.session_id,
+                "matched_session_id": actual_session_id,
                 "matched_turn_index": turn.turn_index,
                 "user_id_inference_used": False,
                 "offline_import_file_sha256": parsed.file_sha256,
+                "raw_bundle_artifact_id": bundle_art.id,
+                "raw_byte_provenance": rec.raw_byte_provenance,
                 "record_index": rec.record_index,
             },
             raw_artifact_id=art.id,
@@ -1289,11 +1609,14 @@ def commit_offline_trace_import(
     return {
         "run_id": run.id,
         "file_sha256": parsed.file_sha256,
+        "raw_bundle_artifact_id": bundle_art.id,
         "imported_count": imported_count,
         "partial_count": partial_count,
+        "idempotent_noop_count": idempotent_noop_count,
         "skipped_unmatched": skipped_unmatched,
         "skipped_ambiguous": skipped_ambiguous,
         "skipped_malformed": skipped_malformed,
+        "rejected_records": rejected_records[:100],
         "chatbot_replayed": False,
     }
 

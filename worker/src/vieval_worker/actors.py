@@ -200,6 +200,7 @@ def dispatch_outbox_to_dramatiq(queue_name: str, payload: dict[str, Any]) -> Non
             int(payload.get("poll_attempt", 1)),
             payload.get("connector_override_id"),
             payload.get("profile_override_id"),
+            payload.get("trace_job_epoch"),
         )
         return
     raise ValueError(f"Unsupported outbox queue/kind: {queue_name}/{payload.get('kind')}")
@@ -221,12 +222,14 @@ def run_trace_collection_job(
     poll_attempt: int = 1,
     connector_override_id: str | None = None,
     profile_override_id: str | None = None,
+    trace_job_epoch: int | None = None,
 ) -> None:
     """Phase 4.2 Dramatiq actor for bounded async trace polling & re-fetch (no target replay)."""
     configure_structured_logging()
     res = execute_trace_collection_job(
         turn_execution_id,
         poll_attempt=poll_attempt,
+        trace_job_epoch=trace_job_epoch,
         connector_override_id=connector_override_id,
         profile_override_id=profile_override_id,
     )
@@ -235,8 +238,9 @@ def run_trace_collection_job(
             args=(
                 turn_execution_id,
                 int(res["next_poll_attempt"]),
-                connector_override_id,
-                profile_override_id,
+                res.get("connector_override_id", connector_override_id),
+                res.get("profile_override_id", profile_override_id),
+                res.get("trace_job_epoch", trace_job_epoch),
             ),
             delay=int(res.get("delay_ms", 250)),
         )

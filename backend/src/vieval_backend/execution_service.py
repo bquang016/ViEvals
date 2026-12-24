@@ -2421,7 +2421,7 @@ def commit_turn_outcome(
                     )
                     next_turn_enqueued = next_turn.id
 
-            # Phase 4.2: atomically enqueue async trace collection when trace connector is configured
+            # Phase 4.2: enqueue async trace collection when trace connector is configured
             run_snap_for_trace = json.loads(run.config_snapshot_json or "{}")
             trace_cfg_node = (
                 run_snap_for_trace.get("trace_config")
@@ -2429,15 +2429,27 @@ def commit_turn_outcome(
                 else None
             )
             if isinstance(trace_cfg_node, dict) and trace_cfg_node.get("enabled"):
-                from vieval_backend.trace_service import enqueue_outbox_trace_collection
+                from vieval_backend.trace_service import (
+                    enqueue_outbox_trace_collection,
+                    init_trace_poll_state,
+                )
 
+                conn_node = trace_cfg_node.get("connector") or {}
+                conn_cfg_dict = conn_node.get("config") if isinstance(conn_node, dict) else {}
+                max_polls = (
+                    int(conn_cfg_dict.get("max_poll_attempts", 3))
+                    if isinstance(conn_cfg_dict, dict)
+                    else 3
+                )
+                pstate = init_trace_poll_state(te, max_poll_attempts=max_polls)
                 te.trace_status = "pending"
                 enqueue_outbox_trace_collection(
                     db,
                     run_id=run.id,
                     turn_execution_id=te.id,
-                    dedupe_suffix=f"after_commit_a{lease.attempt_no}",
+                    dedupe_suffix=f"after_commit_a{lease.attempt_no}_e{pstate['trace_job_epoch']}",
                     poll_attempt=1,
+                    trace_job_epoch=int(pstate["trace_job_epoch"]),
                 )
         elif outcome == "error":
             run.error_turns += 1
@@ -2805,28 +2817,52 @@ def reconcile_durable_execution(
         if reconciled_turns > 0:
             db.commit()
 
-    # Reconcile pending/polling trace collection jobs for completed turns (survives Redis loss)
-    trace_cutoff = now - timedelta(seconds=max(stale_queued_after_sec, 1.0))
-    trace_bucket = int(now.timestamp() // max(1, int(max(stale_queued_after_sec, 1.0))))
-    trace_stmt = select(TurnExecution).where(
+    # Reconcile pending/polling trace jobs preserving durable poll state & overrides (F04)
+    trace_stale_sec = max(stale_queued_after_sec, 0.0)
+    trace_cutoff = now - timedelta(seconds=trace_stale_sec)
+    trace_bucket = int(now.timestamp() // max(1, int(max(trace_stale_sec, 1.0))))
+    trace_stmt = select(TurnExecution.id).where(
         TurnExecution.status == "completed",
         TurnExecution.trace_status.in_(["pending", "polling"]),
         TurnExecution.updated_at <= trace_cutoff,
     )
     if run_id is not None:
         trace_stmt = trace_stmt.where(TurnExecution.run_id == run_id)
-    pending_traces = db.execute(trace_stmt.limit(200)).scalars().all()
+    pending_trace_ids = list(db.execute(trace_stmt.limit(200)).scalars().all())
     reconciled_traces = 0
-    if pending_traces:
-        from vieval_backend.trace_service import enqueue_outbox_trace_collection
+    if pending_trace_ids:
+        from vieval_backend.trace_service import (
+            enqueue_outbox_trace_collection,
+            finalize_trace_poll_state,
+            get_trace_poll_state,
+        )
 
-        for pt in pending_traces:
+        for pt_id in sorted(pending_trace_ids):
+            pt = _lock_row(db, TurnExecution, TurnExecution.id, pt_id)
+            if pt is None or pt.trace_status not in {"pending", "polling"}:
+                continue
+            pstate = get_trace_poll_state(pt)
+            if bool(pstate.get("terminal", False)):
+                continue
+            attempts_used = int(pstate.get("attempts_used") or 0)
+            max_polls = int(pstate.get("max_poll_attempts") or 3)
+            epoch = int(pstate.get("trace_job_epoch") or 1)
+            conn_ov = pstate.get("connector_override_id")
+            prof_ov = pstate.get("profile_override_id")
+            if attempts_used >= max_polls:
+                # Bounded retry budget already exhausted -> do NOT reset to 1; mark missing!
+                pt.trace_status = "missing"
+                finalize_trace_poll_state(pt, attempts_used=attempts_used)
+                continue
             enqueue_outbox_trace_collection(
                 db,
                 run_id=pt.run_id,
                 turn_execution_id=pt.id,
-                dedupe_suffix=f"reconcile_trace_b{trace_bucket}",
-                poll_attempt=1,
+                dedupe_suffix=f"reconcile_trace_e{epoch}_a{attempts_used + 1}_b{trace_bucket}",
+                poll_attempt=attempts_used + 1,
+                trace_job_epoch=epoch,
+                connector_override_id=str(conn_ov) if conn_ov else None,
+                profile_override_id=str(prof_ov) if prof_ov else None,
             )
             reconciled_traces += 1
         db.commit()
