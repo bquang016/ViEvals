@@ -437,3 +437,18 @@
 | **R06** | `IA410-06` (`L03`) | SSE terminal xả hết mọi page 200 events (chứng minh 2.003/2.003 events trên run 1.000 case); frontend dùng contiguous cursor & multi-page catchup không bỏ sót gap (Vitest >200 events). | Implemented (Pending Independent Verification) |
 | **R07** | `IA410-07` | Sửa lỗi `Number(x) || 2` bảo toàn `max_safe_retries=0`; thêm no-code controls cho budget caps, `selected_case_ids`, `evaluator_profile_refs` và bảo toàn lossless extra JSON fields hai chiều (Vitest roundtrip). | Verified (Pending Re-Audit) |
 | **R08** | `IA410-08` | Giữ `>=117` Pytest (**118/118**) & `>=27` Vitest (**29/29**), full `verify_phase1.ps1`, real PG16 + Redis + Dramatiq OS worker process logs & metrics, sanitized Evidence ZIP + `MANIFEST_SHA256.json`. | Verified (Pending Re-Audit) |
+
+---
+
+## 22. Phase 4.1.1 Runtime Integrity Hotfix (`VIEVALS-P04.1.1-RUNTIME-INTEGRITY-HOTFIX`, `H01–H06`, `H-AC01–H-AC14`)
+
+> **Trạng thái:** Triển khai trên `feature/phase-4.1-execution-engine` từ baseline `bd1f79bb6ef3079ba8482c63b2621189fa6e0f09`. **Pending Independent Audit**; giữ `L02`/`L03` ở trạng thái *Pending Independent Verification*; mock/offline only (`$0` / 0 live calls, Judge OFF); không merge `dev`/`main`.
+
+| Hotfix | Finding | Tiêu chí nghiệm thu (`H-AC01–H-AC14`) | Trạng thái |
+|---|---|---|---|
+| **H01** | `IA411-01` | `H-AC01`, `H-AC02`: Chạy trực tiếp `python -m vieval_worker.main` với background reconciler tự trị; harness tuyệt đối không gọi `reconcile_durable_execution`; chứng minh tự phục hồi sau Redis `FLUSHALL` và tải 100/1.000 cases. | Pending Independent Audit |
+| **H02** | `IA411-02` (`L02`) | `H-AC03`, `H-AC04`, `H-AC05`: Tính `now` **sau** khi lấy row lock ở `mark_turn_running`/`heartbeat_turn_lease`/`commit_turn_outcome`; chứng minh invocation > initial lease (`4.2s > 2s`, `>=3` heartbeats) sống sót; chứng minh phục hồi sau abrupt worker kill. | Pending Independent Audit |
+| **H03** | `IA411-03` | `H-AC06`, `H-AC07`: `commit_turn_outcome` và `sweep_stale_leases` ép `retry_wait` -> `cancelled` khi `run.status == "cancelled"` (0 orphan); `claim_turn_lease_detailed` enforce durable exponential backoff trên `retry_wait`. | Pending Independent Audit |
+| **H04** | `IA411-04` | `H-AC08`, `H-AC09`: Preflight & `create_run_from_preflight` nạp fail-closed P4.0 `frozen_snapshot_json` (`P40_METADATA_VALIDATION_FAILED`, `P40_PAYLOAD_MAPPING_FAILED`); worker gửi bất biến payload đã biên dịch (`_payload_compiled_by_p40`) không ghi đè `metadata`. | Pending Independent Audit |
+| **H05** | `IA411-05` | `H-AC10`, `H-AC11`: `admit_fixture_hook` kiểm tra fence & dự phòng `max_requests` trước khi chạy fixture setup/teardown; bổ sung `parse_status="unavailable"` cho lỗi transport rỗng wire bytes (không bịa raw JSON). | Pending Independent Audit |
+| **H06** | `IA411-06` (`L03`) | `H-AC12`, `H-AC13`, `H-AC14`: Playwright E2E trình duyệt thật (`frontend/e2e/phase41_runs.spec.ts`) chứng minh SSE 503 disconnect -> catchup phân trang `2.050` events (11 trang) khớp 100% không mất/trùng & parity no-code modal; mọi log & Evidence ZIP ràng buộc đúng final feature SHA. | Pending Independent Audit |

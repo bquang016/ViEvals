@@ -433,6 +433,34 @@ def run_preflight(
         if dp is not None:
             default_persona_attrs = json.loads(dp.attributes_json or "{}")
 
+    integration_cfg = db.execute(
+        select(DatasetIntegrationConfig).where(DatasetIntegrationConfig.dataset_version_id == dv.id)
+    ).scalar_one_or_none()
+    p40_meta_schema: MetadataSchemaConfig | None = None
+    p40_payload_mapping: TargetPayloadMappingConfig | None = None
+    if integration_cfg and integration_cfg.frozen_snapshot_json:
+        try:
+            frozen_p40 = json.loads(integration_cfg.frozen_snapshot_json)
+            p40_eff = frozen_p40.get("frozen_integration_prep") or frozen_p40
+            ms_raw = (p40_eff.get("metadata_schema") or {}).get("config")
+            if isinstance(ms_raw, dict) and ms_raw:
+                p40_meta_schema = MetadataSchemaConfig.model_validate(ms_raw)
+            pm_raw = (p40_eff.get("payload_mapping") or {}).get("config")
+            if isinstance(pm_raw, dict) and pm_raw:
+                p40_payload_mapping = TargetPayloadMappingConfig.model_validate(pm_raw)
+        except Exception as exc:
+            blocking_issues.append(
+                {
+                    "code": "P40_FROZEN_CONFIG_INVALID",
+                    "message": f"Invalid P4.0 frozen integration config: {type(exc).__name__}",
+                }
+            )
+    target_default_meta = (
+        target_config.get("default_metadata", {})
+        if isinstance(target_config.get("default_metadata"), dict)
+        else {}
+    )
+
     total_turns_per_repeat = 0
     manual_fixture_cases: list[str] = []
     auto_fixture_cases: list[str] = []
@@ -495,6 +523,52 @@ def run_preflight(
                         ),
                     }
                 )
+            resolved_payload = (
+                resolved.resolved_payload
+                if isinstance(resolved.resolved_payload, dict)
+                else {"text": str(resolved.resolved_payload)}
+            )
+            preconds = json.loads(trn.preconditions_json or "{}")
+            case_turn_meta = {
+                **case_vars,
+                **(preconds.get("metadata", {}) if isinstance(preconds, dict) else {}),
+            }
+            layered = resolve_layered_metadata(
+                target_default=target_default_meta,
+                dataset_metadata=ds_vars,
+                case_metadata=case_turn_meta,
+                schema=p40_meta_schema,
+            )
+            for m_iss in layered.issues:
+                blocking_issues.append(
+                    {
+                        "code": "P40_METADATA_VALIDATION_FAILED",
+                        "message": (
+                            f"Case '{tc.external_case_key}' turn {trn.turn_index}: "
+                            f"[{m_iss.code}] {m_iss.message}"
+                        ),
+                    }
+                )
+            if p40_payload_mapping is not None:
+                mapped = render_target_payload_dry_preview(
+                    p40_payload_mapping,
+                    turn_input=resolved_payload,
+                    resolved_metadata=layered.request_metadata,
+                    variables={**ds_vars, **case_vars, **persona_attrs},
+                    session_policy="new_session" if trn.turn_index == 1 else "continue_session",
+                    conversation_key=tc.external_case_key,
+                    turn_index=trn.turn_index,
+                )
+                for p_iss in mapped.issues:
+                    blocking_issues.append(
+                        {
+                            "code": "P40_PAYLOAD_MAPPING_FAILED",
+                            "message": (
+                                f"Case '{tc.external_case_key}' turn {trn.turn_index}: "
+                                f"[{p_iss.code}] {p_iss.message}"
+                            ),
+                        }
+                    )
 
     if multi_turn_cases > 0 and run_mode != "offline" and not capabilities.supports_multi_turn:
         blocking_issues.append(
@@ -900,9 +974,12 @@ def create_run_from_preflight(
                     pm_raw = (p40_eff.get("payload_mapping") or {}).get("config")
                     if isinstance(pm_raw, dict) and pm_raw:
                         p40_payload_mapping = TargetPayloadMappingConfig.model_validate(pm_raw)
-                except Exception:
-                    p40_meta_schema = None
-                    p40_payload_mapping = None
+                except Exception as exc:
+                    raise AppError(
+                        status_code=400,
+                        code="P40_FROZEN_CONFIG_INVALID",
+                        message=f"Invalid P4.0 frozen integration config: {type(exc).__name__}",
+                    ) from exc
 
             target_default_meta = (
                 target_config.get("default_metadata", {})
@@ -935,6 +1012,12 @@ def create_run_from_preflight(
                     case_metadata=case_turn_meta,
                     schema=p40_meta_schema,
                 )
+                if layered.issues:
+                    raise AppError(
+                        status_code=400,
+                        code="P40_METADATA_VALIDATION_FAILED",
+                        message=layered.issues[0].message,
+                    )
                 req_meta = layered.request_metadata
                 if p40_payload_mapping is not None:
                     mapped = render_target_payload_dry_preview(
@@ -946,6 +1029,12 @@ def create_run_from_preflight(
                         conversation_key=ce.conversation_key,
                         turn_index=trn.turn_index,
                     )
+                    if mapped.issues:
+                        raise AppError(
+                            status_code=400,
+                            code="P40_PAYLOAD_MAPPING_FAILED",
+                            message=mapped.issues[0].message,
+                        )
                     if mapped.rendered_payload:
                         # Replace dry-run session placeholder with the real isolated session_id
                         mapped_json = json.dumps(mapped.rendered_payload, default=str)
@@ -955,6 +1044,7 @@ def create_run_from_preflight(
                             f"{{{{DRY_RUN_SESSION_CONTINUE:{ce.conversation_key}}}}}", session_id
                         )
                         resolved_payload = json.loads(mapped_json)
+                        req_meta = {**req_meta, "_payload_compiled_by_p40": True}
                 te_id = str(uuid.uuid4())
                 idem_key = f"idem_{run.id[:8]}_{ce_id[:8]}_t{trn.turn_index}"
                 req_fp = canonical_json_hash(
@@ -1378,6 +1468,13 @@ def claim_turn_lease_detailed(
     if te.status not in {"pending", "queued", "retry_wait"}:
         return ClaimLeaseOutcome(status="not_claimable", reason=f"turn_status_{te.status}")
 
+    # Durable exponential backoff check on retry_wait turns (H03, H-AC07)
+    if te.status == "retry_wait" and te.attempt_count > 0:
+        backoff_sec = min(10.0, 0.25 * (2 ** max(0, int(te.attempt_count) - 1)))
+        upd = _as_utc(te.updated_at)
+        if upd is not None and _utcnow() < upd + timedelta(seconds=backoff_sec):
+            return ClaimLeaseOutcome(status="saturated", reason="retry_backoff_pending")
+
     # Strict turn sequential invariant (R06, P41-AC08)
     if te.turn_index > 1:
         prev = db.execute(
@@ -1546,14 +1643,15 @@ def mark_turn_running(
     lease_epoch: int,
     now_override: datetime | None = None,
 ) -> None:
-    """Verify monotonic fence, real expiry & run lifecycle before target invocation (R02, R03)."""
-    now = now_override or _utcnow()
+    """Verify monotonic fence, post-lock expiry & run lifecycle before invocation (H02, H03)."""
     te_probe = db.get(TurnExecution, turn_execution_id)
     if te_probe is None:
         raise StaleLeaseFenceError("Turn execution missing.")
     run = _lock_row(db, Run, Run.id, te_probe.run_id)
     ledger = _lock_row(db, RunBudgetLedger, RunBudgetLedger.run_id, te_probe.run_id)
     te = _lock_row(db, TurnExecution, TurnExecution.id, turn_execution_id)
+    # Capture current time STRICTLY AFTER acquiring row locks to defeat lock-wait races (H02)
+    now = now_override or _utcnow()
     if run is None or ledger is None or te is None:
         raise StaleLeaseFenceError("Execution entities missing.")
     exp = _as_utc(te.lease_expires_at)
@@ -1607,9 +1705,9 @@ def heartbeat_turn_lease(
     lease_duration_sec: int = DEFAULT_LEASE_DURATION_SEC,
     now_override: datetime | None = None,
 ) -> bool:
-    """Extend lease only if worker holds active unexpired monotonic epoch (R02, L02)."""
-    now = now_override or _utcnow()
+    """Extend lease only if worker holds active unexpired monotonic epoch post-lock (H02, L02)."""
     te = _lock_row(db, TurnExecution, TurnExecution.id, turn_execution_id)
+    now = now_override or _utcnow()
     if te is None:
         return False
     exp = _as_utc(te.lease_expires_at)
@@ -1627,6 +1725,39 @@ def heartbeat_turn_lease(
     return True
 
 
+def admit_fixture_hook(
+    db: Session,
+    *,
+    lease: ClaimedTurnLease,
+    phase: Literal["setup", "teardown"],
+    now_override: datetime | None = None,
+) -> tuple[bool, str | None]:
+    """Fence and admit fixture budget/request reservation BEFORE running hook (H05, H-AC10)."""
+    run = _lock_row(db, Run, Run.id, lease.run_id)
+    ledger = _lock_row(db, RunBudgetLedger, RunBudgetLedger.run_id, lease.run_id)
+    ce = _lock_row(db, CaseExecution, CaseExecution.id, lease.case_execution_id)
+    te = _lock_row(db, TurnExecution, TurnExecution.id, lease.turn_execution_id)
+    now = now_override or _utcnow()
+    if run is None or ledger is None or ce is None or te is None:
+        return False, "FIXTURE_ENTITIES_MISSING"
+    if phase == "setup":
+        exp = _as_utc(te.lease_expires_at)
+        if (
+            te.lease_owner != lease.worker_id
+            or int(te.lease_epoch) != lease.lease_epoch
+            or te.status != "running"
+            or exp is None
+            or now >= exp
+        ):
+            return False, "FIXTURE_STALE_LEASE_FENCE"
+    if ledger.reserved_requests >= ledger.max_requests:
+        return False, "FIXTURE_BUDGET_CAP_EXCEEDED"
+    ledger.reserved_requests += 1
+    ledger.updated_at = now
+    db.commit()
+    return True, None
+
+
 def record_fixture_hook_outcome(
     db: Session,
     *,
@@ -1636,7 +1767,7 @@ def record_fixture_hook_outcome(
     ok: bool,
     error_code: str | None = None,
 ) -> str:
-    """Persist truthful fixture setup/teardown outcome & request accounting (R05, IA410-05)."""
+    """Persist truthful fixture setup/teardown outcome & reconcile request ledger (H05)."""
     run = _lock_row(db, Run, Run.id, run_id)
     ledger = _lock_row(db, RunBudgetLedger, RunBudgetLedger.run_id, run_id)
     ce = _lock_row(db, CaseExecution, CaseExecution.id, case_execution_id)
@@ -1644,7 +1775,6 @@ def record_fixture_hook_outcome(
         return "not_required"
     now = _utcnow()
     ledger.completed_requests += 1
-    ledger.reserved_requests += 1
     ledger.updated_at = now
     if phase == "setup":
         ce.fixture_status = "setup_ok" if ok else "setup_failed"
@@ -1813,18 +1943,19 @@ def commit_turn_outcome(
     trace_status: str | None = None,
     now_override: datetime | None = None,
 ) -> dict[str, Any]:
-    """Atomically verify unexpired lease fence and commit attempt, turn & event (L02/L03)."""
-    now = now_override or _utcnow()
+    """Atomically verify unexpired lease fence post-lock and commit turn & event (H02/H03)."""
     run = _lock_row(db, Run, Run.id, lease.run_id)
     if run is None:
         raise StaleLeaseFenceError("Run no longer exists.")
     ledger = _lock_row(db, RunBudgetLedger, RunBudgetLedger.run_id, run.id)
     ce = _lock_row(db, CaseExecution, CaseExecution.id, lease.case_execution_id)
     te = _lock_row(db, TurnExecution, TurnExecution.id, lease.turn_execution_id)
+    # Evaluate current time STRICTLY AFTER acquiring all row locks (H02, H-AC04)
+    now = now_override or _utcnow()
     if ledger is None or ce is None or te is None:
         raise StaleLeaseFenceError("Execution entities missing.")
 
-    # MONOTONIC LEASE FENCING + REAL EXPIRY CHECK EVEN BEFORE SWEEP (L02, R02, IA410-02)
+    # MONOTONIC LEASE FENCING + POST-LOCK EXPIRY CHECK EVEN BEFORE SWEEP (L02, H02)
     exp = _as_utc(te.lease_expires_at)
     if (
         te.lease_owner != lease.worker_id
@@ -1837,6 +1968,10 @@ def commit_turn_outcome(
             f"Stale or expired lease rejected for turn {te.id}: worker={lease.worker_id} "
             f"epoch={lease.lease_epoch} vs current owner={te.lease_owner} epoch={te.lease_epoch}"
         )
+
+    # Prevent orphan retry_wait under a cancelled run (H03, H-AC06)!
+    if run.status == "cancelled" and outcome == "retry_wait":
+        outcome = "cancelled"
 
     req_art = _store_artifact(
         db,
@@ -2134,8 +2269,25 @@ def sweep_stale_leases(
                 },
                 run_locked=run,
             )
+        elif run.status == "cancelled":
+            te.status = "cancelled"
+            te.completed_at = now
+            run.cancelled_turns += 1
+            _recompute_case_and_run_completion(db, run=run, ce=ce)
+            append_run_event(
+                db,
+                run_id=run.id,
+                event_type="turn_cancelled",
+                payload={
+                    "turn_execution_id": te.id,
+                    "new_lease_epoch": te.lease_epoch,
+                    "reason": "stale_lease_on_cancelled_run",
+                },
+                run_locked=run,
+            )
+            recovered += 1
         else:
-            te.status = "retry_wait"
+            te.status = "queued"
             if run.status == "running":
                 enqueue_outbox_turn(
                     db,

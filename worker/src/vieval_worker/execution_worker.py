@@ -26,6 +26,7 @@ from vieval_backend.execution_service import (
     ClaimedTurnLease,
     LifecycleAdmissionBlockedError,
     StaleLeaseFenceError,
+    admit_fixture_hook,
     claim_turn_lease_detailed,
     commit_turn_outcome,
     heartbeat_turn_lease,
@@ -136,6 +137,17 @@ def _invoke_target_for_lease(
             b"",
         )
 
+    # Respect P4.0 immutable compiled payload: never overwrite "metadata" at runtime (H04, H-AC09)
+    compiled_by_p40 = bool(lease.request_metadata.get("_payload_compiled_by_p40", False))
+    clean_meta = {
+        k: v for k, v in lease.request_metadata.items() if k != "_payload_compiled_by_p40"
+    }
+    outbound_payload = (
+        dict(lease.resolved_input)
+        if compiled_by_p40
+        else {**lease.resolved_input, "metadata": clean_meta}
+    )
+
     use_http_mock = bool(target_cfg.get("use_http_mock", False)) or http_client is not None
     if use_http_mock and lease.run_mode == "mock":
         policy = NetworkPolicy(
@@ -159,16 +171,16 @@ def _invoke_target_for_lease(
 
         res = asyncio.run(
             adapter.invoke(
-                payload={**lease.resolved_input, "metadata": lease.request_metadata},
+                payload=outbound_payload,
                 session_id=lease.session_id,
                 idempotency_key=lease.idempotency_key if caps.supports_idempotency_key else None,
                 timeout_sec=lease.request_timeout_sec,
             )
         )
-        # Preserve raw text bytes verbatim when available (including malformed JSON — R05)
+        # Preserve raw text bytes verbatim when available; never synthesize raw JSON (H05, H-AC11)
         if res.response_text is not None:
             raw_resp = res.response_text.encode("utf-8")
-        elif res.response_json is not None:
+        elif res.response_json is not None and res.error_code is None:
             raw_resp = json.dumps(res.response_json, ensure_ascii=False).encode("utf-8")
         else:
             raw_resp = b""
@@ -191,11 +203,10 @@ def _invoke_target_for_lease(
         if isinstance(target_cfg.get("simulated_fault"), dict)
         else None
     )
-    merged_payload = {**lease.resolved_input, "metadata": lease.request_metadata}
     res, raw_resp = synthetic_executor.invoke(
         target_kind=target_kind,
         adapter_type=adapter_type,
-        payload=merged_payload,
+        payload=outbound_payload,
         session_id=lease.session_id,
         turn_index=lease.turn_index,
         attempt_no=lease.attempt_no,
@@ -293,20 +304,26 @@ def execute_turn_job(
     except StaleLeaseFenceError:
         return {"status": "stale_fence_before_send", "turn_execution_id": turn_execution_id}
 
-    # 2b. Capability-based fixture setup before turn 1 if pending (R05, IA410-05)
+    # 2b. Capability-based fixture setup with budget admission & fencing BEFORE hook (H05, H-AC10)
     if lease.turn_index == 1 and lease.fixture_status == "setup_pending":
-        ok, fx_err = syn.run_fixture_hook(
-            phase="setup", session_id=lease.session_id, spec=lease.fixture_setup_spec
-        )
+        fx_err: str | None
         with sf() as db:
-            record_fixture_hook_outcome(
-                db,
-                run_id=lease.run_id,
-                case_execution_id=lease.case_execution_id,
-                phase="setup",
-                ok=ok,
-                error_code=fx_err,
+            admitted, admit_err = admit_fixture_hook(db, lease=lease, phase="setup")
+        if not admitted:
+            ok, fx_err = False, admit_err or "FIXTURE_ADMISSION_DENIED"
+        else:
+            ok, fx_err = syn.run_fixture_hook(
+                phase="setup", session_id=lease.session_id, spec=lease.fixture_setup_spec
             )
+            with sf() as db:
+                record_fixture_hook_outcome(
+                    db,
+                    run_id=lease.run_id,
+                    case_execution_id=lease.case_execution_id,
+                    phase="setup",
+                    ok=ok,
+                    error_code=fx_err,
+                )
         if not ok:
             now_ts = datetime.now(UTC)
             with sf() as db:
@@ -375,6 +392,9 @@ def execute_turn_job(
     caps = AdapterCapabilities.model_validate(target_snap.get("capabilities") or {})
 
     parsed_body, parse_status = parse_raw_response_payload(raw_resp_bytes)
+    if not raw_resp_bytes and inv_res.error_code is not None:
+        # Honest provenance when transport failed with no wire response bytes (H05, H-AC11)
+        parse_status = "unavailable"
     if inv_res.error_code is None:
         final_outcome: Any = "completed"
         attempt_outcome: Any = "completed"
@@ -459,25 +479,30 @@ def execute_turn_job(
         )
         return {"status": "stale_fence_rejected", "turn_execution_id": turn_execution_id}
 
-    # 5b. Capability-based fixture teardown after final turn (preserves committed result — R05)
+    # 5b. Capability-based fixture teardown with budget admission (preserves committed result — H05)
     if (
         lease.is_last_turn
         and final_outcome in {"completed", "error", "uncertain"}
         and lease.fixture_teardown_spec is not None
         and caps.supports_fixture_hooks
     ):
-        td_ok, td_err = syn.run_fixture_hook(
-            phase="teardown", session_id=lease.session_id, spec=lease.fixture_teardown_spec
-        )
         with sf() as db:
-            record_fixture_hook_outcome(
-                db,
-                run_id=lease.run_id,
-                case_execution_id=lease.case_execution_id,
-                phase="teardown",
-                ok=td_ok,
-                error_code=td_err,
+            td_admitted, td_admit_err = admit_fixture_hook(db, lease=lease, phase="teardown")
+        if td_admitted:
+            td_ok, td_err = syn.run_fixture_hook(
+                phase="teardown", session_id=lease.session_id, spec=lease.fixture_teardown_spec
             )
+            with sf() as db:
+                record_fixture_hook_outcome(
+                    db,
+                    run_id=lease.run_id,
+                    case_execution_id=lease.case_execution_id,
+                    phase="teardown",
+                    ok=td_ok,
+                    error_code=td_err,
+                )
+        else:
+            logger.warning("Fixture teardown skipped due to budget/fence: %s", td_admit_err)
 
     if fault_hook is not None:
         fault_hook("after_commit", lease)

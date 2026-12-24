@@ -2,6 +2,16 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 4.1.1 Runtime Integrity Hotfix (`IA411-01–IA411-06`)] - 2026-12-24 (`feature/phase-4.1-execution-engine`)
+
+### Fixed (`VIEVALS-P04.1.1-RUNTIME-INTEGRITY-HOTFIX`, `H01–H06`, `H-AC01–H-AC14`)
+- **`H01` (`IA411-01`):** Khởi chạy thực tế entrypoint `python -m vieval_worker.main` (cấu hình Redis broker, bật daemon reconciler tự trị và quản lý tiến trình con `dramatiq`); bỏ hoàn toàn mọi lời gọi `reconcile_durable_execution` từ harness kiểm thử; xác minh tự phục hồi sau Redis `FLUSHALL` và abrupt worker kill.
+- **`H02` (`IA411-02` — `L02`):** Đánh giá `now` **sau** khi chiếm row locks trong `mark_turn_running`, `heartbeat_turn_lease`, `commit_turn_outcome` để loại bỏ race hết hạn khi chờ lock; mở biên cấu hình `lease_duration_sec >= 2`, `lease_heartbeat_sec >= 1` và chứng minh invocation dài hơn lease gốc (`4.2s > 2s`, `>= 3` heartbeats) hoàn tất an toàn.
+- **`H03` (`IA411-03`):** Ép `retry_wait` -> `cancelled` trong cả `commit_turn_outcome` và `sweep_stale_leases` khi `run.status == "cancelled"` (chống orphan turn); enforce durable exponential backoff trên `retry_wait` trong `claim_turn_lease_detailed`.
+- **`H04` (`IA411-04`):** `run_preflight` và `create_run_from_preflight` nạp fail-closed P4.0 `DatasetIntegrationConfig.frozen_snapshot_json` (`resolve_layered_metadata` + `render_target_payload_dry_preview`), chặn preflight/create nếu thiếu hoặc sai mapping; worker gửi bất biến payload `_payload_compiled_by_p40` không ghi đè `metadata` lúc runtime.
+- **`H05` (`IA411-05`):** Thêm `admit_fixture_hook` kiểm tra lease fence & dự phòng `max_requests` trước khi chạy fixture setup/teardown (không đếm đúp khi ghi outcome); thêm `parse_status="unavailable"` cho lỗi transport không có raw response bytes thay vì tự tổng hợp JSON giả.
+- **`H06` (`IA411-06` — `L03`):** Bổ sung Playwright E2E trình duyệt thật (`frontend/e2e/phase41_runs.spec.ts`) chứng minh SSE disconnect `503` -> multi-page `/events/history` catchup `2.050` events (11 trang) không mất/trùng sự kiện và parity no-code modal/JSON.
+
 ## [Phase 4.1 Audit Remediation (`IA410-01–IA410-08`)] - 2026-12-23 (`feature/phase-4.1-execution-engine`)
 
 ### Fixed (`VIEVALS-P04.1-AUDIT-REMEDIATION`, `R01–R08`)

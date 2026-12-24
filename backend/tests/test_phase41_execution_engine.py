@@ -858,3 +858,155 @@ def test_ia410_01_02_03_saturation_expired_fence_before_sweep_lifecycle_guard_an
     ]
     assert len(event_ids) >= 260
     assert event_ids == list(range(1, len(event_ids) + 1))
+
+
+def test_h03_cancelled_run_coerces_retry_wait_to_cancelled_no_orphan(tmp_path: Path) -> None:
+    """H03 / H-AC06: Cancelled run must never retain an orphan non-terminal retry_wait turn."""
+    app, client, headers = _make_app_and_client(tmp_path)
+    seeded = _seed_project_dataset_target(client, headers)
+
+    pf = client.post(
+        f"/api/v1/projects/{seeded['project_id']}/runs/preflight",
+        json={
+            "name": "Cancel During Retry",
+            "dataset_version_id": seeded["dataset_version_id"],
+            "target_version_id": seeded["target_version_id"],
+            "run_mode": "mock",
+        },
+        headers=headers,
+    ).json()
+    run_id = client.post(
+        f"/api/v1/projects/{seeded['project_id']}/runs",
+        json={
+            "name": "Cancel During Retry",
+            "dataset_version_id": seeded["dataset_version_id"],
+            "target_version_id": seeded["target_version_id"],
+            "run_mode": "mock",
+            "preflight_token": pf["preflight_token"],
+            "auto_start": True,
+        },
+        headers=headers,
+    ).json()["id"]
+
+    with app.state.session_factory() as db:
+        t1 = (
+            db.execute(
+                select(TurnExecution)
+                .where(TurnExecution.run_id == run_id, TurnExecution.turn_index == 1)
+                .order_by(TurnExecution.id.asc())
+            )
+            .scalars()
+            .first()
+        )
+        assert t1 is not None
+        t1_id = t1.id
+        lease = claim_turn_lease(db, turn_execution_id=t1_id, worker_id="w-cancel")
+        assert lease is not None
+        mark_turn_running(
+            db, turn_execution_id=t1_id, worker_id="w-cancel", lease_epoch=lease.lease_epoch
+        )
+
+    # Cancel run while turn 1 is in flight
+    c_resp = client.post(f"/api/v1/runs/{run_id}/cancel", headers=headers)
+    assert c_resp.status_code == 200 and c_resp.json()["run"]["status"] == "cancelled"
+
+    # Worker finishes with transient error wanting retry_wait -> MUST coerce to cancelled!
+    with app.state.session_factory() as db:
+        res = commit_turn_outcome(
+            db,
+            artifact_store=app.state.artifact_store,
+            lease=lease,
+            outcome="retry_wait",
+            attempt_outcome="transient_error",
+            request_correlation_id="corr_cancel_retry",
+            raw_request_bytes=b"{}",
+            raw_response_bytes=b"",
+            response_text=None,
+            parse_status="unavailable",
+            http_status=503,
+            latency_ms=10.0,
+            usage_metadata=None,
+            error_code="HTTP_503",
+            error_message="Transient 503 during cancel",
+            started_at=datetime.now(UTC),
+            finished_at=datetime.now(UTC),
+        )
+        assert res["turn_status"] == "cancelled"
+
+    # Verify zero non-terminal turns remain under the cancelled run
+    with app.state.session_factory() as db:
+        non_terminal = (
+            db.execute(
+                select(TurnExecution).where(
+                    TurnExecution.run_id == run_id,
+                    TurnExecution.status.notin_(
+                        ["completed", "error", "blocked", "uncertain", "cancelled"]
+                    ),
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert non_terminal == []
+
+
+def test_h02_invocation_longer_than_initial_lease_kept_alive_by_heartbeat(tmp_path: Path) -> None:
+    """H02 / H-AC03: Invocation (3.2s) > initial lease (2s) stays safe via 1s active heartbeat."""
+    app, client, headers = _make_app_and_client(tmp_path)
+    seeded = _seed_project_dataset_target(
+        client,
+        headers,
+        target_name="Slow Synthetic",
+        adapter_type="rest",
+        target_config={
+            "input_template": {"text": "{{input}}", "_simulated_latency_ms": 3200},
+        },
+        cases_spec=[
+            {
+                "external_case_key": "SLOW-1",
+                "title": "Longer than lease",
+                "turns": [{"turn_index": 1, "input_type": "text", "input_payload": {"text": "go"}}],
+            }
+        ],
+    )
+    pf = client.post(
+        f"/api/v1/projects/{seeded['project_id']}/runs/preflight",
+        json={
+            "name": "Heartbeat > Initial Lease",
+            "dataset_version_id": seeded["dataset_version_id"],
+            "target_version_id": seeded["target_version_id"],
+            "run_mode": "mock",
+            "policy": {"lease_duration_sec": 2, "lease_heartbeat_sec": 1},
+        },
+        headers=headers,
+    ).json()
+    run_id = client.post(
+        f"/api/v1/projects/{seeded['project_id']}/runs",
+        json={
+            "name": "Heartbeat > Initial Lease",
+            "dataset_version_id": seeded["dataset_version_id"],
+            "target_version_id": seeded["target_version_id"],
+            "run_mode": "mock",
+            "policy": {"lease_duration_sec": 2, "lease_heartbeat_sec": 1},
+            "preflight_token": pf["preflight_token"],
+            "auto_start": True,
+        },
+        headers=headers,
+    ).json()["id"]
+
+    with app.state.session_factory() as db:
+        tid = db.execute(
+            select(TurnExecution.id).where(TurnExecution.run_id == run_id)
+        ).scalar_one()
+
+    res = execute_turn_job(
+        tid,
+        session_factory=app.state.session_factory,
+        artifact_store=app.state.artifact_store,
+        settings=app.state.settings,
+        worker_id="w-long-hb",
+        dispatch_fn=app.state.outbox_dispatcher,
+    )
+    assert res["status"] == "committed"
+    assert res["turn_status"] == "completed"
+    assert res["heartbeats_sent"] >= 2

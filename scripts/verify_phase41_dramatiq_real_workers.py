@@ -35,7 +35,6 @@ from vieval_backend.db import build_engine, build_session_factory
 from vieval_backend.execution_service import (
     claim_turn_lease_detailed,
     create_run_from_preflight,
-    reconcile_durable_execution,
     relay_outbox_events,
     run_preflight,
 )
@@ -215,15 +214,14 @@ def _seed_dataset(
         }
 
 
-def _wait_run_terminal(
+def _wait_run_terminal_autonomous(
     sf: Any,
     run_id: str,
     *,
-    dispatch_fn: Any,
     timeout_sec: float = 180.0,
 ) -> Run:
+    """Wait passively for run completion — NEVER calls reconciler from harness (H01, H-AC01)."""
     deadline = time.perf_counter() + timeout_sec
-    last_reconcile = 0.0
     while time.perf_counter() < deadline:
         with sf() as db:
             r = db.get(Run, run_id)
@@ -234,13 +232,10 @@ def _wait_run_terminal(
                 "cancelled",
             }:
                 return r
-            if time.perf_counter() - last_reconcile >= 1.5:
-                reconcile_durable_execution(
-                    db, dispatch_fn=dispatch_fn, run_id=run_id, stale_queued_after_sec=1.5
-                )
-                last_reconcile = time.perf_counter()
         time.sleep(0.25)
-    raise TimeoutError(f"Run {run_id} did not reach terminal state within {timeout_sec}s.")
+    raise TimeoutError(
+        f"Run {run_id} did not reach terminal state autonomously within {timeout_sec}s."
+    )
 
 
 def _collect_run_metrics(sf: Any, run_id: str, duration_sec: float, label: str) -> dict[str, Any]:
@@ -332,11 +327,13 @@ def main() -> int:
 
     report: dict[str, Any] = {
         "started_at_utc": _utcnow().isoformat(),
-        "mode": "REAL_DRAMATIQ_OS_WORKER_PROCESSES",
+        "mode": "ACTUAL_WORKER_MAIN_ENTRYPOINT_AUTONOMOUS",
         "worker_command": (
-            "python -m dramatiq vieval_worker.actors --queues execution_jobs "
-            "--processes 1 --threads 6"
+            "python -m vieval_worker.main "
+            "(VIEVALS_WORKER_PROCESSES=1 VIEVALS_WORKER_THREADS=6 "
+            "VIEVALS_RECONCILE_INTERVAL_SEC=1.0)"
         ),
+        "harness_called_reconciler": False,
         "zero_live_calls": True,
     }
 
@@ -353,26 +350,18 @@ def main() -> int:
             worker_env["VIEVALS_DATABASE_URL"] = db_url
             worker_env["VIEVALS_REDIS_URL"] = redis_url
             worker_env["VIEVALS_ARTIFACT_ROOT"] = tmpdir
+            worker_env["VIEVALS_WORKER_PROCESSES"] = "1"
+            worker_env["VIEVALS_WORKER_THREADS"] = "6"
+            worker_env["VIEVALS_RECONCILE_INTERVAL_SEC"] = "1.0"
 
-            # Launch REAL Dramatiq OS worker process (6 threads > concurrency_limit=3)
+            # Launch ACTUAL worker/main.py entrypoint (autonomous reconciler + Dramatiq — H01)
             log_file = (
                 open(worker_log_path, "w", encoding="utf-8")  # noqa: SIM115
                 if worker_log_path
                 else subprocess.PIPE
             )
             worker_proc = subprocess.Popen(  # noqa: S603
-                [
-                    sys.executable,
-                    "-m",
-                    "dramatiq",
-                    "vieval_worker.actors",
-                    "--queues",
-                    "execution_jobs",
-                    "--processes",
-                    "1",
-                    "--threads",
-                    "6",
-                ],
+                [sys.executable, "-m", "vieval_worker.main"],
                 env=worker_env,
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
@@ -416,9 +405,7 @@ def main() -> int:
                 )
                 r100_id = r100.id
                 relay_outbox_events(db, dispatch_fn=dispatch_outbox_to_dramatiq, run_id=r100_id)
-            _wait_run_terminal(
-                sf, r100_id, dispatch_fn=dispatch_outbox_to_dramatiq, timeout_sec=120.0
-            )
+            _wait_run_terminal_autonomous(sf, r100_id, timeout_sec=120.0)
             dur100 = time.perf_counter() - t0
             report["real_dramatiq_100_cases_saturation"] = _collect_run_metrics(
                 sf, r100_id, dur100, "100_cases_2turns_cap3_workers6"
@@ -461,9 +448,7 @@ def main() -> int:
                 relay_outbox_events(
                     db, dispatch_fn=dispatch_outbox_to_dramatiq, run_id=r1000_id, batch_size=2000
                 )
-            _wait_run_terminal(
-                sf, r1000_id, dispatch_fn=dispatch_outbox_to_dramatiq, timeout_sec=180.0
-            )
+            _wait_run_terminal_autonomous(sf, r1000_id, timeout_sec=180.0)
             dur1000 = time.perf_counter() - t1
             report["real_dramatiq_1000_cases"] = _collect_run_metrics(
                 sf, r1000_id, dur1000, "1000_cases_1turn_cap10_workers6"
@@ -537,20 +522,17 @@ def main() -> int:
                 # Simulate published_at set then Redis loses all queued messages!
                 relay_outbox_events(db, dispatch_fn=lambda _q, _p: None, run_id=r_lost_id)
                 r_client.flushall()
-                rec = reconcile_durable_execution(
-                    db,
-                    dispatch_fn=dispatch_outbox_to_dramatiq,
-                    run_id=r_lost_id,
-                    stale_queued_after_sec=0.0,
-                )
-            _wait_run_terminal(
-                sf, r_lost_id, dispatch_fn=dispatch_outbox_to_dramatiq, timeout_sec=60.0
-            )
-            report["ia410_01_redis_loss_recovery"] = {
-                "reconciled_turns": rec["reconciled_turns"],
-                "metrics": _collect_run_metrics(sf, r_lost_id, 1.0, "redis_loss_recovery"),
+            # Do NOT call reconcile from harness — worker/main.py recovers autonomously (H-AC01/02)
+            _wait_run_terminal_autonomous(sf, r_lost_id, timeout_sec=60.0)
+            report["ia411_01_autonomous_redis_loss_recovery"] = {
+                "harness_called_reconciler": False,
+                "metrics": _collect_run_metrics(
+                    sf, r_lost_id, 1.0, "autonomous_redis_loss_recovery"
+                ),
             }
-            assert report["ia410_01_redis_loss_recovery"]["metrics"]["completed_turns"] == 6
+            assert (
+                report["ia411_01_autonomous_redis_loss_recovery"]["metrics"]["completed_turns"] == 6
+            )
 
             # 5. IA410-02 Real PG16 concurrent claim race & active heartbeat on long request
             s_race = _seed_dataset(
@@ -612,15 +594,15 @@ def main() -> int:
             report["ia410_02_pg16_concurrent_claim_race"] = race_outcomes
             assert race_outcomes == ["claimed", "not_claimable"]
 
-            # Active Heartbeat Proof on a 2.2s invocation with lease_heartbeat_sec=2 (1+ real beat)
+            # Active Heartbeat Proof: 4.2s invocation > 2s initial lease with 1s beats (H-AC03)
             s_hb = _seed_dataset(
                 sf,
                 num_cases=1,
                 turns_per_case=1,
-                extra_cfg={"_simulated_latency_ms": 2300},
+                extra_cfg={"_simulated_latency_ms": 4200},
             )
             pol_hb = ExecutionPolicyConfig(
-                concurrency_limit=2, lease_duration_sec=15, lease_heartbeat_sec=2
+                concurrency_limit=2, lease_duration_sec=2, lease_heartbeat_sec=1
             )
             with sf() as db:
                 pf_hb = run_preflight(
@@ -664,7 +646,82 @@ def main() -> int:
                 "heartbeats_sent": hb_res.get("heartbeats_sent", 0),
             }
             assert hb_res["status"] == "committed"
-            assert hb_res.get("heartbeats_sent", 0) >= 1
+            assert hb_res.get("heartbeats_sent", 0) >= 3
+
+            # 6. H-AC05: Abrupt OS worker process kill -> fresh worker/main.py recovers autonomously
+            s_kill = _seed_dataset(
+                sf,
+                num_cases=2,
+                turns_per_case=1,
+                extra_cfg={"_simulated_latency_ms": 2500},
+            )
+            pol_kill = ExecutionPolicyConfig(
+                concurrency_limit=2,
+                lease_duration_sec=3,
+                lease_heartbeat_sec=1,
+                max_safe_retries=2,
+            )
+            with sf() as db:
+                pf_k = run_preflight(
+                    db,
+                    project_id=s_kill["project_id"],
+                    user_id=s_kill["user_id"],
+                    name="Abrupt Worker Kill Recovery",
+                    dataset_version_id=s_kill["dataset_version_id"],
+                    target_version_id=s_kill["target_version_id"],
+                    run_mode="mock",
+                    suite_id=None,
+                    selected_case_ids=None,
+                    policy=pol_kill,
+                )
+                r_kill = create_run_from_preflight(
+                    db,
+                    project_id=s_kill["project_id"],
+                    user_id=s_kill["user_id"],
+                    name="Abrupt Worker Kill Recovery",
+                    dataset_version_id=s_kill["dataset_version_id"],
+                    target_version_id=s_kill["target_version_id"],
+                    run_mode="mock",
+                    suite_id=None,
+                    selected_case_ids=None,
+                    policy=pol_kill,
+                    preflight_token=pf_k["preflight_token"],
+                    auto_start=True,
+                )
+                r_kill_id = r_kill.id
+                relay_outbox_events(db, dispatch_fn=dispatch_outbox_to_dramatiq, run_id=r_kill_id)
+            # Wait briefly so worker claims and enters running state, then kill worker tree
+            time.sleep(1.0)
+            if os.name == "nt":
+                taskkill_exe = (
+                    Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
+                )
+                subprocess.run(  # noqa: S603
+                    [str(taskkill_exe), "/F", "/T", "/PID", str(worker_proc.pid)],
+                    capture_output=True,
+                    check=False,
+                )
+            else:
+                worker_proc.kill()
+            worker_proc.wait(timeout=5)
+            # Spawn fresh worker/main.py process to autonomously sweep expired lease & finish run
+            worker_proc = subprocess.Popen(  # noqa: S603
+                [sys.executable, "-m", "vieval_worker.main"],
+                env=worker_env,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            report["recovery_worker_pid"] = worker_proc.pid
+            _wait_run_terminal_autonomous(sf, r_kill_id, timeout_sec=60.0)
+            kill_metrics = _collect_run_metrics(sf, r_kill_id, 1.0, "abrupt_worker_kill_recovery")
+            report["h_ac05_abrupt_worker_kill_recovery"] = {
+                "harness_called_reconciler": False,
+                "metrics": kill_metrics,
+            }
+            assert kill_metrics["run_status"] == "completed"
+            assert kill_metrics["completed_turns"] == 2
+            assert kill_metrics["lost_committed_results"] == 0
 
         eng.dispose()
     finally:

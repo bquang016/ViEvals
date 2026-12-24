@@ -99,7 +99,7 @@ FixtureStatus = Literal[
     "teardown_ok",
     "teardown_failed",
 ]
-ParseStatus = Literal["ok", "malformed_json", "empty", "not_applicable"]
+ParseStatus = Literal["ok", "malformed_json", "empty", "unavailable", "not_applicable"]
 RerunScope = Literal["errors", "blocked", "uncertain", "selected", "all", "failed"]
 
 TERMINAL_RUN_STATUSES: frozenset[str] = frozenset(
@@ -174,8 +174,8 @@ class ExecutionPolicyConfig(BaseModel):
     )
     max_safe_retries: int = Field(default=DEFAULT_MAX_SAFE_RETRIES, ge=0, le=MAX_SAFE_RETRIES_LIMIT)
     repeats: int = Field(default=DEFAULT_REPEATS, ge=1, le=50)
-    lease_duration_sec: int = Field(default=DEFAULT_LEASE_DURATION_SEC, ge=15, le=600)
-    lease_heartbeat_sec: int = Field(default=DEFAULT_LEASE_HEARTBEAT_SEC, ge=2, le=120)
+    lease_duration_sec: int = Field(default=DEFAULT_LEASE_DURATION_SEC, ge=2, le=600)
+    lease_heartbeat_sec: int = Field(default=DEFAULT_LEASE_HEARTBEAT_SEC, ge=1, le=120)
     execution_budget_cap_usd: Decimal | None = Field(default=None, ge=Decimal("0"))
     evaluation_budget_cap_usd: Decimal | None = Field(default=None, ge=Decimal("0"))
     total_budget_cap_usd: Decimal | None = Field(default=None, ge=Decimal("0"))
