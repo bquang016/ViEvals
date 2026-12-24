@@ -65,6 +65,91 @@ function statusTone(status: string): SemanticBadgeTone {
   }
 }
 
+function formatStatusLabel(status: string, locale: string): string {
+  if (locale !== "vi") {
+    switch (status) {
+      case "completed":
+        return "Completed";
+      case "completed_with_errors":
+        return "Completed w/ Errors";
+      case "running":
+        return "Running";
+      case "paused":
+        return "Paused";
+      case "queued":
+        return "Queued";
+      case "leased":
+        return "Leased";
+      case "retry_wait":
+        return "Retry Wait";
+      case "error":
+        return "Execution Error";
+      case "failed":
+        return "Failed";
+      case "blocked":
+        return "Blocked";
+      case "uncertain":
+        return "Uncertain";
+      case "cancelled":
+        return "Cancelled";
+      case "draft":
+        return "Draft";
+      default:
+        return status;
+    }
+  }
+  switch (status) {
+    case "completed":
+      return "Đã nhận phản hồi";
+    case "completed_with_errors":
+      return "Hoàn tất có lỗi";
+    case "running":
+      return "Đang chạy";
+    case "paused":
+      return "Đang tạm dừng";
+    case "queued":
+      return "Đang chờ";
+    case "leased":
+      return "Đang xử lý";
+    case "retry_wait":
+      return "Chờ thử lại";
+    case "error":
+      return "Lỗi thực thi";
+    case "failed":
+      return "Thất bại";
+    case "blocked":
+      return "Bị chặn";
+    case "uncertain":
+      return "Chưa chắc chắn";
+    case "cancelled":
+      return "Đã hủy";
+    case "draft":
+      return "Bản nháp";
+    default:
+      return status;
+  }
+}
+
+function extractReadableInput(resolvedInput: Record<string, unknown> | null | undefined): {
+  kind: "text" | "json" | "empty";
+  content: string;
+} {
+  if (!resolvedInput || typeof resolvedInput !== "object") {
+    return { kind: "empty", content: "" };
+  }
+  const keys = Object.keys(resolvedInput);
+  if (keys.length === 0) {
+    return { kind: "empty", content: "{}" };
+  }
+  for (const key of ["text", "message", "question", "input_value", "query", "prompt"]) {
+    const val = resolvedInput[key];
+    if (typeof val === "string") {
+      return { kind: "text", content: val };
+    }
+  }
+  return { kind: "json", content: JSON.stringify(resolvedInput, null, 2) };
+}
+
 export function RunsView() {
   const queryClient = useQueryClient();
   const { activeProjectId, locale } = useAppStore();
@@ -250,6 +335,37 @@ export function RunsView() {
         params: { path: { case_exec_id: selectedCaseId! } },
       });
       if (error || !data) throw normalizeApiError(error);
+      return data;
+    },
+  });
+
+  const selectedCaseExec = useMemo(
+    () => (casesQuery.data?.items ?? []).find((c) => c.id === selectedCaseId) ?? null,
+    [casesQuery.data, selectedCaseId],
+  );
+
+  const snapshotDatasetId = useMemo(() => {
+    const dv = runDetailQuery.data?.config_snapshot?.dataset_version as
+      | { dataset_id?: unknown }
+      | undefined;
+    return typeof dv?.dataset_id === "string" && dv.dataset_id.length > 0 ? dv.dataset_id : null;
+  }, [runDetailQuery.data]);
+
+  // Read frozen immutable test case expected fields via existing read contract (zero backend API change — UX04)
+  const frozenCaseQuery = useQuery({
+    queryKey: ["run-frozen-case", snapshotDatasetId, selectedCaseExec?.test_case_id],
+    enabled: Boolean(snapshotDatasetId && selectedCaseExec?.test_case_id),
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET("/api/v1/datasets/{dataset_id}/cases/{case_id}", {
+        params: {
+          path: {
+            dataset_id: snapshotDatasetId!,
+            case_id: selectedCaseExec!.test_case_id,
+          },
+        },
+      });
+      if (error || !data) return null;
       return data;
     },
   });
@@ -754,14 +870,16 @@ export function RunsView() {
     );
   }
 
+  const isVi = locale === "vi";
+
   return (
     <div className="space-y-4" data-testid="runs-workspace">
       <PageHeader
-        title={locale === "vi" ? "Execution Runs" : "Execution Runs"}
+        title={isVi ? "Chạy kiểm thử (Runs)" : "Execution Runs"}
         subtitle={
-          locale === "vi"
-            ? "Chạy kiểm thử theo snapshot bất biến (Mock/Offline — Judge tắt ở Phase 4.1, không hiển thị Pass Rate trước Phase 5)."
-            : "Immutable snapshot execution engine (Mock/Offline only — Judge OFF in Phase 4.1; no evaluation pass-rate shown before Phase 5)."
+          isVi
+            ? "Chọn Dataset đã xuất bản và Mock Chatbot để chạy kiểm thử, theo dõi tiến độ và đối chiếu Đầu vào / Kỳ vọng / Phản hồi thực tế (chưa chấm PASS/FAIL)."
+            : "Run published datasets against a Mock Chatbot, monitor progress, and inspect Input / Expected / Actual Output (Judge OFF — no evaluation verdicts yet)."
         }
         actions={
           <div className="flex items-center gap-2">
@@ -775,7 +893,7 @@ export function RunsView() {
               }}
             >
               <FileUp className="mr-1.5 h-3.5 w-3.5" />
-              {locale === "vi" ? "Import Offline Responses" : "Import Offline Responses"}
+              {isVi ? "Nhập phản hồi Offline" : "Import Offline Responses"}
             </Button>
             <Button
               variant="primary"
@@ -788,7 +906,7 @@ export function RunsView() {
               }}
             >
               <Plus className="mr-1.5 h-3.5 w-3.5" />
-              {locale === "vi" ? "Tạo Run mới" : "New Run"}
+              {isVi ? "Tạo lần chạy mới" : "New Run"}
             </Button>
           </div>
         }
@@ -800,24 +918,27 @@ export function RunsView() {
       <div className="flex flex-wrap items-center gap-2">
         <div className="w-56">
           <Input
-            placeholder={locale === "vi" ? "Tìm theo tên run..." : "Search runs..."}
+            placeholder={isVi ? "Tìm theo tên lần chạy..." : "Search runs..."}
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
             aria-label="Search runs"
           />
         </div>
-        <div className="w-44">
+        <div className="w-48">
           <SelectMenu
             ariaLabel="Filter status"
             value={statusFilter}
             onChange={setStatusFilter}
             options={[
-              { value: "", label: locale === "vi" ? "Mọi trạng thái" : "All statuses" },
-              { value: "running", label: "Running" },
-              { value: "paused", label: "Paused" },
-              { value: "completed", label: "Completed" },
-              { value: "completed_with_errors", label: "Completed w/ Errors" },
-              { value: "cancelled", label: "Cancelled" },
+              { value: "", label: isVi ? "Mọi trạng thái" : "All statuses" },
+              { value: "running", label: formatStatusLabel("running", locale) },
+              { value: "paused", label: formatStatusLabel("paused", locale) },
+              { value: "completed", label: formatStatusLabel("completed", locale) },
+              {
+                value: "completed_with_errors",
+                label: formatStatusLabel("completed_with_errors", locale),
+              },
+              { value: "cancelled", label: formatStatusLabel("cancelled", locale) },
             ]}
           />
         </div>
@@ -827,8 +948,8 @@ export function RunsView() {
             value={modeFilter}
             onChange={setModeFilter}
             options={[
-              { value: "", label: locale === "vi" ? "Mọi chế độ" : "All modes" },
-              { value: "mock", label: "Mock" },
+              { value: "", label: isVi ? "Mọi chế độ" : "All modes" },
+              { value: "mock", label: isVi ? "Mock ($0)" : "Mock" },
               { value: "offline", label: "Offline" },
             ]}
           />
@@ -850,13 +971,14 @@ export function RunsView() {
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="h-9 border-b border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] text-[11px] font-medium text-[var(--ve-text-muted)]">
-                  <th className="px-3">Run</th>
-                  <th className="px-3">Mode</th>
-                  <th className="px-3">Status</th>
-                  <th className="px-3">Progress (Turns)</th>
-                  <th className="px-3">Errors / Blocked / Uncertain</th>
-                  <th className="px-3">Snapshot</th>
-                  <th className="px-3 text-right">Action</th>
+                  <th className="px-3">{isVi ? "Lần chạy" : "Run"}</th>
+                  <th className="px-3">{isVi ? "Chế độ" : "Mode"}</th>
+                  <th className="px-3">{isVi ? "Trạng thái thực thi" : "Execution Status"}</th>
+                  <th className="px-3">{isVi ? "Tiến độ (Lượt)" : "Progress (Turns)"}</th>
+                  <th className="px-3">
+                    {isVi ? "Lỗi / Bị chặn / Chưa chắc" : "Errors / Blocked / Uncertain"}
+                  </th>
+                  <th className="px-3 text-right">{isVi ? "Xem" : "Action"}</th>
                 </tr>
               </thead>
               <tbody>
@@ -875,29 +997,30 @@ export function RunsView() {
                     >
                       <td className="px-3 font-medium">
                         <div>{r.name}</div>
-                        <div className="font-mono text-[10px] text-[var(--ve-text-muted)]">
-                          {r.id.slice(0, 8)}
-                          {r.parent_run_id ? ` ← rerun of ${r.parent_run_id.slice(0, 8)}` : ""}
-                        </div>
+                        {r.parent_run_id && (
+                          <div className="font-mono text-[10px] text-[var(--ve-text-muted)]">
+                            {isVi
+                              ? `← chạy lại từ ${r.parent_run_id.slice(0, 8)}`
+                              : `← rerun of ${r.parent_run_id.slice(0, 8)}`}
+                          </div>
+                        )}
                       </td>
                       <td className="px-3">
                         <SemanticBadge variant="outline" tone="neutral">
-                          {r.run_mode}
+                          {r.run_mode === "mock" ? "Mock" : r.run_mode}
                         </SemanticBadge>
                       </td>
                       <td className="px-3">
                         <SemanticBadge variant="soft" tone={statusTone(r.status)}>
-                          {r.status}
+                          {formatStatusLabel(r.status, locale)}
                         </SemanticBadge>
                       </td>
                       <td className="px-3 font-mono tabular-nums">
                         {r.completed_turns}/{r.total_turns} ({r.total_cases} cases)
                       </td>
                       <td className="px-3 font-mono tabular-nums text-[var(--ve-text-muted)]">
-                        {r.error_turns} err · {r.blocked_turns} blk · {r.uncertain_turns} unc
-                      </td>
-                      <td className="px-3 font-mono text-[11px] text-[var(--ve-text-muted)]">
-                        {r.snapshot_hash.slice(0, 10)}
+                        {r.error_turns} {isVi ? "lỗi" : "err"} · {r.blocked_turns}{" "}
+                        {isVi ? "chặn" : "blk"} · {r.uncertain_turns} {isVi ? "chưa chắc" : "unc"}
                       </td>
                       <td className="px-3 text-right">
                         <ChevronRight className="ml-auto h-3.5 w-3.5 text-[var(--ve-text-muted)]" />
@@ -911,11 +1034,11 @@ export function RunsView() {
         ) : (
           <div className="p-6">
             <EmptyState
-              title={locale === "vi" ? "Chưa có Execution Run nào" : "No execution runs yet"}
+              title={isVi ? "Chưa có lần chạy kiểm thử nào" : "No execution runs yet"}
               description={
-                locale === "vi"
-                  ? "Tạo Run mock từ DatasetVersion đã publish hoặc import file offline response."
-                  : "Create a mock run from a published DatasetVersion or import offline responses."
+                isVi
+                  ? 'Nhấn "Tạo lần chạy mới" để chọn phiên bản Dataset đã xuất bản và Mock Chatbot, sau đó bắt đầu chạy.'
+                  : 'Click "New Run" to select a published Dataset version and a Mock Chatbot, then start execution.'
               }
             />
           </div>
@@ -928,13 +1051,13 @@ export function RunsView() {
           <Card className="space-y-3 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="space-y-0.5">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-sm font-semibold">{runDetail.name}</h3>
                   <SemanticBadge variant="soft" tone={statusTone(runDetail.status)}>
-                    {runDetail.status}
+                    {formatStatusLabel(runDetail.status, locale)}
                   </SemanticBadge>
                   <SemanticBadge variant="outline" tone="neutral">
-                    Judge OFF (P4.1)
+                    {isVi ? "Chưa chấm điểm · Judge tắt" : "Not Evaluated · Judge OFF"}
                   </SemanticBadge>
                   <SemanticBadge
                     variant="dot"
@@ -947,15 +1070,17 @@ export function RunsView() {
                     }
                   >
                     {streamMode === "sse"
-                      ? "SSE Live"
+                      ? isVi
+                        ? "Cập nhật trực tiếp"
+                        : "SSE Live"
                       : streamMode === "polling"
-                        ? "Polling 2s"
-                        : "Synced"}
+                        ? isVi
+                          ? "Đồng bộ định kỳ (2s)"
+                          : "Polling 2s"
+                        : isVi
+                          ? "Đã đồng bộ"
+                          : "Synced"}
                   </SemanticBadge>
-                </div>
-                <div className="font-mono text-[11px] text-[var(--ve-text-muted)]">
-                  Run {runDetail.id.slice(0, 8)} · Snapshot {runDetail.snapshot_hash.slice(0, 16)} ·
-                  Events seq #{runDetail.last_event_seq}
                 </div>
               </div>
 
@@ -968,7 +1093,7 @@ export function RunsView() {
                       lifecycleMutation.mutate({ runId: runDetail.id, action: "start" })
                     }
                   >
-                    <Play className="mr-1 h-3 w-3" /> Start
+                    <Play className="mr-1 h-3 w-3" /> {isVi ? "Bắt đầu chạy" : "Start"}
                   </Button>
                 )}
                 {runDetail.status === "running" && (
@@ -979,7 +1104,7 @@ export function RunsView() {
                       lifecycleMutation.mutate({ runId: runDetail.id, action: "pause" })
                     }
                   >
-                    <Pause className="mr-1 h-3 w-3" /> Pause
+                    <Pause className="mr-1 h-3 w-3" /> {isVi ? "Tạm dừng" : "Pause"}
                   </Button>
                 )}
                 {runDetail.status === "paused" && (
@@ -990,7 +1115,7 @@ export function RunsView() {
                       lifecycleMutation.mutate({ runId: runDetail.id, action: "resume" })
                     }
                   >
-                    <Play className="mr-1 h-3 w-3" /> Resume
+                    <Play className="mr-1 h-3 w-3" /> {isVi ? "Tiếp tục" : "Resume"}
                   </Button>
                 )}
                 {!TERMINAL_RUN_STATES.has(runDetail.status) && (
@@ -1001,7 +1126,7 @@ export function RunsView() {
                       lifecycleMutation.mutate({ runId: runDetail.id, action: "cancel" })
                     }
                   >
-                    <Square className="mr-1 h-3 w-3" /> Cancel
+                    <Square className="mr-1 h-3 w-3" /> {isVi ? "Hủy lần chạy" : "Cancel"}
                   </Button>
                 )}
                 {runDetail.run_mode !== "offline" && (
@@ -1010,7 +1135,8 @@ export function RunsView() {
                     variant="secondary"
                     onClick={() => rerunMutation.mutate({ runId: runDetail.id, scope: "all" })}
                   >
-                    <RotateCcw className="mr-1 h-3 w-3" /> Rerun All (New Session)
+                    <RotateCcw className="mr-1 h-3 w-3" />{" "}
+                    {isVi ? "Chạy lại toàn bộ" : "Rerun All (New Session)"}
                   </Button>
                 )}
                 {runDetail.run_mode !== "offline" && runDetail.error_turns > 0 && (
@@ -1019,7 +1145,8 @@ export function RunsView() {
                     variant="secondary"
                     onClick={() => rerunMutation.mutate({ runId: runDetail.id, scope: "errors" })}
                   >
-                    <RotateCcw className="mr-1 h-3 w-3" /> Rerun Errors
+                    <RotateCcw className="mr-1 h-3 w-3" />{" "}
+                    {isVi ? "Chạy lại lượt lỗi" : "Rerun Errors"}
                   </Button>
                 )}
               </div>
@@ -1028,7 +1155,11 @@ export function RunsView() {
             {/* Progress Bar */}
             <div className="space-y-1">
               <div className="flex justify-between text-[11px] text-[var(--ve-text-muted)]">
-                <span>Execution Progress (No evaluation verdict in P4.1)</span>
+                <span>
+                  {isVi
+                    ? "Tiến độ gọi chatbot (Trạng thái thực thi — chưa phải kết quả Đạt/Không đạt)"
+                    : "Execution Progress (Execution status only — not PASS/FAIL evaluation)"}
+                </span>
                 <span className="font-mono tabular-nums">{progressPct}%</span>
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--ve-bg-muted)]">
@@ -1039,64 +1170,147 @@ export function RunsView() {
               </div>
             </div>
 
-            {/* Budget & Execution Metrics */}
-            <div className="grid grid-cols-2 gap-2 text-xs md:grid-cols-5">
+            {/* Primary Execution Summary Counters (Always visible — UX05) */}
+            <div className="grid grid-cols-2 gap-2 text-xs md:grid-cols-4">
               <div className="rounded-md border border-[var(--ve-border-default)] p-2">
-                <div className="text-[10px] text-[var(--ve-text-muted)]">Completed Turns</div>
+                <div className="text-[10px] text-[var(--ve-text-muted)]">
+                  {isVi ? "Lượt đã nhận phản hồi" : "Completed Turns"}
+                </div>
                 <div className="font-mono text-sm font-semibold tabular-nums">
                   {runDetail.completed_turns}/{runDetail.total_turns}
                 </div>
               </div>
               <div className="rounded-md border border-[var(--ve-border-default)] p-2">
                 <div className="text-[10px] text-[var(--ve-text-muted)]">
-                  Err / Blk / Unc / Can
+                  {isVi ? "Số Test Case" : "Total Cases"}
                 </div>
                 <div className="font-mono text-sm font-semibold tabular-nums">
-                  {runDetail.error_turns}/{runDetail.blocked_turns}/{runDetail.uncertain_turns}/
-                  {runDetail.cancelled_turns}
+                  {runDetail.completed_cases}/{runDetail.total_cases}
                 </div>
               </div>
               <div className="rounded-md border border-[var(--ve-border-default)] p-2">
-                <div className="text-[10px] text-[var(--ve-text-muted)]">Cost Classification</div>
-                <div className="font-mono text-sm font-semibold">
-                  {runDetail.budget_ledger?.cost_classification ?? "synthetic_zero"}
+                <div className="text-[10px] text-[var(--ve-text-muted)]">
+                  {isVi ? "Lỗi / Bị chặn" : "Error / Blocked"}
+                </div>
+                <div className="font-mono text-sm font-semibold tabular-nums">
+                  {runDetail.error_turns} / {runDetail.blocked_turns}
                 </div>
               </div>
               <div className="rounded-md border border-[var(--ve-border-default)] p-2">
-                <div className="text-[10px] text-[var(--ve-text-muted)]">Concurrency Peak</div>
-                <div className="font-mono text-sm font-semibold tabular-nums">
-                  {runDetail.budget_ledger?.active_concurrency ?? 0} /{" "}
-                  {runDetail.budget_ledger?.max_concurrency ?? runDetail.concurrency_limit} (peak{" "}
-                  {runDetail.budget_ledger?.peak_concurrency ?? 0})
+                <div className="text-[10px] text-[var(--ve-text-muted)]">
+                  {isVi ? "Chưa chắc chắn / Đã hủy" : "Uncertain / Cancelled"}
                 </div>
-              </div>
-              <div className="rounded-md border border-[var(--ve-border-default)] p-2">
-                <div className="text-[10px] text-[var(--ve-text-muted)]">Requests Used</div>
                 <div className="font-mono text-sm font-semibold tabular-nums">
-                  {runDetail.budget_ledger?.completed_requests ?? 0} /{" "}
-                  {runDetail.budget_ledger?.max_requests ?? 0}
+                  {runDetail.uncertain_turns} / {runDetail.cancelled_turns}
                 </div>
               </div>
             </div>
+
+            {/* Collapsed Technical Diagnostics & Event Stream (UX05) */}
+            <details
+              data-testid="run-diagnostics-panel"
+              className="rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-3 py-2 text-xs"
+            >
+              <summary
+                data-testid="run-diagnostics-toggle"
+                className="cursor-pointer text-[11px] font-medium text-[var(--ve-text-secondary)]"
+              >
+                {isVi
+                  ? `Chi tiết kỹ thuật & Luồng sự kiện chẩn đoán (${seenSeqCount} sự kiện · Snapshot ${runDetail.snapshot_hash.slice(0, 8)})`
+                  : `Technical Diagnostics & Event Stream (${seenSeqCount} events · Snapshot ${runDetail.snapshot_hash.slice(0, 8)})`}
+              </summary>
+              <div className="mt-3 space-y-3">
+                <div className="font-mono text-[11px] text-[var(--ve-text-muted)]">
+                  Run ID: {runDetail.id} · Snapshot: {runDetail.snapshot_hash.slice(0, 16)} · Events
+                  seq #{runDetail.last_event_seq}
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <div className="rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-2">
+                    <div className="text-[10px] text-[var(--ve-text-muted)]">
+                      {isVi ? "Phân loại chi phí" : "Cost Classification"}
+                    </div>
+                    <div className="font-mono text-xs font-semibold">
+                      {runDetail.budget_ledger?.cost_classification ?? "synthetic_zero"}
+                    </div>
+                  </div>
+                  <div className="rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-2">
+                    <div className="text-[10px] text-[var(--ve-text-muted)]">
+                      {isVi ? "Đỉnh song song (Concurrency)" : "Concurrency Peak"}
+                    </div>
+                    <div className="font-mono text-xs font-semibold tabular-nums">
+                      {runDetail.budget_ledger?.active_concurrency ?? 0} /{" "}
+                      {runDetail.budget_ledger?.max_concurrency ?? runDetail.concurrency_limit} (peak{" "}
+                      {runDetail.budget_ledger?.peak_concurrency ?? 0})
+                    </div>
+                  </div>
+                  <div className="rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-2">
+                    <div className="text-[10px] text-[var(--ve-text-muted)]">
+                      {isVi ? "Số request đã dùng" : "Requests Used"}
+                    </div>
+                    <div className="font-mono text-xs font-semibold tabular-nums">
+                      {runDetail.budget_ledger?.completed_requests ?? 0} /{" "}
+                      {runDetail.budget_ledger?.max_requests ?? 0}
+                    </div>
+                  </div>
+                </div>
+
+                {liveEvents.length > 0 && (
+                  <div
+                    data-testid="durable-event-feed"
+                    data-seen-seq-count={String(seenSeqCount)}
+                    data-contiguous-cursor={String(contiguousCursor)}
+                    data-stream-mode={streamMode}
+                    className="rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-2.5"
+                  >
+                    <div className="mb-1.5 text-[11px] font-semibold">
+                      {isVi
+                        ? "Luồng sự kiện bền vững (chống trùng theo run_event_seq)"
+                        : "Durable Run Event Stream (Deduplicated by run_event_seq)"}
+                    </div>
+                    <div className="max-h-36 space-y-1 overflow-y-auto font-mono text-[11px]">
+                      {liveEvents
+                        .slice()
+                        .reverse()
+                        .slice(0, 20)
+                        .map((ev) => (
+                          <div
+                            key={ev.run_event_seq}
+                            className="flex items-center justify-between border-b border-[var(--ve-border-subtle)] py-1"
+                          >
+                            <span>
+                              #{ev.run_event_seq} · {ev.event_type}
+                            </span>
+                            <span className="text-[10px] text-[var(--ve-text-muted)]">
+                              {ev.created_at}
+                            </span>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </details>
           </Card>
 
           {/* Cases & Conversation Turns Split View */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             <Card className="p-3 lg:col-span-5">
               <div className="mb-2 flex items-center justify-between gap-2">
-                <h4 className="text-xs font-semibold">Case Executions</h4>
-                <div className="w-36">
+                <h4 className="text-xs font-semibold">
+                  {isVi ? "Danh sách Test Case đã chạy" : "Case Executions"}
+                </h4>
+                <div className="w-40">
                   <SelectMenu
                     ariaLabel="Filter cases"
                     value={caseStatusFilter}
                     onChange={setCaseStatusFilter}
                     options={[
-                      { value: "", label: "All statuses" },
-                      { value: "completed", label: "Completed" },
-                      { value: "running", label: "Running" },
-                      { value: "error", label: "Error" },
-                      { value: "blocked", label: "Blocked" },
-                      { value: "uncertain", label: "Uncertain" },
+                      { value: "", label: isVi ? "Mọi trạng thái" : "All statuses" },
+                      { value: "completed", label: formatStatusLabel("completed", locale) },
+                      { value: "running", label: formatStatusLabel("running", locale) },
+                      { value: "error", label: formatStatusLabel("error", locale) },
+                      { value: "blocked", label: formatStatusLabel("blocked", locale) },
+                      { value: "uncertain", label: formatStatusLabel("uncertain", locale) },
                     ]}
                   />
                 </div>
@@ -1106,6 +1320,7 @@ export function RunsView() {
                   <button
                     key={ce.id}
                     type="button"
+                    data-testid={`case-exec-row-${ce.external_case_key}`}
                     onClick={() => setSelectedCaseId(ce.id)}
                     className={`flex w-full items-center justify-between rounded-md border px-2.5 py-2 text-left text-xs transition-colors ${
                       selectedCaseId === ce.id
@@ -1115,14 +1330,19 @@ export function RunsView() {
                   >
                     <div>
                       <div className="font-medium">
-                        {ce.external_case_key} (r{ce.repeat_index})
+                        {ce.external_case_key}
+                        {ce.repeat_index > 1 ? ` (lần ${ce.repeat_index})` : ""}
                       </div>
-                      <div className="font-mono text-[10px] text-[var(--ve-text-muted)]">
-                        {ce.session_id}
+                      <div className="text-[10px] text-[var(--ve-text-muted)]">
+                        {ce.fixture_status !== "not_required"
+                          ? `Fixture: ${ce.fixture_status}`
+                          : isVi
+                            ? "Nhấn để xem Input / Kỳ vọng / Phản hồi"
+                            : "Click to inspect Input / Expected / Actual"}
                       </div>
                     </div>
                     <SemanticBadge variant="soft" tone={statusTone(ce.status)}>
-                      {ce.status}
+                      {formatStatusLabel(ce.status, locale)}
                     </SemanticBadge>
                   </button>
                 ))}
@@ -1130,140 +1350,255 @@ export function RunsView() {
             </Card>
 
             <Card className="p-3 lg:col-span-7">
-              <h4 className="mb-2 text-xs font-semibold">
-                Conversation Turns, Evidence & Attempt History
-              </h4>
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold">
+                  {isVi
+                    ? "Chi tiết từng lượt: Đầu vào · Kỳ vọng · Phản hồi thực tế"
+                    : "Turn Details: Input · Expected · Actual Output"}
+                </h4>
+                {selectedCaseExec && (
+                  <span className="font-mono text-[11px] text-[var(--ve-text-muted)]">
+                    {selectedCaseExec.external_case_key}
+                  </span>
+                )}
+              </div>
               {selectedCaseId && turnsQuery.data ? (
-                <div className="max-h-96 space-y-2.5 overflow-y-auto">
-                  {turnsQuery.data.map((trn: TurnExec) => (
-                    <div
-                      key={trn.id}
-                      className="space-y-1.5 rounded-md border border-[var(--ve-border-default)] p-2.5 text-xs"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-semibold">Turn {trn.turn_index}</span>
-                          <SemanticBadge variant="soft" tone={statusTone(trn.status)}>
-                            {trn.status}
-                          </SemanticBadge>
-                          <SemanticBadge variant="outline" tone="neutral">
-                            parse: {trn.parse_status}
-                          </SemanticBadge>
-                          {trn.http_status != null && (
-                            <span className="font-mono text-[11px] text-[var(--ve-text-muted)]">
-                              HTTP {trn.http_status}
+                <div className="max-h-[32rem] space-y-3 overflow-y-auto">
+                  {turnsQuery.data.map((trn: TurnExec) => {
+                    const inputDisplay = extractReadableInput(trn.resolved_input);
+                    const frozenTurn = frozenCaseQuery.data?.turns?.find(
+                      (ft) => ft.id === trn.test_turn_id || ft.turn_index === trn.turn_index,
+                    );
+                    const hasExpBehavior =
+                      frozenTurn != null && frozenTurn.expected_behavior !== null && frozenTurn.expected_behavior !== undefined;
+                    const hasExpOutput =
+                      frozenTurn != null && frozenTurn.expected_output !== null && frozenTurn.expected_output !== undefined;
+                    const caseExpectedObj =
+                      frozenCaseQuery.data?.case_expected &&
+                      Object.keys(frozenCaseQuery.data.case_expected).length > 0
+                        ? frozenCaseQuery.data.case_expected
+                        : null;
+                    const hasAnyExpected = hasExpBehavior || hasExpOutput || Boolean(caseExpectedObj);
+                    const provenance = (trn.usage_metadata?.evidence_provenance ?? null) as Record<
+                      string,
+                      unknown
+                    > | null;
+
+                    return (
+                      <div
+                        key={trn.id}
+                        data-testid={`turn-detail-${trn.turn_index}`}
+                        className="space-y-2.5 rounded-md border border-[var(--ve-border-default)] p-3 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-semibold">
+                              {isVi ? `Lượt ${trn.turn_index}` : `Turn ${trn.turn_index}`}
                             </span>
-                          )}
-                          {trn.latency_ms != null && (
-                            <span className="font-mono text-[11px] tabular-nums text-[var(--ve-text-muted)]">
-                              {trn.latency_ms.toFixed(1)} ms
-                            </span>
-                          )}
-                        </div>
-                        <span className="font-mono text-[10px] text-[var(--ve-text-muted)]">
-                          attempts={trn.attempt_count} · epoch={trn.lease_epoch} · trace=
-                          {trn.trace_status}
-                        </span>
-                      </div>
-
-                      {trn.response_preview && (
-                        <div className="rounded bg-[var(--ve-bg-subtle)] p-2 font-mono text-[11px] whitespace-pre-wrap">
-                          {trn.response_preview}
-                        </div>
-                      )}
-
-                      {trn.external_verdict_raw && (
-                        <div className="text-[11px] text-[var(--ve-text-muted)]">
-                          External verdict: <span className="font-mono">{trn.external_verdict_raw}</span>{" "}
-                          ({trn.external_verdict_provenance})
-                        </div>
-                      )}
-
-                      {(trn.error_code || trn.blocked_reason) && (
-                        <div className="flex items-start gap-1.5 rounded border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2 text-[11px]">
-                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ve-status-danger)]" />
-                          <div>
-                            <span className="font-mono font-semibold">{trn.error_code}</span>:{" "}
-                            {trn.blocked_reason || trn.error_message}
+                            <SemanticBadge variant="soft" tone={statusTone(trn.status)}>
+                              {formatStatusLabel(trn.status, locale)}
+                            </SemanticBadge>
+                            {trn.http_status != null && (
+                              <span className="font-mono text-[11px] text-[var(--ve-text-muted)]">
+                                HTTP {trn.http_status}
+                              </span>
+                            )}
+                            {trn.latency_ms != null && (
+                              <span className="font-mono text-[11px] tabular-nums text-[var(--ve-text-muted)]">
+                                {trn.latency_ms.toFixed(1)} ms
+                              </span>
+                            )}
                           </div>
                         </div>
-                      )}
 
-                      {trn.attempts.length > 0 && (
-                        <div className="space-y-1 pt-1">
-                          <div className="text-[10px] font-medium text-[var(--ve-text-muted)]">
-                            Attempt History
+                        {/* 1. Input (Actual sent question/payload — UX04) */}
+                        <div className="space-y-1" data-testid={`turn-${trn.turn_index}-input`}>
+                          <div className="text-[11px] font-semibold text-[var(--ve-text-secondary)]">
+                            {isVi ? "Đầu vào đã gửi (Input)" : "Input Sent"}
                           </div>
-                          {trn.attempts.map((a) => (
-                            <div
-                              key={a.id}
-                              className="flex flex-wrap items-center justify-between gap-2 rounded bg-[var(--ve-bg-subtle)] px-2 py-1 font-mono text-[10px]"
-                            >
-                              <span>
-                                #{a.attempt_no} ({a.outcome}) · ep={a.lease_epoch} ·{" "}
-                                {a.request_correlation_id}
+                          <div className="rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-2 text-xs whitespace-pre-wrap">
+                            {inputDisplay.kind === "empty" ? (
+                              <span className="italic text-[var(--ve-text-muted)]">
+                                {isVi ? "(Đầu vào rỗng)" : "(Empty input)"}
                               </span>
-                              <span>
-                                {a.http_status != null ? `HTTP ${a.http_status}` : "no-http"} ·{" "}
-                                {a.latency_ms != null ? `${a.latency_ms.toFixed(1)}ms` : "n/a"}
+                            ) : inputDisplay.kind === "json" ? (
+                              <pre className="font-mono text-[11px]">{inputDisplay.content}</pre>
+                            ) : (
+                              inputDisplay.content
+                            )}
+                          </div>
+                        </div>
+
+                        {/* 2. Expected (Strictly from immutable snapshot — NEVER fabricated — UX04) */}
+                        <div className="space-y-1" data-testid={`turn-${trn.turn_index}-expected`}>
+                          <div className="text-[11px] font-semibold text-[var(--ve-text-secondary)]">
+                            {isVi ? "Kỳ vọng (Expected)" : "Expected"}
+                          </div>
+                          <div className="rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-2 text-xs whitespace-pre-wrap">
+                            {frozenCaseQuery.isLoading ? (
+                              <span className="text-[var(--ve-text-muted)]">
+                                {isVi
+                                  ? "Đang tải dữ liệu kỳ vọng từ snapshot..."
+                                  : "Loading frozen expected snapshot..."}
                               </span>
+                            ) : !hasAnyExpected ? (
+                              <span className="italic text-[var(--ve-text-muted)]">
+                                {isVi
+                                  ? "Không có dữ liệu kỳ vọng"
+                                  : "No expected data available"}
+                              </span>
+                            ) : (
+                              <div className="space-y-1.5">
+                                {hasExpBehavior && (
+                                  <div>
+                                    {frozenTurn.expected_behavior === "" ? (
+                                      <span className="italic text-[var(--ve-text-muted)]">
+                                        {isVi
+                                          ? "(Hành vi kỳ vọng được cấu hình là chuỗi rỗng)"
+                                          : "(Configured empty expected behavior)"}
+                                      </span>
+                                    ) : (
+                                      frozenTurn.expected_behavior
+                                    )}
+                                  </div>
+                                )}
+                                {hasExpOutput && (
+                                  <pre className="rounded bg-[var(--ve-bg-elevated)] p-1.5 font-mono text-[11px]">
+                                    {JSON.stringify(frozenTurn.expected_output, null, 2)}
+                                  </pre>
+                                )}
+                                {caseExpectedObj && (
+                                  <div className="text-[11px] text-[var(--ve-text-muted)]">
+                                    <span>
+                                      {isVi ? "Tiêu chí cấp Case: " : "Case-level expected: "}
+                                    </span>
+                                    <span className="font-mono">
+                                      {JSON.stringify(caseExpectedObj)}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* 3. Actual Output (Response preview — UX04) */}
+                        <div className="space-y-1" data-testid={`turn-${trn.turn_index}-actual`}>
+                          <div className="text-[11px] font-semibold text-[var(--ve-text-secondary)]">
+                            {isVi ? "Phản hồi thực tế (Actual Output)" : "Actual Output"}
+                          </div>
+                          <div className="rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-2 font-mono text-[11px] whitespace-pre-wrap">
+                            {trn.response_preview ? (
+                              trn.response_preview
+                            ) : (
+                              <span className="font-sans italic text-[var(--ve-text-muted)]">
+                                {isVi
+                                  ? "Không có phản hồi (trống hoặc lỗi thực thi)"
+                                  : "No response preview (empty or execution error)"}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {trn.external_verdict_raw && (
+                          <div className="text-[11px] text-[var(--ve-text-muted)]">
+                            {isVi ? "Nhãn đánh giá ngoài: " : "External verdict: "}
+                            <span className="font-mono">{trn.external_verdict_raw}</span> (
+                            {trn.external_verdict_provenance})
+                          </div>
+                        )}
+
+                        {(trn.error_code || trn.blocked_reason) && (
+                          <div className="flex items-start gap-1.5 rounded border border-[var(--ve-danger-border)] bg-[var(--ve-danger-bg)] p-2 text-[11px] text-[var(--ve-danger-text)]">
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                            <div>
+                              <span className="font-mono font-semibold">{trn.error_code}</span>:{" "}
+                              {trn.blocked_reason || trn.error_message}
                             </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  ))}
+                          </div>
+                        )}
+
+                        {/* Collapsed Turn Metadata, Provenance & Attempt Diagnostics (UX04 / UX05) */}
+                        <details
+                          data-testid={`turn-${trn.turn_index}-diagnostics`}
+                          className="rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-2.5 py-1.5 text-[11px]"
+                        >
+                          <summary className="cursor-pointer font-medium text-[var(--ve-text-muted)]">
+                            {isVi
+                              ? `Metadata & Chi tiết kỹ thuật (${trn.attempt_count} lần gọi · parse: ${trn.parse_status})`
+                              : `Metadata & Technical Details (${trn.attempt_count} attempt(s) · parse: ${trn.parse_status})`}
+                          </summary>
+                          <div className="mt-2 space-y-2">
+                            <div className="font-mono text-[10px] text-[var(--ve-text-muted)]">
+                              parse={trn.parse_status} · attempts={trn.attempt_count} · epoch=
+                              {trn.lease_epoch} · trace={trn.trace_status} · continuity=
+                              {trn.session_continuity_status}
+                            </div>
+                            {provenance && (
+                              <div className="font-mono text-[10px] text-[var(--ve-text-muted)]">
+                                provenance: req={String(provenance.request_provenance ?? "n/a")} ·
+                                resp={String(provenance.response_provenance ?? "n/a")}
+                              </div>
+                            )}
+                            {trn.request_metadata &&
+                              Object.keys(trn.request_metadata).length > 0 && (
+                                <div>
+                                  <div className="text-[10px] font-medium text-[var(--ve-text-muted)]">
+                                    Request Metadata
+                                  </div>
+                                  <pre className="mt-0.5 overflow-x-auto rounded bg-[var(--ve-bg-elevated)] p-1.5 font-mono text-[10px]">
+                                    {JSON.stringify(trn.request_metadata, null, 2)}
+                                  </pre>
+                                </div>
+                              )}
+                            {trn.attempts.length > 0 && (
+                              <div className="space-y-1">
+                                <div className="text-[10px] font-medium text-[var(--ve-text-muted)]">
+                                  {isVi ? "Lịch sử thử gọi (Attempts)" : "Attempt History"}
+                                </div>
+                                {trn.attempts.map((a) => (
+                                  <div
+                                    key={a.id}
+                                    className="flex flex-wrap items-center justify-between gap-2 rounded bg-[var(--ve-bg-elevated)] px-2 py-1 font-mono text-[10px]"
+                                  >
+                                    <span>
+                                      #{a.attempt_no} ({a.outcome}) · ep={a.lease_epoch} ·{" "}
+                                      {a.request_correlation_id}
+                                    </span>
+                                    <span>
+                                      {a.http_status != null ? `HTTP ${a.http_status}` : "no-http"}{" "}
+                                      ·{" "}
+                                      {a.latency_ms != null
+                                        ? `${a.latency_ms.toFixed(1)}ms`
+                                        : "n/a"}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </details>
+                      </div>
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="py-8 text-center text-xs text-[var(--ve-text-muted)]">
-                  Select a Case Execution on the left to inspect its turns, evidence, and attempts.
+                  {isVi
+                    ? "Chọn một Test Case ở cột bên trái để xem Đầu vào đã gửi, Kỳ vọng và Phản hồi thực tế của chatbot."
+                    : "Select a Case Execution on the left to inspect Input Sent, Expected, and Actual Output."}
                 </div>
               )}
             </Card>
           </div>
-
-          {/* Durable Event Feed */}
-          {liveEvents.length > 0 && (
-            <Card className="p-3">
-              <div
-                data-testid="durable-event-feed"
-                data-seen-seq-count={String(seenSeqCount)}
-                data-contiguous-cursor={String(contiguousCursor)}
-                data-stream-mode={streamMode}
-              >
-                <div className="mb-1.5 text-xs font-semibold">
-                  Durable Run Event Stream (Deduplicated by run_event_seq)
-                </div>
-                <div className="max-h-36 space-y-1 overflow-y-auto font-mono text-[11px]">
-                  {liveEvents
-                    .slice()
-                    .reverse()
-                    .slice(0, 20)
-                    .map((ev) => (
-                      <div
-                        key={ev.run_event_seq}
-                        className="flex items-center justify-between border-b border-[var(--ve-border-subtle)] py-1"
-                      >
-                        <span>
-                          #{ev.run_event_seq} · {ev.event_type}
-                        </span>
-                        <span className="text-[10px] text-[var(--ve-text-muted)]">
-                          {ev.created_at}
-                        </span>
-                      </div>
-                    ))}
-                </div>
-              </div>
-            </Card>
-          )}
         </div>
       )}
 
-      {/* Create Run Modal (No-code Primary + Lossless Bidirectional JSON — GUX01..08) */}
+      {/* Create Run Modal (Basic-First + Progressive Disclosure + Lossless JSON — UX02, GUX01..08) */}
       <ModalDialog
         open={createOpen}
         onOpenChange={setCreateOpen}
-        title={locale === "vi" ? "Tạo Execution Run mới" : "Create Execution Run"}
+        title={isVi ? "Tạo lần chạy kiểm thử mới" : "Create Execution Run"}
         className="max-w-2xl"
       >
         <div className="space-y-3">
@@ -1274,161 +1609,230 @@ export function RunsView() {
                 variant={createMode === "nocode" ? "primary" : "ghost"}
                 onClick={createMode === "json" ? switchToNoCodeMode : undefined}
               >
-                No-code Form
+                {isVi ? "Biểu mẫu No-code" : "No-code Form"}
               </Button>
               <Button
                 size="sm"
                 variant={createMode === "json" ? "primary" : "ghost"}
                 onClick={createMode === "nocode" ? switchToJsonMode : undefined}
               >
-                Advanced JSON
+                {isVi ? "JSON nâng cao" : "Advanced JSON"}
               </Button>
             </div>
             <SemanticBadge variant="outline" tone="neutral">
-              Judge OFF · Mock/Offline Only
+              {isVi ? "Judge tắt · Chỉ Mock/Offline ($0)" : "Judge OFF · Mock/Offline Only"}
             </SemanticBadge>
           </div>
 
           {advancedJsonError && <ErrorBanner message={advancedJsonError} />}
 
           {createMode === "nocode" ? (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <FormField label="Run Name">
-                <Input value={runName} onChange={(e) => setRunName(e.target.value)} />
-              </FormField>
-              <FormField label="Execution Mode">
-                <SelectMenu
-                  ariaLabel="Run mode"
-                  value={runMode}
-                  onChange={(v) => setRunMode(v as "mock" | "offline" | "live")}
-                  options={[
-                    { value: "mock", label: "Mock Target Execution ($0)" },
-                    { value: "live", label: "Live Execution (Locked in P4.1)" },
-                  ]}
-                />
-              </FormField>
-              <FormField label="Published Dataset Version">
-                <SelectMenu
-                  ariaLabel="Published dataset version"
-                  placeholder="Select published dataset version..."
-                  value={datasetVersionId}
-                  onChange={setDatasetVersionId}
-                  options={datasetsQuery.data ?? []}
-                />
-              </FormField>
-              <FormField label="Target Version">
-                <SelectMenu
-                  ariaLabel="Target version"
-                  placeholder="Select target version..."
-                  value={targetVersionId}
-                  onChange={setTargetVersionId}
-                  options={targetsQuery.data ?? []}
-                />
-              </FormField>
-              <FormField label="Optional Suite Filter">
-                <SelectMenu
-                  ariaLabel="Suite filter"
-                  placeholder="All non-archived cases"
-                  value={suiteId}
-                  onChange={setSuiteId}
-                  options={[
-                    { value: "", label: "All non-archived cases" },
-                    ...(suitesQuery.data ?? []),
-                  ]}
-                />
-              </FormField>
-              <FormField label="Repeats (total <= 1000 cases)">
-                <Input
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={repeats}
-                  onChange={(e) => setRepeats(e.target.value)}
-                />
-              </FormField>
-              <FormField label="Concurrency Limit (1–20)">
-                <Input
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={concurrencyLimit}
-                  onChange={(e) => setConcurrencyLimit(e.target.value)}
-                />
-              </FormField>
-              <FormField label="Request Timeout (1–120s)">
-                <Input
-                  type="number"
-                  min={1}
-                  max={120}
-                  value={requestTimeoutSec}
-                  onChange={(e) => setRequestTimeoutSec(e.target.value)}
-                />
-              </FormField>
-              <FormField label="Max Safe Retries (0–5)">
-                <Input
-                  type="number"
-                  min={0}
-                  max={5}
-                  value={maxSafeRetries}
-                  onChange={(e) => setMaxSafeRetries(e.target.value)}
-                />
-              </FormField>
-              <FormField label="Max Requests Cap (optional)">
-                <Input
-                  type="number"
-                  min={1}
-                  placeholder="Auto"
-                  value={maxRequests}
-                  onChange={(e) => setMaxRequests(e.target.value)}
-                />
-              </FormField>
-              <FormField label="Execution Budget Cap USD (optional)">
-                <Input
-                  type="text"
-                  placeholder="e.g. 5.00"
-                  value={executionBudgetCapUsd}
-                  onChange={(e) => setExecutionBudgetCapUsd(e.target.value)}
-                />
-              </FormField>
-              <FormField label="Total Budget Cap USD (optional)">
-                <Input
-                  type="text"
-                  placeholder="e.g. 10.00"
-                  value={totalBudgetCapUsd}
-                  onChange={(e) => setTotalBudgetCapUsd(e.target.value)}
-                />
-              </FormField>
-              <FormField label="Selected Case IDs (optional, comma-separated)">
-                <Input
-                  type="text"
-                  placeholder="All eligible cases"
-                  value={selectedCaseIdsText}
-                  onChange={(e) => setSelectedCaseIdsText(e.target.value)}
-                />
-              </FormField>
-              <FormField label="Evaluator Profile Refs (optional, P5 refs only)">
-                <Input
-                  type="text"
-                  placeholder="e.g. det_v1"
-                  value={evaluatorProfileRefsText}
-                  onChange={(e) => setEvaluatorProfileRefsText(e.target.value)}
-                />
-              </FormField>
-              <div className="col-span-full flex flex-wrap gap-4 pt-1">
-                <Checkbox
-                  label="Acknowledge manual fixture setup (if required)"
-                  checked={manualFixtureAck}
-                  onChange={(e) => setManualFixtureAck(e.target.checked)}
-                />
-                <Checkbox
-                  label="Explicit opt-in for Unknown monetary cost (requires Max Requests)"
-                  checked={unknownCostOptIn}
-                  onChange={(e) => setUnknownCostOptIn(e.target.checked)}
-                />
+            <div className="space-y-3">
+              {/* Required Basic Fields First (UX02) */}
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <FormField label={isVi ? "Tên lần chạy" : "Run Name"} required>
+                  <Input value={runName} onChange={(e) => setRunName(e.target.value)} />
+                </FormField>
+                <FormField label={isVi ? "Chế độ chạy" : "Execution Mode"}>
+                  <SelectMenu
+                    ariaLabel="Run mode"
+                    value={runMode}
+                    onChange={(v) => setRunMode(v as "mock" | "offline" | "live")}
+                    options={[
+                      {
+                        value: "mock",
+                        label: isVi ? "Chạy Mock Chatbot ($0)" : "Mock Target Execution ($0)",
+                      },
+                      {
+                        value: "live",
+                        label: isVi
+                          ? "Chạy Live (Đang khóa an toàn)"
+                          : "Live Execution (Locked in P4.1)",
+                      },
+                    ]}
+                  />
+                </FormField>
+                <FormField
+                  label={isVi ? "Phiên bản Dataset đã xuất bản" : "Published Dataset Version"}
+                  required
+                >
+                  <SelectMenu
+                    ariaLabel="Published dataset version"
+                    placeholder={
+                      isVi ? "Chọn phiên bản Dataset đã chốt..." : "Select published dataset version..."
+                    }
+                    value={datasetVersionId}
+                    onChange={setDatasetVersionId}
+                    options={datasetsQuery.data ?? []}
+                  />
+                </FormField>
+                <FormField label={isVi ? "Chatbot mục tiêu (Mock Target)" : "Target Version"} required>
+                  <SelectMenu
+                    ariaLabel="Target version"
+                    placeholder={isVi ? "Chọn phiên bản Chatbot..." : "Select target version..."}
+                    value={targetVersionId}
+                    onChange={setTargetVersionId}
+                    options={targetsQuery.data ?? []}
+                  />
+                </FormField>
               </div>
+
+              {/* Optional / Advanced Run Settings Collapsed by Default (UX02) */}
+              <details
+                data-testid="advanced-run-options"
+                className="rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-3 text-xs"
+              >
+                <summary
+                  data-testid="advanced-run-options-toggle"
+                  className="cursor-pointer font-medium text-[var(--ve-text-secondary)]"
+                >
+                  {isVi
+                    ? "Tùy chọn nâng cao (Suite, Lặp lại, Song song, Retry, Ngân sách, Fixture — không bắt buộc)"
+                    : "Advanced Options (Suite, Repeats, Concurrency, Retries, Budget, Fixtures — optional)"}
+                </summary>
+                <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <FormField label={isVi ? "Lọc theo Suite (tùy chọn)" : "Optional Suite Filter"}>
+                    <SelectMenu
+                      ariaLabel="Suite filter"
+                      placeholder={isVi ? "Tất cả test case hợp lệ" : "All non-archived cases"}
+                      value={suiteId}
+                      onChange={setSuiteId}
+                      options={[
+                        { value: "", label: isVi ? "Tất cả test case hợp lệ" : "All non-archived cases" },
+                        ...(suitesQuery.data ?? []),
+                      ]}
+                    />
+                  </FormField>
+                  <FormField
+                    label={
+                      isVi ? "Số lần lặp (tổng ≤ 1000 cases)" : "Repeats (total <= 1000 cases)"
+                    }
+                  >
+                    <Input
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={repeats}
+                      onChange={(e) => setRepeats(e.target.value)}
+                    />
+                  </FormField>
+                  <FormField label={isVi ? "Giới hạn chạy song song (1–20)" : "Concurrency Limit (1–20)"}>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={concurrencyLimit}
+                      onChange={(e) => setConcurrencyLimit(e.target.value)}
+                    />
+                  </FormField>
+                  <FormField label={isVi ? "Thời gian chờ mỗi request (1–120s)" : "Request Timeout (1–120s)"}>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={120}
+                      value={requestTimeoutSec}
+                      onChange={(e) => setRequestTimeoutSec(e.target.value)}
+                    />
+                  </FormField>
+                  <FormField label={isVi ? "Số lần thử lại an toàn (0–5)" : "Max Safe Retries (0–5)"}>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={5}
+                      value={maxSafeRetries}
+                      onChange={(e) => setMaxSafeRetries(e.target.value)}
+                    />
+                  </FormField>
+                  <FormField label={isVi ? "Giới hạn số request (tùy chọn)" : "Max Requests Cap (optional)"}>
+                    <Input
+                      type="number"
+                      min={1}
+                      placeholder={isVi ? "Tự động" : "Auto"}
+                      value={maxRequests}
+                      onChange={(e) => setMaxRequests(e.target.value)}
+                    />
+                  </FormField>
+                  <FormField
+                    label={
+                      isVi ? "Ngân sách thực thi USD (tùy chọn)" : "Execution Budget Cap USD (optional)"
+                    }
+                  >
+                    <Input
+                      type="text"
+                      placeholder="e.g. 5.00"
+                      value={executionBudgetCapUsd}
+                      onChange={(e) => setExecutionBudgetCapUsd(e.target.value)}
+                    />
+                  </FormField>
+                  <FormField
+                    label={isVi ? "Tổng ngân sách USD (tùy chọn)" : "Total Budget Cap USD (optional)"}
+                  >
+                    <Input
+                      type="text"
+                      placeholder="e.g. 10.00"
+                      value={totalBudgetCapUsd}
+                      onChange={(e) => setTotalBudgetCapUsd(e.target.value)}
+                    />
+                  </FormField>
+                  <FormField
+                    label={
+                      isVi
+                        ? "Chỉ chạy các Case ID cụ thể (phân tách dấu phẩy)"
+                        : "Selected Case IDs (optional, comma-separated)"
+                    }
+                  >
+                    <Input
+                      type="text"
+                      placeholder={isVi ? "Tất cả case đủ điều kiện" : "All eligible cases"}
+                      value={selectedCaseIdsText}
+                      onChange={(e) => setSelectedCaseIdsText(e.target.value)}
+                    />
+                  </FormField>
+                  <FormField
+                    label={
+                      isVi
+                        ? "Evaluator Profile Refs (tùy chọn, dành cho P5)"
+                        : "Evaluator Profile Refs (optional, P5 refs only)"
+                    }
+                  >
+                    <Input
+                      type="text"
+                      placeholder="e.g. det_v1"
+                      value={evaluatorProfileRefsText}
+                      onChange={(e) => setEvaluatorProfileRefsText(e.target.value)}
+                    />
+                  </FormField>
+                  <div className="col-span-full flex flex-wrap gap-4 pt-1">
+                    <Checkbox
+                      label={
+                        isVi
+                          ? "Xác nhận đã tự chuẩn bị Fixture thủ công (nếu case yêu cầu)"
+                          : "Acknowledge manual fixture setup (if required)"
+                      }
+                      checked={manualFixtureAck}
+                      onChange={(e) => setManualFixtureAck(e.target.checked)}
+                    />
+                    <Checkbox
+                      label={
+                        isVi
+                          ? "Chấp nhận chi phí chưa xác định (yêu cầu đặt Giới hạn số request)"
+                          : "Explicit opt-in for Unknown monetary cost (requires Max Requests)"
+                      }
+                      checked={unknownCostOptIn}
+                      onChange={(e) => setUnknownCostOptIn(e.target.checked)}
+                    />
+                  </div>
+                </div>
+              </details>
             </div>
           ) : (
-            <FormField label="Run Preflight JSON (lossless bidirectional)">
+            <FormField
+              label={
+                isVi
+                  ? "JSON cấu hình lần chạy (đồng bộ hai chiều không mất dữ liệu)"
+                  : "Run Preflight JSON (lossless bidirectional)"
+              }
+            >
               <Textarea
                 rows={12}
                 className="font-mono text-xs"
@@ -1445,20 +1849,32 @@ export function RunsView() {
             >
               <div className="flex items-center justify-between">
                 <span className="font-semibold">
-                  Preflight Result (Zero-Network Verified)
+                  {isVi
+                    ? "Kết quả kiểm tra trước khi chạy (Không gọi mạng)"
+                    : "Preflight Result (Zero-Network Verified)"}
                 </span>
                 <SemanticBadge
                   variant="soft"
                   tone={preflightResult.can_create ? "pass" : "fail"}
                 >
-                  {preflightResult.can_create ? "Ready to Start" : "Blocked"}
+                  {preflightResult.can_create
+                    ? isVi
+                      ? "Sẵn sàng chạy"
+                      : "Ready to Start"
+                    : isVi
+                      ? "Đang bị chặn"
+                      : "Blocked"}
                 </SemanticBadge>
               </div>
               <div className="font-mono text-[11px] text-[var(--ve-text-muted)]">
-                Cases: {preflightResult.expanded_cases} · Turns: {preflightResult.planned_turns} ·
-                Max Requests: {preflightResult.effective_max_requests} · Cost:{" "}
+                {isVi ? "Số Case" : "Cases"}: {preflightResult.expanded_cases} ·{" "}
+                {isVi ? "Số Lượt" : "Turns"}: {preflightResult.planned_turns} ·{" "}
+                {isVi ? "Giới hạn request" : "Max Requests"}: {preflightResult.effective_max_requests}{" "}
+                · {isVi ? "Chi phí" : "Cost"}:{" "}
                 {preflightResult.cost_classification === "unknown"
-                  ? "Unknown (not $0)"
+                  ? isVi
+                    ? "Chưa xác định (không phải $0)"
+                    : "Unknown (not $0)"
                   : `${preflightResult.cost_classification} ($${preflightResult.estimated_cost_usd ?? "0"})`}
               </div>
               {preflightResult.blocking_issues.map((iss, idx) => (
@@ -1476,7 +1892,7 @@ export function RunsView() {
 
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="ghost" size="sm" onClick={() => setCreateOpen(false)}>
-              Cancel
+              {isVi ? "Hủy" : "Cancel"}
             </Button>
             <Button
               variant="secondary"
@@ -1485,7 +1901,7 @@ export function RunsView() {
               disabled={preflightMutation.isPending || !datasetVersionId}
               onClick={() => preflightMutation.mutate()}
             >
-              1. Run Preflight
+              {isVi ? "1. Kiểm tra trước khi chạy" : "1. Run Preflight"}
             </Button>
             <Button
               variant="primary"
@@ -1494,7 +1910,7 @@ export function RunsView() {
               disabled={createRunMutation.isPending || !preflightResult?.can_create}
               onClick={() => createRunMutation.mutate()}
             >
-              2. Create & Start Run
+              {isVi ? "2. Tạo & Bắt đầu chạy" : "2. Create & Start Run"}
             </Button>
           </div>
         </div>
@@ -1504,24 +1920,30 @@ export function RunsView() {
       <ModalDialog
         open={offlineOpen}
         onOpenChange={setOfflineOpen}
-        title="Import Offline Responses (Zero Target Calls)"
+        title={
+          isVi
+            ? "Nhập phản hồi Offline (Không gọi chatbot)"
+            : "Import Offline Responses (Zero Target Calls)"
+        }
         className="max-w-2xl"
       >
         <div className="space-y-3">
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <FormField label="Run Name">
+            <FormField label={isVi ? "Tên lần chạy" : "Run Name"}>
               <Input value={offlineName} onChange={(e) => setOfflineName(e.target.value)} />
             </FormField>
-            <FormField label="Published Dataset Version">
+            <FormField label={isVi ? "Phiên bản Dataset đã xuất bản" : "Published Dataset Version"}>
               <SelectMenu
                 ariaLabel="Offline dataset version"
-                placeholder="Select published dataset version..."
+                placeholder={
+                  isVi ? "Chọn phiên bản Dataset đã chốt..." : "Select published dataset version..."
+                }
                 value={offlineDatasetVersionId}
                 onChange={setOfflineDatasetVersionId}
                 options={datasetsQuery.data ?? []}
               />
             </FormField>
-            <FormField label="File Format">
+            <FormField label={isVi ? "Định dạng file" : "File Format"}>
               <SelectMenu
                 ariaLabel="Offline file format"
                 value={offlineFormat}
@@ -1533,21 +1955,21 @@ export function RunsView() {
                 ]}
               />
             </FormField>
-            <FormField label="Source Filename">
+            <FormField label={isVi ? "Tên file nguồn" : "Source Filename"}>
               <Input value={offlineFilename} onChange={(e) => setOfflineFilename(e.target.value)} />
             </FormField>
-            <FormField label="Case Key Column">
+            <FormField label={isVi ? "Cột Mã Case" : "Case Key Column"}>
               <Input value={offlineCaseCol} onChange={(e) => setOfflineCaseCol(e.target.value)} />
             </FormField>
-            <FormField label="Turn Index Column">
+            <FormField label={isVi ? "Cột Số thứ tự lượt" : "Turn Index Column"}>
               <Input value={offlineTurnCol} onChange={(e) => setOfflineTurnCol(e.target.value)} />
             </FormField>
-            <FormField label="Response Column">
+            <FormField label={isVi ? "Cột Phản hồi thực tế" : "Response Column"}>
               <Input value={offlineRespCol} onChange={(e) => setOfflineRespCol(e.target.value)} />
             </FormField>
           </div>
 
-          <FormField label="Offline Response Payload">
+          <FormField label={isVi ? "Dữ liệu phản hồi Offline" : "Offline Response Payload"}>
             <Textarea
               rows={6}
               className="font-mono text-xs"
@@ -1558,14 +1980,16 @@ export function RunsView() {
 
           {offlinePreview && (
             <div className="rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5 font-mono text-[11px]">
-              Matched rows: {String(offlinePreview.matched_rows ?? 0)} · Blocking issues:{" "}
-              {String(offlinePreview.blocking_issue_count ?? 0)} · Zero target calls: true
+              {isVi ? "Dòng khớp" : "Matched rows"}: {String(offlinePreview.matched_rows ?? 0)} ·{" "}
+              {isVi ? "Lỗi chặn" : "Blocking issues"}:{" "}
+              {String(offlinePreview.blocking_issue_count ?? 0)} ·{" "}
+              {isVi ? "Không gọi chatbot: đúng" : "Zero target calls: true"}
             </div>
           )}
 
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="ghost" size="sm" onClick={() => setOfflineOpen(false)}>
-              Cancel
+              {isVi ? "Hủy" : "Cancel"}
             </Button>
             <Button
               variant="secondary"
@@ -1573,7 +1997,7 @@ export function RunsView() {
               disabled={offlinePreviewMutation.isPending || !offlineDatasetVersionId}
               onClick={() => offlinePreviewMutation.mutate()}
             >
-              Preview Mapping
+              {isVi ? "Xem trước ánh xạ" : "Preview Mapping"}
             </Button>
             <Button
               variant="primary"
@@ -1581,7 +2005,7 @@ export function RunsView() {
               disabled={offlineImportMutation.isPending || !offlinePreview?.can_import}
               onClick={() => offlineImportMutation.mutate()}
             >
-              Confirm Offline Import
+              {isVi ? "Xác nhận nhập Offline" : "Confirm Offline Import"}
             </Button>
           </div>
         </div>

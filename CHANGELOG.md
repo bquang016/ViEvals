@@ -2,6 +2,15 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 4.1 UX Simplification & Manual Fixture Safety Guard (`UX00–UX07`)] - 2026-12-24 (`feature/phase-4.1-execution-engine`)
+
+### Added & Changed (`VIEVALS-P04.1-UX-SIMPLIFICATION-V1.1`)
+- **`UX00` (Mobbin MCP Research):** Hoàn tất nghiên cứu 5 sản phẩm tham chiếu thực tế qua Mobbin MCP (Braintrust, Vercel, Postman, Snowflake/Fibery, n8n/Adaline), ánh xạ pattern tái sử dụng sang `UX01–UX07` và bảo toàn bản sắc neutral zinc (`--ve-*`) của ViEvals.
+- **`UX01–UX03` (Vietnamese Localization & Basic-First Forms):** Việt hóa nhất quán hành trình cốt lõi (`Datasets`, `ImportWizardModal`, `CaseBuilderModal`, `RunsView`, giữ chế độ EN); ưu tiên câu hỏi & hành vi kỳ vọng lên đầu, thu gọn tùy chọn nâng cao bằng progressive disclosure, tách bạch Expected Behavior / Expected Output JSON / Assertions, và bảo toàn lossless Form ↔ JSON round-trip.
+- **`UX04–UX06` (Input / Expected / Actual Inspector & Collapsed Diagnostics):** Chi tiết lượt trong `RunsView` tách rõ **Đầu vào đã gửi (Input)**, **Kỳ vọng (Expected)** từ snapshot bất biến hiện có (hoặc hiển thị trung thực `"Không có dữ liệu kỳ vọng"` khi thiếu, không thay đổi API, không giả lập PASS/FAIL), và **Phản hồi thực tế (Actual Output)**; thu gọn mặc định chi tiết chẩn đoán (snapshot hash, IDs, cost classification, event stream, attempt history); bổ sung nút chuyển tiếp trực tiếp từ phiên bản Dataset đã xuất bản sang `Runs`.
+- **Safety Fix (Manual Fixture Teardown Guard):** Chặn tuyệt đối fixture `manual_required`/`manual_acknowledged` tự động gọi `setup` hoặc `teardown` trên cả `execution_service.py` (`admit_fixture_hook`, `record_fixture_hook_skipped`) và `execution_worker.py`; bảo toàn trạng thái `manual_acknowledged` và request ledger; bổ sung regression test `test_manual_acknowledged_fixture_never_invokes_auto_setup_or_teardown`.
+- **Docs (Roadmap v1.3 OJT-Aligned MVP & Beginner UAT Guide):** Cập nhật `docs/product/ROADMAP.md` (v1.3, Conditional Acceptance Phase 4.1 tại `6429716`, mốc OJT 30/12–28/01, chính sách Risk-Based Quality Gates), `docs/planning/ACCEPTANCE_CRITERIA.md` (Mục 24), và `docs/guides/PHASE_41_DEMO_UAT_GUIDE.md` cho QA/QC junior tiếng Việt.
+
 ## [Phase 4.1 MVP-First Closeout (`IA412-01–IA412-06`)] - 2026-12-24 (`feature/phase-4.1-execution-engine`)
 
 ### Fixed (`VIEVALS-P04.1-MVP-CLOSEOUT`, `M01–M06`)

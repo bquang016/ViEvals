@@ -1564,6 +1564,168 @@ def test_m03_fixture_mvp_cap_reconciliation_and_durable_skipped(tmp_path: Path) 
     assert any(i["code"] == "MANUAL_FIXTURE_ACK_REQUIRED" for i in pf_blocked["blocking_issues"])
 
 
+def test_manual_acknowledged_fixture_never_invokes_auto_setup_or_teardown(
+    tmp_path: Path,
+) -> None:
+    """Safety fix: manual-acknowledged fixture with teardown_spec & fixture-capable target
+    must NEVER invoke automatic setup or teardown, must preserve manual_acknowledged status,
+    and must keep request ledger/budget untouched by hooks."""
+    from vieval_backend.execution_service import ClaimedTurnLease, admit_fixture_hook
+    from vieval_backend.models import Fixture, RunBudgetLedger, RunEvent, TestCase
+    from vieval_core.execution_engine import SyntheticTargetExecutor
+
+    app, client, headers = _make_app_and_client(tmp_path)
+    seeded = _seed_project_dataset_target(
+        client,
+        headers,
+        target_name="Fixture Capable Mock Target",
+        capabilities={"supports_fixture_hooks": True, "supports_multi_turn": True},
+        cases_spec=[
+            {
+                "external_case_key": "MANUAL-FX-01",
+                "title": "Manual fixture with teardown spec",
+                "turns": [
+                    {
+                        "turn_index": 1,
+                        "input_type": "text",
+                        "input_payload": {"text": "check manual fixture safety"},
+                    }
+                ],
+            }
+        ],
+    )
+    with app.state.session_factory() as db:
+        user_id = db.execute(select(User.id).where(User.username == "qa_p41")).scalar_one()
+        fx = Fixture(
+            project_id=seeded["project_id"],
+            fixture_key="fx_manual_with_teardown",
+            version_number=1,
+            name="Manual Fixture With Teardown",
+            setup_spec_json=json.dumps({"action": "manual_seed"}),
+            teardown_spec_json=json.dumps({"action": "manual_cleanup"}),
+            capabilities_json=json.dumps(
+                {"supports_automated_setup": False, "manual_required": True}
+            ),
+            created_by=user_id,
+        )
+        db.add(fx)
+        db.flush()
+        tc = db.execute(
+            select(TestCase).where(TestCase.dataset_version_id == seeded["dataset_version_id"])
+        ).scalar_one()
+        tc.fixture_id = fx.id
+        db.commit()
+
+    pf = client.post(
+        f"/api/v1/projects/{seeded['project_id']}/runs/preflight",
+        json={
+            "name": "Manual Ack Safety Run",
+            "dataset_version_id": seeded["dataset_version_id"],
+            "target_version_id": seeded["target_version_id"],
+            "run_mode": "mock",
+            "policy": {"manual_fixture_acknowledged": True, "max_safe_retries": 0},
+        },
+        headers=headers,
+    ).json()
+    assert pf["can_create"] is True
+    assert pf["effective_max_requests"] == 1  # 1 turn only; 0 requests reserved for manual fixture
+
+    run_id = client.post(
+        f"/api/v1/projects/{seeded['project_id']}/runs",
+        json={
+            "name": "Manual Ack Safety Run",
+            "dataset_version_id": seeded["dataset_version_id"],
+            "target_version_id": seeded["target_version_id"],
+            "run_mode": "mock",
+            "preflight_token": pf["preflight_token"],
+            "auto_start": True,
+            "policy": {"manual_fixture_acknowledged": True, "max_safe_retries": 0},
+        },
+        headers=headers,
+    ).json()["id"]
+
+    hook_calls: list[tuple[str, str, dict[str, object] | None]] = []
+
+    class SpySyntheticExecutor(SyntheticTargetExecutor):
+        def run_fixture_hook(self, *, phase, session_id, spec):
+            hook_calls.append((phase, session_id, spec))
+            return super().run_fixture_hook(phase=phase, session_id=session_id, spec=spec)
+
+    spy_executor = SpySyntheticExecutor()
+    with app.state.session_factory() as db:
+        turn = db.execute(select(TurnExecution).where(TurnExecution.run_id == run_id)).scalar_one()
+        turn_id = turn.id
+        case_exec_id = turn.case_execution_id
+
+    res = execute_turn_job(
+        turn_id,
+        session_factory=app.state.session_factory,
+        settings=app.state.settings,
+        synthetic_executor=spy_executor,
+    )
+    assert res["status"] == "committed"
+    assert hook_calls == []
+
+    # Truthful manual status preserved, ledger untouched by hooks, no fixture hook events
+    cases = client.get(f"/api/v1/runs/{run_id}/case-executions", headers=headers).json()["items"]
+    assert len(cases) == 1
+    assert cases[0]["status"] == "completed"
+    assert cases[0]["fixture_status"] == "manual_acknowledged"
+
+    with app.state.session_factory() as db:
+        ledger = db.get(RunBudgetLedger, run_id)
+        assert ledger is not None
+        assert ledger.reserved_requests == 1
+        assert ledger.completed_requests == 1
+        assert ledger.max_requests == 1
+        fx_events = (
+            db.execute(
+                select(RunEvent).where(
+                    RunEvent.run_id == run_id,
+                    RunEvent.event_type.like("fixture_%"),
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert fx_events == []
+
+        # Direct admission guard check on persisted state (setup & teardown)
+        dummy_lease = ClaimedTurnLease(
+            run_id=run_id,
+            project_id=seeded["project_id"],
+            case_execution_id=case_exec_id,
+            turn_execution_id=turn_id,
+            worker_id="w-guard-check",
+            lease_epoch=1,
+            attempt_no=1,
+            turn_index=1,
+            session_id="sess-guard",
+            idempotency_key="idem-guard",
+            resolved_input={"text": "x"},
+            request_metadata={},
+            run_mode="mock",
+            target_version_id=seeded["target_version_id"],
+            request_timeout_sec=30.0,
+            max_safe_retries=0,
+            lease_duration_sec=90,
+            lease_heartbeat_sec=10,
+            unit_cost_usd=None,
+            cost_classification="synthetic_zero",
+            config_snapshot={},
+            fixture_status="manual_acknowledged",
+            fixture_setup_spec={"action": "manual_seed"},
+            fixture_teardown_spec={"action": "manual_cleanup"},
+            is_last_turn=True,
+        )
+        ok_setup, err_setup = admit_fixture_hook(db, lease=dummy_lease, phase="setup")
+        ok_td, err_td = admit_fixture_hook(db, lease=dummy_lease, phase="teardown")
+        assert (ok_setup, err_setup) == (False, "FIXTURE_MANUAL_ONLY")
+        assert (ok_td, err_td) == (False, "FIXTURE_MANUAL_ONLY")
+        db.refresh(ledger)
+        assert ledger.reserved_requests == 1
+
+
 def test_m04_truthful_evidence_provenance_raw_wire_vs_synthetic_vs_unavailable(
     tmp_path: Path,
 ) -> None:

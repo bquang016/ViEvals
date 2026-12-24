@@ -199,6 +199,11 @@ test("Phase 4.1.1 H-AC12: Real browser SSE disconnect/reconnect catches up >2,00
   await page.getByTestId(`run-row-${runId}`).click();
   await expect(page.getByTestId("run-detail-panel")).toBeVisible();
 
+  // UX05: Diagnostics & event feed collapsed by default, accessible on toggle
+  const diagPanel = page.getByTestId("run-diagnostics-panel");
+  await expect(diagPanel).toBeVisible();
+  await page.getByTestId("run-diagnostics-toggle").click();
+
   // Verify browser caught up across all 11 pages to final event #2050 with FULL contiguous sequence!
   await expect(page.getByText(`#${TOTAL_EVENTS} · run_finished`)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(`#${TOTAL_EVENTS} · run_finished`)).toHaveCount(1);
@@ -210,12 +215,320 @@ test("Phase 4.1.1 H-AC12: Real browser SSE disconnect/reconnect catches up >2,00
     await page.screenshot({ path: process.env.PW_SCREENSHOT_PATH, fullPage: true });
   }
 
-  // Verify no-code Create Run modal & 0-retry / JSON parity in real browser
+  // Verify no-code Create Run modal, UX02 collapsed advanced options & 0-retry / JSON parity in real browser
   await page.getByTestId("open-create-run-btn").click();
-  await expect(page.getByText("Execution Budget Cap USD (optional)")).toBeVisible();
-  await page.getByRole("button", { name: "Advanced JSON" }).click();
+  await page.getByTestId("advanced-run-options-toggle").click();
+  await expect(
+    page.getByText(/Execution Budget Cap USD|Ngân sách thực thi USD/i),
+  ).toBeVisible();
+  await page.getByRole("button", { name: /Advanced JSON|JSON nâng cao/i }).click();
   const jsonArea = page.locator("textarea").first();
   await expect(jsonArea).toContainText('"judge_enabled": false');
+});
+
+/**
+ * UX01-UX06 Real Browser Playwright E2E (Vietnamese Junior QA Journey):
+ * Verifies Vietnamese UI, basic-first Create Run modal, explicit Input / Expected / Actual Output
+ * separation (including "Không có dữ liệu kỳ vọng" when unavailable), and collapsed diagnostics.
+ */
+test("Phase 4.1 UX01-UX06: Vietnamese junior QA journey inspects Input, Expected, Actual Output with collapsed diagnostics", async ({
+  page,
+}) => {
+  const projectId = "proj-e2e-ux-vi";
+  const runId = "run-e2e-ux-vi-01";
+
+  await page.route("**/api/v1/auth/me", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        id: "user-vi",
+        username: "qa_junior_vi",
+        email: "qa.vi@local.test",
+        preferred_locale: "vi",
+      }),
+    });
+  });
+
+  await page.route("**/api/v1/projects", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([
+        {
+          id: projectId,
+          name: "Dự án Kiểm thử Chatbot",
+          slug: "du-an-chatbot",
+          description: "",
+          status: "active",
+          data_classification: "local_only",
+          retention_days: 30,
+          created_at: "2026-12-24T00:00:00Z",
+          updated_at: "2026-12-24T00:00:00Z",
+        },
+      ]),
+    });
+  });
+
+  await page.route(`**/api/v1/projects/${projectId}/runs*`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        items: [
+          {
+            id: runId,
+            project_id: projectId,
+            parent_run_id: null,
+            name: "Chạy thử bộ câu hỏi mẫu",
+            run_mode: "mock",
+            status: "completed",
+            dataset_version_id: "dv-vi-1",
+            target_version_id: "tv-vi-1",
+            suite_id: null,
+            snapshot_hash: "aabbccdd11223344",
+            judge_enabled: false,
+            unknown_cost_opt_in: false,
+            concurrency_limit: 5,
+            request_timeout_sec: 30,
+            max_safe_retries: 2,
+            repeats: 1,
+            total_cases: 1,
+            total_turns: 2,
+            completed_cases: 1,
+            completed_turns: 2,
+            error_turns: 0,
+            blocked_turns: 0,
+            uncertain_turns: 0,
+            cancelled_turns: 0,
+            last_event_seq: 3,
+            started_at: "2026-12-24T05:00:00Z",
+            completed_at: "2026-12-24T05:00:02Z",
+            created_at: "2026-12-24T05:00:00Z",
+            updated_at: "2026-12-24T05:00:02Z",
+          },
+        ],
+        total: 1,
+        page: 1,
+        page_size: 50,
+      }),
+    });
+  });
+
+  await page.route(`**/api/v1/runs/${runId}`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        id: runId,
+        project_id: projectId,
+        parent_run_id: null,
+        name: "Chạy thử bộ câu hỏi mẫu",
+        run_mode: "mock",
+        status: "completed",
+        dataset_version_id: "dv-vi-1",
+        target_version_id: "tv-vi-1",
+        suite_id: null,
+        snapshot_hash: "aabbccdd11223344",
+        judge_enabled: false,
+        unknown_cost_opt_in: false,
+        concurrency_limit: 5,
+        request_timeout_sec: 30,
+        max_safe_retries: 2,
+        repeats: 1,
+        total_cases: 1,
+        total_turns: 2,
+        completed_cases: 1,
+        completed_turns: 2,
+        error_turns: 0,
+        blocked_turns: 0,
+        uncertain_turns: 0,
+        cancelled_turns: 0,
+        last_event_seq: 3,
+        started_at: "2026-12-24T05:00:00Z",
+        completed_at: "2026-12-24T05:00:02Z",
+        created_at: "2026-12-24T05:00:00Z",
+        updated_at: "2026-12-24T05:00:02Z",
+        config_snapshot: { dataset_version: { dataset_id: "ds-vi-1", id: "dv-vi-1" } },
+        offline_provenance: null,
+        budget_ledger: {
+          cost_classification: "synthetic_zero",
+          max_requests: 6,
+          max_concurrency: 5,
+          active_concurrency: 0,
+          peak_concurrency: 1,
+          reserved_requests: 2,
+          completed_requests: 2,
+          unknown_cost_requests_count: 0,
+        },
+      }),
+    });
+  });
+
+  await page.route(`**/api/v1/runs/${runId}/case-executions*`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        items: [
+          {
+            id: "ce-vi-1",
+            run_id: runId,
+            test_case_id: "tc-vi-1",
+            external_case_key: "TC-MUA-HANG-01",
+            conversation_key: "conv-vi-1",
+            repeat_index: 1,
+            session_id: "sess-vi-1",
+            reset_policy_applied: "new_session",
+            fixture_status: "not_required",
+            status: "completed",
+            started_at: "2026-12-24T05:00:00Z",
+            completed_at: "2026-12-24T05:00:02Z",
+          },
+        ],
+        total: 1,
+        page: 1,
+        page_size: 100,
+      }),
+    });
+  });
+
+  await page.route("**/api/v1/case-executions/ce-vi-1/turns", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([
+        {
+          id: "te-vi-1",
+          run_id: runId,
+          case_execution_id: "ce-vi-1",
+          test_turn_id: "tt-vi-1",
+          turn_index: 1,
+          status: "completed",
+          idempotency_key: "idem-vi-1",
+          request_fingerprint: "fp-vi-1",
+          attempt_count: 1,
+          lease_epoch: 1,
+          stale_job_flag: false,
+          session_continuity_status: "verified",
+          resolved_input: { text: "Chính sách đổi trả hàng áp dụng trong bao lâu?" },
+          request_metadata: { source: "synthetic_excel" },
+          response_preview: "Bạn có thể đổi trả trong vòng 7 ngày kể từ khi nhận hàng.",
+          parse_status: "parsed_json",
+          http_status: 200,
+          latency_ms: 35.2,
+          response_size_bytes: 92,
+          usage_metadata: { evidence_provenance: { response_provenance: "synthetic" } },
+          cost_usd: "0",
+          cost_classification: "synthetic_zero",
+          raw_request_artifact_id: null,
+          raw_response_artifact_id: null,
+          trace_ref_id: null,
+          trace_status: "not_configured",
+          external_verdict_raw: null,
+          external_verdict_provenance: null,
+          error_code: null,
+          error_message: null,
+          blocked_reason: null,
+          started_at: "2026-12-24T05:00:00Z",
+          completed_at: "2026-12-24T05:00:01Z",
+          attempts: [],
+        },
+        {
+          id: "te-vi-2",
+          run_id: runId,
+          case_execution_id: "ce-vi-1",
+          test_turn_id: "tt-vi-2",
+          turn_index: 2,
+          status: "completed",
+          idempotency_key: "idem-vi-2",
+          request_fingerprint: "fp-vi-2",
+          attempt_count: 1,
+          lease_epoch: 1,
+          stale_job_flag: false,
+          session_continuity_status: "verified",
+          resolved_input: { text: "Cảm ơn bạn" },
+          request_metadata: {},
+          response_preview: "Cảm ơn bạn đã liên hệ!",
+          parse_status: "parsed_json",
+          http_status: 200,
+          latency_ms: 19.4,
+          response_size_bytes: 34,
+          usage_metadata: {},
+          cost_usd: "0",
+          cost_classification: "synthetic_zero",
+          raw_request_artifact_id: null,
+          raw_response_artifact_id: null,
+          trace_ref_id: null,
+          trace_status: "not_configured",
+          external_verdict_raw: null,
+          external_verdict_provenance: null,
+          error_code: null,
+          error_message: null,
+          blocked_reason: null,
+          started_at: "2026-12-24T05:00:01Z",
+          completed_at: "2026-12-24T05:00:02Z",
+          attempts: [],
+        },
+      ]),
+    });
+  });
+
+  await page.route("**/api/v1/datasets/ds-vi-1/cases/tc-vi-1", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        id: "tc-vi-1",
+        case_expected: null,
+        turns: [
+          {
+            id: "tt-vi-1",
+            turn_index: 1,
+            expected_behavior: "Nêu rõ thời hạn đổi trả 7 ngày và điều kiện giữ nguyên tem mác.",
+            expected_output: null,
+          },
+          {
+            id: "tt-vi-2",
+            turn_index: 2,
+            expected_behavior: null,
+            expected_output: null,
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.route(`**/api/v1/runs/${runId}/events/history*`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ run_id: runId, run_status: "completed", last_event_seq: 0, items: [] }),
+    });
+  });
+
+  await page.goto("/");
+  await page.getByTestId("nav-runs").click();
+  await expect(page.getByText("Chạy kiểm thử (Runs)")).toBeVisible();
+
+  await page.getByTestId(`run-row-${runId}`).click();
+  await expect(page.getByText("Chưa chấm điểm · Judge tắt")).toBeVisible();
+  await page.getByTestId("case-exec-row-TC-MUA-HANG-01").click();
+
+  await expect(page.getByTestId("turn-1-input")).toContainText(
+    "Chính sách đổi trả hàng áp dụng trong bao lâu?",
+  );
+  await expect(page.getByTestId("turn-1-expected")).toContainText(
+    "Nêu rõ thời hạn đổi trả 7 ngày và điều kiện giữ nguyên tem mác.",
+  );
+  await expect(page.getByTestId("turn-1-actual")).toContainText(
+    "Bạn có thể đổi trả trong vòng 7 ngày kể từ khi nhận hàng.",
+  );
+  await expect(page.getByTestId("turn-2-expected")).toContainText("Không có dữ liệu kỳ vọng");
+
+  if (process.env.PW_UX_VI_SCREENSHOT_PATH) {
+    await page.screenshot({ path: process.env.PW_UX_VI_SCREENSHOT_PATH, fullPage: true });
+  }
 });
 
 /**
@@ -287,6 +600,9 @@ test("Phase 4.1 M05: Real browser connected to live FastAPI SSE + PG16 durable e
 
   await page.getByTestId(`run-row-${runId}`).click();
   await expect(page.getByTestId("run-detail-panel")).toBeVisible();
+
+  // UX05: Expand diagnostics to inspect real PG16 durable event feed
+  await page.getByTestId("run-diagnostics-toggle").click();
 
   // Wait until browser converges to terminal `run_finished` from real PG16 durable events!
   await expect(page.getByText(/run_finished/)).toBeVisible({ timeout: 30_000 });

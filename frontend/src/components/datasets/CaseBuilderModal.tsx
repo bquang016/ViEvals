@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowUp, Copy, Plus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { components } from "../../api/schema";
-import { Button, FormField, Input, ModalDialog, Select, SemanticBadge, Textarea } from "../ui";
+import { Button, Checkbox, FormField, Input, ModalDialog, Select, SemanticBadge, Textarea } from "../ui";
 import { getDatasetsCopy } from "./i18n";
 import { LivePlaceholderPreview, PlaceholderPicker } from "./PlaceholderPicker";
 import {
@@ -482,152 +482,7 @@ export function CaseBuilderModal({
               />
             </FormField>
 
-            {/* Persona Override & Fixture Pickers */}
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <FormField label={t.personaOverride} htmlFor="tc-persona">
-                <Select
-                  id="tc-persona"
-                  aria-label="Case Persona Override"
-                  value={draft.persona_id ?? ""}
-                  onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, persona_id: e.target.value || null }))
-                  }
-                >
-                  <option value="">
-                    {t.inheritDatasetDefault(
-                      defaultPersona
-                        ? `${defaultPersona.name} · v${defaultPersona.version_number}`
-                        : undefined,
-                    )}
-                  </option>
-                  {personas.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {`${p.name} (${p.persona_key} · v${p.version_number} · ${p.status})`}
-                    </option>
-                  ))}
-                </Select>
-              </FormField>
-              <FormField label={t.fixtureLabel} htmlFor="tc-fixture">
-                <Select
-                  id="tc-fixture"
-                  aria-label="Case Fixture"
-                  value={draft.fixture_id ?? ""}
-                  onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, fixture_id: e.target.value || null }))
-                  }
-                >
-                  <option value="">None</option>
-                  {fixtures.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {`${f.name} (${f.fixture_key} · v${f.version_number})`}
-                    </option>
-                  ))}
-                </Select>
-                {selectedFixture && (
-                  <p className="mt-1 text-[11px] text-[var(--ve-text-muted)]">
-                    {t.fixtureManualNote}
-                  </p>
-                )}
-              </FormField>
-            </div>
-
-            {/* Case-level Rule Versions */}
-            {rules.length > 0 && (
-              <div className="space-y-1.5 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5">
-                <span className="text-[11px] font-semibold tracking-wider text-[var(--ve-text-muted)] uppercase">
-                  {t.caseRules}
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  {rules.map((r) => {
-                    const checked = draft.case_rule_version_ids.includes(r.id);
-                    return (
-                      <label
-                        key={r.id}
-                        className="flex cursor-pointer items-center gap-1.5 rounded border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] px-2 py-1 text-xs"
-                      >
-                        <input
-                          type="checkbox"
-                          data-testid={`case-rule-${r.rule_code}-v${r.version_number}`}
-                          checked={checked}
-                          onChange={() =>
-                            setDraft((prev) => ({
-                              ...prev,
-                              case_rule_version_ids: toggleRule(prev.case_rule_version_ids, r.id),
-                            }))
-                          }
-                        />
-                        <span className="font-mono text-[11px] font-medium">
-                          {r.rule_code} v{r.version_number}
-                        </span>
-                        <SemanticBadge
-                          variant="outline"
-                          tone={r.severity === "critical" ? "fail" : "neutral"}
-                        >
-                          {r.severity}
-                        </SemanticBadge>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Case Variables, Case Expected & Case Assertions */}
-            <div className="space-y-3 rounded-md border border-[var(--ve-border-default)] p-3">
-              <VariableBuilder
-                label={t.caseVariables}
-                locale={locale}
-                entries={draft.variables}
-                onChange={(variables) => setDraft((prev) => ({ ...prev, variables }))}
-                onValidityChange={(ok) => setNestedValidity("case_vars", ok)}
-                placeholderOptions={placeholderOptions}
-                addButtonTestId="add-case-variable-btn"
-                testIdPrefix="case-vars"
-              />
-              <div className="border-t border-[var(--ve-border-subtle)] pt-3">
-                <VariableBuilder
-                  label={t.caseExpected}
-                  locale={locale}
-                  entries={draft.case_expected_entries}
-                  onChange={(case_expected_entries) =>
-                    setDraft((prev) => ({ ...prev, case_expected_entries }))
-                  }
-                  onValidityChange={(ok) => setNestedValidity("case_expected", ok)}
-                  allowJsonToggle={false}
-                  addButtonTestId="add-case-expected-btn"
-                  testIdPrefix="case-expected"
-                />
-              </div>
-              <div className="space-y-2 border-t border-[var(--ve-border-subtle)] pt-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold tracking-wider text-[var(--ve-text-muted)] uppercase">
-                    {t.caseAssertions} ({draft.case_assertions.length})
-                  </span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    data-testid="add-case-assertion-btn"
-                    onClick={() =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        case_assertions: [...prev.case_assertions, createEmptyAssertion()],
-                      }))
-                    }
-                  >
-                    <Plus className="h-3 w-3" />
-                    {t.addAssertion}
-                  </Button>
-                </div>
-                {renderAssertionList(
-                  draft.case_assertions,
-                  (case_assertions) => setDraft((prev) => ({ ...prev, case_assertions })),
-                  "case",
-                )}
-              </div>
-            </div>
-
-            {/* Multi-Turn Visual Builder (1..n turns) */}
+            {/* Multi-Turn Visual Builder (Primary Question & Expected Behavior FIRST — UX02/UX03) */}
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold tracking-wider text-[var(--ve-text-muted)] uppercase">
@@ -645,201 +500,436 @@ export function CaseBuilderModal({
                 </Button>
               </div>
 
-              {draft.turns.map((turn, idx) => (
-                <div
-                  key={turn.id}
-                  data-testid={`builder-turn-${idx + 1}`}
-                  className="space-y-2.5 rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-3"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs font-semibold text-[var(--ve-text-primary)]">
-                        {t.turnLabel(idx + 1)}
-                      </span>
-                      <Select
-                        controlSize="sm"
-                        aria-label={`Turn ${idx + 1} input type`}
-                        value={turn.input_type}
-                        onChange={(e) =>
-                          updateTurn(turn.id, {
-                            input_type: e.target.value as "text" | "json",
-                          })
-                        }
-                      >
-                        <option value="text">{t.textInput}</option>
-                        <option value="json">{t.jsonInput}</option>
-                      </Select>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        aria-label={`Move turn ${idx + 1} up`}
-                        data-testid={`move-turn-${idx + 1}-up`}
-                        disabled={idx === 0}
-                        onClick={() => moveTurn(idx, -1)}
-                        className="rounded p-1 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)] disabled:opacity-30"
-                      >
-                        <ArrowUp className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Move turn ${idx + 1} down`}
-                        data-testid={`move-turn-${idx + 1}-down`}
-                        disabled={idx === draft.turns.length - 1}
-                        onClick={() => moveTurn(idx, 1)}
-                        className="rounded p-1 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)] disabled:opacity-30"
-                      >
-                        <ArrowDown className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Duplicate turn ${idx + 1}`}
-                        data-testid={`duplicate-turn-${idx + 1}`}
-                        onClick={() => duplicateTurn(idx)}
-                        className="rounded p-1 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)]"
-                      >
-                        <Copy className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Delete turn ${idx + 1}`}
-                        data-testid={`delete-turn-${idx + 1}`}
-                        disabled={draft.turns.length <= 1}
-                        onClick={() => removeTurn(idx)}
-                        className="rounded p-1 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)] hover:text-[var(--ve-danger-text)] disabled:opacity-30"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {turn.input_type === "text" ? (
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-end">
-                        <PlaceholderPicker
-                          options={placeholderOptions}
-                          locale={locale}
-                          testId={`turn-${idx + 1}-placeholder-picker`}
-                          onInsert={(tok) =>
+              {draft.turns.map((turn, idx) => {
+                const turnAdvancedCount =
+                  (turn.has_expected_output ? 1 : 0) +
+                  turn.preconditions_entries.length +
+                  turn.assertions.length +
+                  turn.turn_rule_version_ids.length;
+                return (
+                  <div
+                    key={turn.id}
+                    data-testid={`builder-turn-${idx + 1}`}
+                    className="space-y-2.5 rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs font-semibold text-[var(--ve-text-primary)]">
+                          {t.turnLabel(idx + 1)}
+                        </span>
+                        <Select
+                          controlSize="sm"
+                          aria-label={`Turn ${idx + 1} input type`}
+                          value={turn.input_type}
+                          onChange={(e) =>
                             updateTurn(turn.id, {
-                              text_input: turn.text_input
-                                ? `${turn.text_input} ${tok}`
-                                : tok,
+                              input_type: e.target.value as "text" | "json",
                             })
                           }
+                        >
+                          <option value="text">{t.textInput}</option>
+                          <option value="json">{t.jsonInput}</option>
+                        </Select>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label={`Move turn ${idx + 1} up`}
+                          data-testid={`move-turn-${idx + 1}-up`}
+                          disabled={idx === 0}
+                          onClick={() => moveTurn(idx, -1)}
+                          className="rounded p-1 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)] disabled:opacity-30"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Move turn ${idx + 1} down`}
+                          data-testid={`move-turn-${idx + 1}-down`}
+                          disabled={idx === draft.turns.length - 1}
+                          onClick={() => moveTurn(idx, 1)}
+                          className="rounded p-1 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)] disabled:opacity-30"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Duplicate turn ${idx + 1}`}
+                          data-testid={`duplicate-turn-${idx + 1}`}
+                          onClick={() => duplicateTurn(idx)}
+                          className="rounded p-1 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)]"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete turn ${idx + 1}`}
+                          data-testid={`delete-turn-${idx + 1}`}
+                          disabled={draft.turns.length <= 1}
+                          onClick={() => removeTurn(idx)}
+                          className="rounded p-1 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)] hover:text-[var(--ve-danger-text)] disabled:opacity-30"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {turn.input_type === "text" ? (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-xs font-medium text-[var(--ve-text-primary)]">
+                            {t.turnQuestionLabel} <span className="text-[var(--ve-danger-text)]">*</span>
+                          </label>
+                          <PlaceholderPicker
+                            options={placeholderOptions}
+                            locale={locale}
+                            testId={`turn-${idx + 1}-placeholder-picker`}
+                            onInsert={(tok) =>
+                              updateTurn(turn.id, {
+                                text_input: turn.text_input
+                                  ? `${turn.text_input} ${tok}`
+                                  : tok,
+                              })
+                            }
+                          />
+                        </div>
+                        <Textarea
+                          rows={2}
+                          name={`turn_${idx + 1}_text`}
+                          aria-label={`Turn ${idx + 1} text input`}
+                          placeholder={t.turnQuestionPlaceholder(idx + 1)}
+                          value={turn.text_input}
+                          onChange={(e) => updateTurn(turn.id, { text_input: e.target.value })}
+                          required
+                        />
+                        <LivePlaceholderPreview
+                          text={turn.text_input}
+                          sources={placeholderSources}
+                          locale={locale}
+                          testId={`turn-${idx + 1}-resolved-preview`}
                         />
                       </div>
-                      <Textarea
-                        rows={2}
-                        name={`turn_${idx + 1}_text`}
-                        aria-label={`Turn ${idx + 1} text input`}
-                        placeholder={`User message for turn #${idx + 1}...`}
-                        value={turn.text_input}
-                        onChange={(e) => updateTurn(turn.id, { text_input: e.target.value })}
-                        required
-                      />
-                      <LivePlaceholderPreview
-                        text={turn.text_input}
-                        sources={placeholderSources}
-                        locale={locale}
-                        testId={`turn-${idx + 1}-resolved-preview`}
-                      />
-                    </div>
-                  ) : (
-                    <VariableBuilder
-                      label={`Turn #${idx + 1} JSON Payload`}
-                      locale={locale}
-                      entries={turn.json_input_entries}
-                      onChange={(json_input_entries) =>
-                        updateTurn(turn.id, { json_input_entries })
-                      }
-                      onValidityChange={(ok) => setNestedValidity(`turn_${turn.id}_in`, ok)}
-                      placeholderOptions={placeholderOptions}
-                      allowJsonToggle={false}
-                      addButtonTestId={`turn-${idx + 1}-add-json-field`}
-                      testIdPrefix={`turn-${idx + 1}-json`}
-                    />
-                  )}
-
-                  <Input
-                    className="h-8 text-xs"
-                    name={`turn_${idx + 1}_expected`}
-                    aria-label={`Turn ${idx + 1} expected behavior`}
-                    placeholder={t.expectedBehavior}
-                    value={turn.expected_behavior}
-                    onChange={(e) => updateTurn(turn.id, { expected_behavior: e.target.value })}
-                  />
-
-                  {/* Turn Expected Output (Structured Visual Builder) */}
-                  <div className="space-y-1.5 rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-elevated)] p-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-semibold tracking-wider text-[var(--ve-text-muted)] uppercase">
-                        {t.expectedOutput}
-                      </span>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        data-testid={`turn-${idx + 1}-toggle-expected-output`}
-                        onClick={() =>
-                          updateTurn(turn.id, {
-                            has_expected_output: !turn.has_expected_output,
-                            expected_output_entries: turn.has_expected_output
-                              ? []
-                              : turn.expected_output_entries,
-                          })
-                        }
-                      >
-                        {turn.has_expected_output ? t.clearExpectedOutput : t.enableExpectedOutput}
-                      </Button>
-                    </div>
-                    {turn.has_expected_output && (
+                    ) : (
                       <VariableBuilder
+                        label={`Turn #${idx + 1} JSON Payload`}
                         locale={locale}
-                        entries={turn.expected_output_entries}
-                        onChange={(expected_output_entries) =>
-                          updateTurn(turn.id, { expected_output_entries })
+                        entries={turn.json_input_entries}
+                        onChange={(json_input_entries) =>
+                          updateTurn(turn.id, { json_input_entries })
                         }
+                        onValidityChange={(ok) => setNestedValidity(`turn_${turn.id}_in`, ok)}
+                        placeholderOptions={placeholderOptions}
                         allowJsonToggle={false}
-                        addButtonTestId={`turn-${idx + 1}-add-expected-output-field`}
-                        testIdPrefix={`turn-${idx + 1}-expout`}
+                        addButtonTestId={`turn-${idx + 1}-add-json-field`}
+                        testIdPrefix={`turn-${idx + 1}-json`}
                       />
                     )}
-                  </div>
 
-                  {/* Turn Preconditions (Progressive disclosure) */}
-                  <details className="rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-elevated)] px-2 py-1.5 text-xs">
-                    <summary className="cursor-pointer text-[10px] font-semibold tracking-wider text-[var(--ve-text-muted)] uppercase">
-                      {t.preconditions} ({turn.preconditions_entries.length})
-                    </summary>
-                    <div className="mt-2">
-                      <VariableBuilder
-                        locale={locale}
-                        entries={turn.preconditions_entries}
-                        onChange={(preconditions_entries) =>
-                          updateTurn(turn.id, { preconditions_entries })
-                        }
-                        allowJsonToggle={false}
-                        testIdPrefix={`turn-${idx + 1}-precond`}
+                    <FormField label={t.expectedBehavior}>
+                      <Input
+                        className="h-8 text-xs"
+                        name={`turn_${idx + 1}_expected`}
+                        aria-label={`Turn ${idx + 1} expected behavior`}
+                        placeholder={t.expectedBehaviorPlaceholder}
+                        value={turn.expected_behavior}
+                        onChange={(e) => updateTurn(turn.id, { expected_behavior: e.target.value })}
                       />
-                    </div>
-                  </details>
+                    </FormField>
 
-                  {/* Turn-level Visual Assertion Builder */}
-                  <div className="space-y-1.5 rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-elevated)] p-2">
+                    {/* Progressive disclosure for optional Turn Advanced settings (UX02/UX03) */}
+                    <details
+                      data-testid={`turn-${idx + 1}-advanced-details`}
+                      className="rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-elevated)] px-2.5 py-2 text-xs"
+                    >
+                      <summary className="cursor-pointer text-[11px] font-medium text-[var(--ve-text-secondary)]">
+                        {t.turnAdvancedSummary(turnAdvancedCount)}
+                      </summary>
+                      <div className="mt-2.5 space-y-2.5">
+                        {/* Turn Expected Output (Structured Visual Builder) */}
+                        <div className="space-y-1.5 rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)]/50 p-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div>
+                              <span className="text-[10px] font-semibold tracking-wider text-[var(--ve-text-muted)] uppercase">
+                                {t.expectedOutput}
+                              </span>
+                              <p className="text-[11px] text-[var(--ve-text-muted)]">
+                                {t.expectedOutputHint}
+                              </p>
+                            </div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              data-testid={`turn-${idx + 1}-toggle-expected-output`}
+                              onClick={() =>
+                                updateTurn(turn.id, {
+                                  has_expected_output: !turn.has_expected_output,
+                                  expected_output_entries: turn.has_expected_output
+                                    ? []
+                                    : turn.expected_output_entries,
+                                })
+                              }
+                            >
+                              {turn.has_expected_output
+                                ? t.clearExpectedOutput
+                                : t.enableExpectedOutput}
+                            </Button>
+                          </div>
+                          {turn.has_expected_output && (
+                            <VariableBuilder
+                              locale={locale}
+                              entries={turn.expected_output_entries}
+                              onChange={(expected_output_entries) =>
+                                updateTurn(turn.id, { expected_output_entries })
+                              }
+                              allowJsonToggle={false}
+                              addButtonTestId={`turn-${idx + 1}-add-expected-output-field`}
+                              testIdPrefix={`turn-${idx + 1}-expout`}
+                            />
+                          )}
+                        </div>
+
+                        {/* Turn Preconditions */}
+                        <div className="space-y-1.5 rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)]/50 p-2">
+                          <span className="text-[10px] font-semibold tracking-wider text-[var(--ve-text-muted)] uppercase">
+                            {t.preconditions} ({turn.preconditions_entries.length})
+                          </span>
+                          <VariableBuilder
+                            locale={locale}
+                            entries={turn.preconditions_entries}
+                            onChange={(preconditions_entries) =>
+                              updateTurn(turn.id, { preconditions_entries })
+                            }
+                            allowJsonToggle={false}
+                            testIdPrefix={`turn-${idx + 1}-precond`}
+                          />
+                        </div>
+
+                        {/* Turn-level Visual Assertion Builder */}
+                        <div className="space-y-1.5 rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)]/50 p-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div>
+                              <span className="text-[10px] font-semibold tracking-wider text-[var(--ve-text-muted)] uppercase">
+                                {t.structuredAssertions(turn.assertions.length)}
+                              </span>
+                              <p className="text-[11px] text-[var(--ve-text-muted)]">
+                                {t.assertionsHint}
+                              </p>
+                            </div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              data-testid={`add-assertion-turn-${idx + 1}`}
+                              onClick={() =>
+                                updateTurn(turn.id, {
+                                  assertions: [...turn.assertions, createEmptyAssertion()],
+                                })
+                              }
+                            >
+                              <Plus className="h-3 w-3" />
+                              {t.addAssertion}
+                            </Button>
+                          </div>
+                          {renderAssertionList(
+                            turn.assertions,
+                            (assertions) => updateTurn(turn.id, { assertions }),
+                            `turn-${idx + 1}`,
+                          )}
+                        </div>
+
+                        {/* Turn-level Rule Versions */}
+                        {rules.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span className="text-[var(--ve-text-muted)]">{t.turnRules}</span>
+                            {rules.map((r) => (
+                              <div
+                                key={r.id}
+                                className="inline-flex items-center rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] px-2 py-1"
+                              >
+                                <Checkbox
+                                  className="items-center"
+                                  data-testid={`turn-${idx + 1}-rule-${r.rule_code}-v${r.version_number}`}
+                                  checked={turn.turn_rule_version_ids.includes(r.id)}
+                                  onChange={() =>
+                                    updateTurn(turn.id, {
+                                      turn_rule_version_ids: toggleRule(
+                                        turn.turn_rule_version_ids,
+                                        r.id,
+                                      ),
+                                    })
+                                  }
+                                  label={
+                                    <span className="font-mono text-[11px]">
+                                      {r.rule_code} v{r.version_number}
+                                    </span>
+                                  }
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </details>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Case-level Advanced Options (Progressive Disclosure — UX02) */}
+            <details
+              data-testid="case-advanced-details"
+              className="rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-3 text-xs"
+            >
+              <summary className="cursor-pointer font-medium text-[var(--ve-text-secondary)]">
+                {t.caseAdvancedSummary(
+                  (draft.persona_id ? 1 : 0) +
+                    (draft.fixture_id ? 1 : 0) +
+                    draft.case_rule_version_ids.length +
+                    draft.variables.length +
+                    draft.case_expected_entries.length +
+                    draft.case_assertions.length,
+                )}
+              </summary>
+              <div className="mt-3 space-y-3">
+                {/* Persona Override & Fixture Pickers */}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <FormField label={t.personaOverride} htmlFor="tc-persona">
+                    <Select
+                      id="tc-persona"
+                      aria-label="Case Persona Override"
+                      value={draft.persona_id ?? ""}
+                      onChange={(e) =>
+                        setDraft((prev) => ({ ...prev, persona_id: e.target.value || null }))
+                      }
+                    >
+                      <option value="">
+                        {t.inheritDatasetDefault(
+                          defaultPersona
+                            ? `${defaultPersona.name} · v${defaultPersona.version_number}`
+                            : undefined,
+                        )}
+                      </option>
+                      {personas.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {`${p.name} (${p.persona_key} · v${p.version_number} · ${p.status})`}
+                        </option>
+                      ))}
+                    </Select>
+                  </FormField>
+                  <FormField label={t.fixtureLabel} htmlFor="tc-fixture">
+                    <Select
+                      id="tc-fixture"
+                      aria-label="Case Fixture"
+                      value={draft.fixture_id ?? ""}
+                      onChange={(e) =>
+                        setDraft((prev) => ({ ...prev, fixture_id: e.target.value || null }))
+                      }
+                    >
+                      <option value="">None</option>
+                      {fixtures.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {`${f.name} (${f.fixture_key} · v${f.version_number})`}
+                        </option>
+                      ))}
+                    </Select>
+                    {selectedFixture && (
+                      <p className="mt-1 text-[11px] text-[var(--ve-text-muted)]">
+                        {t.fixtureManualNote}
+                      </p>
+                    )}
+                  </FormField>
+                </div>
+
+                {/* Case-level Rule Versions */}
+                {rules.length > 0 && (
+                  <div className="space-y-1.5 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-2.5">
+                    <span className="text-[11px] font-semibold tracking-wider text-[var(--ve-text-muted)] uppercase">
+                      {t.caseRules}
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {rules.map((r) => {
+                        const checked = draft.case_rule_version_ids.includes(r.id);
+                        return (
+                          <div
+                            key={r.id}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] px-2 py-1 text-xs"
+                          >
+                            <Checkbox
+                              className="items-center"
+                              data-testid={`case-rule-${r.rule_code}-v${r.version_number}`}
+                              checked={checked}
+                              onChange={() =>
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  case_rule_version_ids: toggleRule(
+                                    prev.case_rule_version_ids,
+                                    r.id,
+                                  ),
+                                }))
+                              }
+                              label={
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span className="font-mono text-[11px] font-medium">
+                                    {r.rule_code} v{r.version_number}
+                                  </span>
+                                  <SemanticBadge
+                                    variant="outline"
+                                    tone={r.severity === "critical" ? "fail" : "neutral"}
+                                  >
+                                    {r.severity}
+                                  </SemanticBadge>
+                                </span>
+                              }
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Case Variables, Case Expected & Case Assertions */}
+                <div className="space-y-3 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-3">
+                  <VariableBuilder
+                    label={t.caseVariables}
+                    locale={locale}
+                    entries={draft.variables}
+                    onChange={(variables) => setDraft((prev) => ({ ...prev, variables }))}
+                    onValidityChange={(ok) => setNestedValidity("case_vars", ok)}
+                    placeholderOptions={placeholderOptions}
+                    addButtonTestId="add-case-variable-btn"
+                    testIdPrefix="case-vars"
+                  />
+                  <div className="border-t border-[var(--ve-border-subtle)] pt-3">
+                    <VariableBuilder
+                      label={t.caseExpected}
+                      locale={locale}
+                      entries={draft.case_expected_entries}
+                      onChange={(case_expected_entries) =>
+                        setDraft((prev) => ({ ...prev, case_expected_entries }))
+                      }
+                      onValidityChange={(ok) => setNestedValidity("case_expected", ok)}
+                      allowJsonToggle={false}
+                      addButtonTestId="add-case-expected-btn"
+                      testIdPrefix="case-expected"
+                    />
+                  </div>
+                  <div className="space-y-2 border-t border-[var(--ve-border-subtle)] pt-3">
                     <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-semibold tracking-wider text-[var(--ve-text-muted)] uppercase">
-                        {t.structuredAssertions(turn.assertions.length)}
+                      <span className="text-[11px] font-semibold tracking-wider text-[var(--ve-text-muted)] uppercase">
+                        {t.caseAssertions} ({draft.case_assertions.length})
                       </span>
                       <Button
                         type="button"
                         size="sm"
-                        variant="ghost"
-                        data-testid={`add-assertion-turn-${idx + 1}`}
+                        variant="secondary"
+                        data-testid="add-case-assertion-btn"
                         onClick={() =>
-                          updateTurn(turn.id, {
-                            assertions: [...turn.assertions, createEmptyAssertion()],
-                          })
+                          setDraft((prev) => ({
+                            ...prev,
+                            case_assertions: [...prev.case_assertions, createEmptyAssertion()],
+                          }))
                         }
                       >
                         <Plus className="h-3 w-3" />
@@ -847,44 +937,14 @@ export function CaseBuilderModal({
                       </Button>
                     </div>
                     {renderAssertionList(
-                      turn.assertions,
-                      (assertions) => updateTurn(turn.id, { assertions }),
-                      `turn-${idx + 1}`,
+                      draft.case_assertions,
+                      (case_assertions) => setDraft((prev) => ({ ...prev, case_assertions })),
+                      "case",
                     )}
                   </div>
-
-                  {/* Turn-level Rule Versions */}
-                  {rules.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      <span className="text-[var(--ve-text-muted)]">{t.turnRules}</span>
-                      {rules.map((r) => (
-                        <label
-                          key={r.id}
-                          className="flex cursor-pointer items-center gap-1 rounded border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] px-1.5 py-0.5"
-                        >
-                          <input
-                            type="checkbox"
-                            data-testid={`turn-${idx + 1}-rule-${r.rule_code}-v${r.version_number}`}
-                            checked={turn.turn_rule_version_ids.includes(r.id)}
-                            onChange={() =>
-                              updateTurn(turn.id, {
-                                turn_rule_version_ids: toggleRule(
-                                  turn.turn_rule_version_ids,
-                                  r.id,
-                                ),
-                              })
-                            }
-                          />
-                          <span className="font-mono">
-                            {r.rule_code} v{r.version_number}
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                  )}
                 </div>
-              ))}
-            </div>
+              </div>
+            </details>
           </>
         )}
 

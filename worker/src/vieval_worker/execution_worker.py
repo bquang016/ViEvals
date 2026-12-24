@@ -557,11 +557,13 @@ def execute_turn_job(
         return {"status": "stale_fence_rejected", "turn_execution_id": turn_execution_id}
 
     # 5b. Capability-based fixture teardown with durable skipped/uncertain accounting (M03)
+    # Manual-required / manual-acknowledged fixtures must NEVER invoke automatic teardown.
     if (
         lease.is_last_turn
         and final_outcome in {"completed", "error", "uncertain"}
         and lease.fixture_teardown_spec is not None
         and caps.supports_fixture_hooks
+        and lease.fixture_status not in {"not_required", "manual_required", "manual_acknowledged"}
     ):
         with sf() as db:
             td_admitted, td_admit_err = admit_fixture_hook(db, lease=lease, phase="teardown")
@@ -589,7 +591,7 @@ def execute_turn_job(
                         reason_code=f"FIXTURE_TEARDOWN_UNCERTAIN:{type(exc).__name__}",
                         uncertain=True,
                     )
-        else:
+        elif td_admit_err != "FIXTURE_MANUAL_ONLY":
             logger.warning("Fixture teardown skipped due to budget/fence: %s", td_admit_err)
             with sf() as db:
                 record_fixture_hook_skipped(

@@ -1988,6 +1988,17 @@ def admit_fixture_hook(
     now = now_override or _utcnow()
     if run is None or ledger is None or ce is None or te is None:
         return False, "FIXTURE_ENTITIES_MISSING"
+    if ce.fixture_status in {"not_required", "manual_required", "manual_acknowledged"}:
+        return False, "FIXTURE_MANUAL_ONLY"
+    if phase == "setup" and ce.fixture_status != "setup_pending":
+        return False, "FIXTURE_SETUP_NOT_PENDING"
+    tc = db.get(TestCase, ce.test_case_id)
+    fx = db.get(Fixture, tc.fixture_id) if (tc is not None and tc.fixture_id) else None
+    target_snap = json.loads(run.config_snapshot_json or "{}").get("target_version") or {}
+    caps = AdapterCapabilities.model_validate(target_snap.get("capabilities") or {})
+    fx_cls, _fx_reason = _classify_fixture_admission(fx, caps)
+    if fx_cls != "setup_pending":
+        return False, "FIXTURE_MANUAL_ONLY"
     if phase == "setup":
         exp = _as_utc(te.lease_expires_at)
         if (
@@ -2058,6 +2069,8 @@ def record_fixture_hook_skipped(
     ce = _lock_row(db, CaseExecution, CaseExecution.id, case_execution_id)
     if run is None or ce is None:
         return "not_required"
+    if ce.fixture_status in {"manual_required", "manual_acknowledged"}:
+        return ce.fixture_status
     now = _utcnow()
     if uncertain:
         ce.fixture_status = "fixture_uncertain"

@@ -1,79 +1,71 @@
-# ViEvals Phase 4.1 — Hướng Dẫn Demo & UAT Sản Phẩm (Mock Execution MVP)
+# ViEvals Phase 4.1 — Hướng Dẫn Demo & UAT Cho QA/QC (Bản Đơn Giản Hóa UX)
 
 > **Phạm vi hiện tại (Phase 4.1 — Mock/Offline Only):**
-> - Thực thi **100% Mock / Offline** (`$0`, 0 cuộc gọi ra API thật / cloud thật, **LLM Judge đang TẮT**).
-> - Chưa có tự động chấm điểm Pass/Fail (thuộc Phase 5) và chưa có Trace Collector Langfuse (thuộc Phase 4.2).
-> - Mục tiêu của bản demo này là giúp đội QA/QC tự trải nghiệm trọn vẹn luồng **import Excel -> cấu hình mock chatbot -> chạy 100 cases có nested metadata, multi-turn & `$RESET` -> theo dõi tiến độ -> pause/resume/cancel -> xem phản hồi thực tế và kiểm tra 0 thiếu / 0 trùng kết quả**.
+> - Thực thi **100% Mock / Offline** (`$0`, không gọi API thật hay dữ liệu nội bộ công ty, **LLM Judge đang TẮT**).
+> - Hệ thống hiển thị **trạng thái thực thi** (ví dụ: *Đã nhận phản hồi*, *Lỗi thực thi*, *Bị chặn*), **chưa chấm điểm PASS/FAIL** (thuộc Phase 5) và chưa thu thập trace Langfuse (thuộc Phase 4.2).
+> - Hành trình cốt lõi dành cho QA/QC mới: **Nhập Excel → Kiểm tra & Lưu → Xuất bản phiên bản cố định → Chọn Mock Chatbot → Chạy kiểm thử → Đối chiếu Đầu vào / Kỳ vọng / Phản hồi thực tế**.
 
 ---
 
-## 1. QA/QC Có Thể Làm Gì Trong Phase 4.1?
+## 1. Hướng Dẫn Từng Bước (5 Phút Làm Quen)
 
-1. **Import kịch bản từ Excel (`.xlsx`) không cần viết code:** Chọn đúng sheet, ánh xạ cột, nhập nested metadata (ví dụ thông tin khách hàng, địa chỉ, thiết bị), phân tách hội thoại bằng `$RESET` hoặc nối tiếp nhiều lượt (multi-turn), và publish thành Dataset Version bất biến.
-2. **Tạo Mock Target (chatbot giả lập cục bộ):** Chọn cấu hình `REST` hoặc `Langflow`, chế độ `mock` (`$0`), không cần API key hay dữ liệu thật.
-3. **Chạy Execution Run quy mô 100–1.000 cases:**
-   - Kiểm tra trước bằng **Preflight (0 network)** để biết chính xác số case mở rộng, số turn, giới hạn request tối đa và phát hiện lỗi mapping trước khi chạy.
-   - Theo dõi tiến độ real-time qua **Durable SSE** (tự động chuyển sang polling catch-up nếu mất kết nối mà không mất sự kiện).
-   - Điều khiển linh hoạt: **Pause**, **Resume**, **Cancel**, và **Rerun** (tạo nhánh con mới, giữ nguyên run cũ).
-4. **Kiểm tra bằng chứng từng lượt (Turn & Attempt History):** Xem nội dung phản hồi thực tế, trạng thái `parse_status`, `session_id` (xác minh `$RESET` tách session độc lập), `evidence_provenance` (`raw_wire` / `synthetic` / `unavailable`), và tải dữ liệu phản hồi offline.
+### Bước 1: Mở hệ thống & Chọn Dự án
+1. Đảm bảo PostgreSQL 16, Redis 7, Backend FastAPI, Worker (`python -m vieval_worker.main`) và Frontend Vite đang chạy cục bộ.
+2. Đăng nhập bằng tài khoản cục bộ, chọn ngôn ngữ **Tiếng Việt (VI)** ở góc trên (có thể đổi sang EN bất kỳ lúc nào).
+3. Ở thanh bên trái, chọn một **Dự án (Project)** (hoặc tạo dự án mới ở mục **Projects**).
+
+### Bước 2: Đảm bảo đã có Mock Chatbot (Targets)
+1. Vào mục **Targets** → bấm **Tạo Target** (nếu chưa có):
+   - Đặt tên dễ nhớ (vd: `Mock Chatbot Mẫu`), chọn `REST`, môi trường `test`, URL giả lập cục bộ `http://127.0.0.1:19999/chat`.
+   - Lưu để tạo **Target Version v1**.
+
+### Bước 3: Nhập bộ câu hỏi từ Excel & Xuất bản phiên bản cố định (Datasets)
+1. Vào mục **Datasets** → tạo Dataset mới (hoặc chọn Dataset bản nháp hiện có).
+2. Bấm **Trình nhập dữ liệu**:
+   - **Bước 1:** Tải file mẫu `.xlsx` (nếu cần) hoặc chọn file Excel tổng hợp của bạn.
+   - **Bước 2:** Kiểm tra ánh xạ 5 cột chính (`external_case_key`, `title`, `turn_index`, `input_payload`, `expected_behavior`). Các cột nâng cao được thu gọn sẵn trong mục *Cột nâng cao / tùy chọn*.
+   - **Bước 3:** Xem số dòng hợp lệ / lỗi và bấm **Xác nhận & Lưu các dòng hợp lệ**.
+3. Nếu muốn thêm/sửa từng test case bằng tay: bấm **Thêm Test Case** hoặc **Chỉnh sửa**. Bạn chỉ cần điền **Mã Case**, **Tiêu đề**, **Câu hỏi gửi tới chatbot** và **Hành vi kỳ vọng**; các tùy chọn nâng cao (Biến, Persona, Fixture, Expected Output JSON, Assertions, Rules) được thu gọn gọn gàng bên dưới.
+4. Khi đã kiểm tra xong danh sách câu hỏi, bấm **Xuất bản Snapshot** → **Xác nhận Xuất bản**:
+   - *Ý nghĩa:* Chốt khóa toàn bộ test case thành một phiên bản cố định để lần chạy kiểm thử không bị thay đổi giữa chừng. Muốn sửa sau này, chỉ cần bấm **Bản nháp mới**.
+5. Ngay sau khi xuất bản, bấm nút **Chuyển sang Chạy kiểm thử (Runs) →** ngay trên thanh công cụ.
+
+### Bước 4: Tạo & Chạy kiểm thử với Mock Chatbot (Runs)
+1. Trong mục **Chạy kiểm thử (Runs)**, bấm **Tạo lần chạy mới**.
+2. Điền 4 thông tin cơ bản:
+   - **Tên lần chạy** (vd: `Kiểm thử nhanh bộ câu hỏi mẫu`)
+   - **Chế độ chạy:** giữ mặc định **Chạy Mock Chatbot ($0)**
+   - **Phiên bản Dataset đã xuất bản:** chọn phiên bản vừa chốt ở Bước 3
+   - **Chatbot mục tiêu (Mock Target):** chọn `Mock Chatbot Mẫu — v1`
+   - *(Mục "Tùy chọn nâng cao" như số lần lặp, song song, retry, ngân sách, xác nhận manual fixture được thu gọn sẵn với giá trị mặc định an toàn.)*
+3. Bấm **1. Kiểm tra trước khi chạy (Preflight)** → xác nhận trạng thái **Sẵn sàng chạy** (kiểm tra 0 gọi mạng).
+4. Bấm **2. Tạo & Bắt đầu chạy**.
+
+### Bước 5: Theo dõi tiến độ & Đối chiếu Đầu vào / Kỳ vọng / Phản hồi thực tế
+1. Nhấn vào dòng lần chạy vừa tạo để mở màn hình chi tiết:
+   - Thanh tiến độ và 4 ô đếm (*Lượt đã nhận phản hồi*, *Số Test Case*, *Lỗi / Bị chặn*, *Chưa chắc chắn / Đã hủy*) hiển thị ngay ở đầu trang cùng nhãn **Chưa chấm điểm · Judge tắt**.
+   - Các thông tin kỹ thuật chuyên sâu (Run ID, Snapshot Hash, Phân loại chi phí, Concurrency Peak, Luồng sự kiện bền vững) được thu gọn mặc định trong mục **Chi tiết kỹ thuật & Luồng sự kiện chẩn đoán** — bấm để mở khi cần debug.
+2. Ở cột **Danh sách Test Case đã chạy**, chọn một Test Case bất kỳ.
+3. Ở khung bên phải, đối chiếu trực quan từng lượt hội thoại theo đúng 3 khối rõ ràng:
+   - **Đầu vào đã gửi (Input):** Câu hỏi thực tế đã gửi tới chatbot.
+   - **Kỳ vọng (Expected):** Hành vi kỳ vọng / dữ liệu kỳ vọng đóng băng từ phiên bản Dataset đã chốt. Nếu test case không cấu hình kỳ vọng (hoặc không có dữ liệu kỳ vọng), hệ thống hiển thị trung thực **`Không có dữ liệu kỳ vọng`** (tuyệt đối không tự suy diễn).
+   - **Phản hồi thực tế (Actual Output):** Câu trả lời mock nhận về từ chatbot.
+   - *(Metadata của request, bằng chứng provenance và lịch sử thử gọi nằm trong mục thu gọn **Metadata & Chi tiết kỹ thuật** ngay dưới mỗi lượt.)*
 
 ---
 
-## 2. Giới Hạn Đã Biết (Known Limits — MVP Phase 4.1)
+## 2. Giới Hạn Đã Biết (Phase 4.1 Conditional Acceptance)
 
-- **Chưa có tự động chấm Pass/Fail:** Cột trạng thái trên màn hình Runs thể hiện trạng thái *thực thi* (`completed`, `error`, `blocked`, `uncertain`, `cancelled`), **không phải** điểm đánh giá chất lượng câu trả lời (Phase 5).
-- **Live target bị khóa:** Chọn `run_mode = live` sẽ bị chặn ở Preflight (`LIVE_EXECUTION_LOCKED_P41`).
-- **Fixture nâng cao là nợ kỹ thuật đã ghi nhận (M03):** Các fixture cơ bản không có side-effect nguy hiểm được hỗ trợ tự động. Các fixture yêu cầu *khôi phục tự trị nâng cao* hoặc có side-effect bên ngoài không chắc chắn sẽ bị chặn ở Preflight (`MANUAL_FIXTURE_ACK_REQUIRED`) và yêu cầu QA thực hiện thủ công + tick xác nhận `Manual Fixture Acknowledged`. Nếu vượt cap request, hook sẽ ghi rõ `setup_skipped`/`teardown_skipped` chứ không âm thầm bỏ qua.
+- **Chưa có tự động chấm PASS/FAIL:** Trạng thái `Đã nhận phản hồi` chỉ có nghĩa là chatbot đã trả lời thành công về mặt kỹ thuật, chưa đánh giá đúng/sai nghiệp vụ (Phase 5).
+- **Chế độ Live đang khóa:** Chỉ cho phép chạy `mock` hoặc `offline` (`$0`).
+- **Manual Fixture Safety Guard & Nợ kỹ thuật Fixture:** Khi một case dùng fixture yêu cầu thủ công (`manual_required` hoặc fixture có side-effect/cần recovery nâng cao), hệ thống yêu cầu xác nhận `manual_fixture_acknowledged=true` và **tuyệt đối không tự động gọi hook setup hay teardown** (bảo toàn trạng thái `manual_acknowledged` và không trừ ngân sách request). Khôi phục tự trị nâng cao cho fixture phức tạp là nợ kỹ thuật được phê duyệt cho giai đoạn sau OJT.
 
 ---
 
-## 3. Hướng Dẫn Thực Hành Từng Bước (Demo / UAT)
+## 3. Danh Sách Kiểm Thử Thủ Công (Manual UAT Checklist Cho Người Dùng)
 
-### Bước 1: Khởi động hệ thống cục bộ
-Đảm bảo PostgreSQL 16, Redis 7, Backend FastAPI, Worker (`python -m vieval_worker.main`) và Frontend Vite đang chạy cục bộ, sau đó mở trình duyệt tại `http://127.0.0.1:5178` và đăng nhập bằng tài khoản cục bộ.
-
-### Bước 2: Tạo Project & Mock Chatbot Target
-1. Vào **Projects** -> tạo mới một Project (ví dụ `Demo QA Phase 4.1`).
-2. Vào **Targets** -> bấm **New Target**:
-   - Name: `Mock Chatbot Generic`
-   - Adapter Type: `REST` (hoặc `Langflow`)
-   - Environment: `test`
-   - Endpoint URL: `http://127.0.0.1:19999/chat` (chạy mock cục bộ, không gọi mạng ngoài).
-3. Lưu để tạo **Target Version v1**.
-
-### Bước 3: Import Excel mẫu có Nested Metadata, Multi-turn & `$RESET`
-1. Vào **Datasets** -> tạo mới Dataset (ví dụ `QA 100 Cases Multi-Turn`).
-2. Mở tab **Import / Workbook Prep (P4.0)**:
-   - Tải lên file `.xlsx` mẫu có tối thiểu 100 cases (hoặc tạo nhanh các case nhiều lượt với cột metadata lồng nhau như `{"customer": {"tier": "gold", "geo": {"city": "Hanoi"}}}` và dòng chứa `$RESET` ở lượt muốn mở phiên mới).
-   - Chọn đúng **Sheet**, kiểm tra bản **Preview** để chắc chắn:
-     - Các dòng có `$RESET` tạo hội thoại/phiên mới độc lập (ngay cả khi cùng `user_id`).
-     - Các dòng liền kề không có `$RESET` nối tiếp cùng hội thoại (`Turn 1 -> Turn 2`).
-     - Nested metadata được giữ nguyên cấu trúc.
-   - Bấm **Commit Import**, sau đó bấm **Publish Dataset Version** để đóng băng phiên bản v1 bất biến.
-
-### Bước 4: Chạy Run 100 Cases & Quan Sát Tiến Độ
-1. Vào **Runs** -> bấm **New Run**.
-2. Trên form **No-code**:
-   - Chọn **Dataset Version** vừa publish.
-   - Chọn **Target Version** (`Mock Chatbot Generic v1`).
-   - Chọn **Run Mode**: `mock`.
-   - Cấu hình `Concurrency Limit = 5`, `Max Safe Retries = 2`, `Repeats = 1`.
-3. Bấm **Run Preflight**: kiểm tra `Can Create = true`, `Zero Network Verified = true`, số `Expanded Cases = 100` và `Estimated Max Requests`.
-4. Bấm **Create & Start Run**:
-   - Chọn dòng Run vừa tạo để mở panel chi tiết.
-   - Quan sát thanh tiến độ và mục **Durable Run Event Stream** cập nhật liên tục theo `run_event_seq` (`#1`, `#2`, ... tới `run_finished`).
-
-### Bước 5: Thử Nghiệm Pause / Resume & Cancel (Trên Run Phù Hợp)
-1. **Thử Pause -> Resume:** Tạo một Run 100 cases (hoặc có độ trễ mock), bấm **Pause** khi đang `running`. Xác nhận trạng thái chuyển `paused`, không có turn mới nào được nhận thêm. Sau đó bấm **Resume** -> Run tiếp tục chạy từ checkpoint đến khi `completed` với đủ 100/100 cases.
-2. **Thử Cancel:** Tạo một Run khác, bấm **Cancel** khi đang chạy. Xác nhận trạng thái chuyển `cancelled`, các turn đã hoàn tất trước đó vẫn được giữ nguyên kết quả, các turn đang chờ chuyển `cancelled`, và `completed_turns + cancelled_turns == total_turns` (không còn turn bị kẹt ở trạng thái `running`/`queued`/`retry_wait`).
-
-### Bước 6: Kiểm Tra Phản Hồi Thực Tế & Xác Minh 0 Thiếu / 0 Trùng
-1. Mở Run 100 cases đã `completed`, kiểm tra bảng tóm tắt:
-   - `Completed Cases == Total Cases` (`100 / 100`)
-   - `Completed Turns == Total Turns`
-   - `Error / Blocked / Uncertain / Cancelled == 0`
-2. Bấm vào một case **multi-turn**:
-   - Xác minh Turn 1 có `prior_turns=0`, Turn 2 (không có `$RESET`) có cùng `session_id` và `prior_turns=1`.
-   - Với case có `$RESET` ở Turn 2: xác minh Turn 2 có `session_id` **khác** Turn 1 và `prior_turns=0`, Turn 3 (không `$RESET`) giữ cùng `session_id` với Turn 2 và `prior_turns=1`.
-   - Kiểm tra mục **Response Preview** và **Attempt History** (chỉ 1 attempt thành công duy nhất cho mỗi turn bình thường, 0 trùng lặp).
-3. Kiểm tra `Durable Run Event Stream`: mọi sự kiện tăng dần liên tục từ `#1` đến `last_event_seq` (`run_finished`), tải lại trang (F5) vẫn khôi phục đủ trạng thái từ PostgreSQL.
+- [ ] **UAT-01 (Tiếng Việt nhất quán):** Bật chế độ `VI`, kiểm tra màn hình Datasets → Trình nhập Excel → Chỉnh sửa Case → Xuất bản → Runs → Chi tiết lượt đều hiển thị tiếng Việt rõ ràng; chuyển thử sang `EN` vẫn hoạt động bình thường.
+- [ ] **UAT-02 (Form đơn giản trước, nâng cao sau):** Mở *Thêm Test Case* và *Tạo lần chạy mới* — xác nhận câu hỏi/kỳ vọng và chọn Dataset/Mock Target nằm ngay trên cùng; mục *Tùy chọn nâng cao* thu gọn mặc định, mở ra vẫn dùng được đầy đủ và chuyển qua *JSON nâng cao* không mất dữ liệu.
+- [ ] **UAT-03 (Luồng Excel → Publish → Run):** Nhập 1 file Excel tổng hợp mẫu (có 1 case có `expected_behavior` và 1 case để trống `expected_behavior`), lưu, xuất bản Snapshot, bấm nút *Chuyển sang Chạy kiểm thử (Runs)*, tạo và chạy Mock Run.
+- [ ] **UAT-04 (Đối chiếu Input / Expected / Actual):** Mở kết quả Run vừa chạy, kiểm tra case có kỳ vọng hiển thị đủ 3 khối **Đầu vào đã gửi**, **Kỳ vọng**, **Phản hồi thực tế**; kiểm tra case không có kỳ vọng hiển thị rõ **`Không có dữ liệu kỳ vọng`**; mở mục *Chi tiết kỹ thuật & Luồng sự kiện chẩn đoán* thấy đủ sự kiện và thông số.
+- [ ] **UAT-05 (Pause / Resume / Cancel):** Thử bấm *Tạm dừng* → *Tiếp tục* hoặc *Hủy lần chạy* trên một Run mock nhiều case, xác nhận trạng thái và bộ đếm cập nhật chính xác.

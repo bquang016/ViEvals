@@ -72,7 +72,7 @@ function lifecycleTone(status: string): "pass" | "uncertain" | "neutral" {
  */
 export function DatasetsView() {
   const queryClient = useQueryClient();
-  const { activeProjectId, locale } = useAppStore();
+  const { activeProjectId, locale, openTab } = useAppStore();
   const t = getDatasetsCopy(locale);
   const { pushToast } = useToast();
 
@@ -1048,7 +1048,7 @@ export function DatasetsView() {
                       onClick={() => setPublishConfirmOpen(true)}
                     >
                       <GitBranch className="h-3.5 w-3.5" />
-                      Publish Snapshot
+                      {t.publishSnapshot}
                     </Button>
                   ) : (
                     !activeDataset.current_draft_version_id && (
@@ -1060,9 +1060,26 @@ export function DatasetsView() {
                         disabled={newDraftMutation.isPending}
                       >
                         <Copy className="h-3.5 w-3.5" />
-                        New Draft (Copy-on-Write)
+                        {t.newDraftCow}
                       </Button>
                     )
+                  )}
+                  {activeVersion?.is_immutable && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      data-testid="dataset-next-go-runs"
+                      onClick={() =>
+                        openTab({
+                          id: "runs",
+                          kind: "runs",
+                          titleKey: "navRuns",
+                          closable: true,
+                        })
+                      }
+                    >
+                      {t.goToRunsCta} →
+                    </Button>
                   )}
                   {activeVersion && (
                     <a
@@ -1072,7 +1089,7 @@ export function DatasetsView() {
                       className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] px-2.5 text-xs font-medium text-[var(--ve-text-primary)] hover:bg-[var(--ve-bg-subtle)]"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      Export XLSX
+                      {t.exportXlsx}
                     </a>
                   )}
                 </div>
@@ -1758,12 +1775,12 @@ export function DatasetsView() {
         onOpenChange={(open) => {
           if (!open) setPublishConfirmOpen(false);
         }}
-        title="Publish Immutable Snapshot?"
-        description="Publishing freezes all test cases, turns, variables, default persona, and referenced persona/fixture/rule versions with a canonical SHA-256 hash."
+        title={t.publishConfirmTitle}
+        description={t.publishConfirmDesc}
       >
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={() => setPublishConfirmOpen(false)}>
-            Cancel
+            {t.cancel}
           </Button>
           <Button
             variant="primary"
@@ -1771,7 +1788,7 @@ export function DatasetsView() {
             disabled={publishMutation.isPending}
             onClick={() => publishMutation.mutate()}
           >
-            Confirm Publish
+            {t.confirmPublish}
           </Button>
         </div>
       </ModalDialog>
