@@ -18,6 +18,12 @@ import { apiClient, apiFetch, normalizeApiError } from "../api/client";
 import type { components } from "../api/schema";
 import { buildCanonicalTabId, useAppStore } from "../store/useAppStore";
 import {
+  EvaluationConfigModal,
+  RunEvaluationSummaryBar,
+  TurnEvaluationSection,
+  type RunEvaluationOverview,
+} from "./evaluations/EvaluationPanels";
+import {
   OfflineTraceImportModal,
   TraceConfigModal,
   TurnTraceEvidenceSection,
@@ -191,6 +197,7 @@ export function RunsView({
   const [traceProfileId, setTraceProfileId] = useState("");
   const [traceConfigOpen, setTraceConfigOpen] = useState(false);
   const [offlineTraceOpen, setOfflineTraceOpen] = useState(false);
+  const [evalModalOpen, setEvalModalOpen] = useState(false);
   const [runMode, setRunMode] = useState<"mock" | "offline" | "live">("mock");
   const [concurrencyLimit, setConcurrencyLimit] = useState("5");
   const [requestTimeoutSec, setRequestTimeoutSec] = useState("30");
@@ -362,6 +369,12 @@ export function RunsView({
       if (error || !data) throw normalizeApiError(error);
       return data;
     },
+  });
+
+  const runEvaluationsQuery = useQuery({
+    queryKey: ["run-evaluations", selectedRunId],
+    queryFn: () => apiFetch<RunEvaluationOverview>(`/api/v1/runs/${selectedRunId}/evaluations`),
+    enabled: Boolean(selectedRunId),
   });
 
   const casesQuery = useQuery({
@@ -1206,7 +1219,17 @@ export function RunsView({
                   {formatStatusLabel(runDetail.status, locale)}
                 </SemanticBadge>
                 <SemanticBadge variant="outline" tone="neutral">
-                  {isVi ? "Chưa chấm điểm · Judge tắt" : "Not Evaluated · Judge OFF"}
+                  {runEvaluationsQuery.data?.has_evaluation && runEvaluationsQuery.data.latest_job
+                    ? runEvaluationsQuery.data.latest_job.judge_enabled
+                      ? isVi
+                        ? "Đã chấm điểm · Judge Mock"
+                        : "Evaluated · Mock Judge"
+                      : isVi
+                        ? "Đã chấm điểm · Judge tắt"
+                        : "Evaluated · Judge OFF"
+                    : isVi
+                      ? "Chưa chấm điểm · Judge tắt"
+                      : "Not Evaluated · Judge OFF"}
                 </SemanticBadge>
                 {runTraceSummaryQuery.data && (
                   <SemanticBadge
@@ -1319,6 +1342,14 @@ export function RunsView({
                   <FileUp className="mr-1 h-3 w-3" />
                   {isVi ? "Nhập Trace JSON" : "Import Trace JSON"}
                 </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  data-testid="open-evaluate-run-btn"
+                  onClick={() => setEvalModalOpen(true)}
+                >
+                  {isVi ? "Chấm điểm (Evaluate)" : "Evaluate Run"}
+                </Button>
                 {runDetail.run_mode !== "offline" && (
                   <Button
                     size="sm"
@@ -1341,6 +1372,9 @@ export function RunsView({
                 )}
               </div>
             </div>
+
+            {/* Phase 5 Hybrid Evaluation Summary Bar (PASS / FAIL / NOT_EVALUATED / N/A / Pass Rate) */}
+            <RunEvaluationSummaryBar overview={runEvaluationsQuery.data} locale={locale} />
 
             {/* Compact Single-Line Metrics Strip + Slim Progress Bar (Postman/Linear style — no 4-box KPI bloat) */}
             <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--ve-text-secondary)]">
@@ -1671,6 +1705,14 @@ export function RunsView({
                               queryKey: ["run-case-turns", runDetail.id, selectedCaseId],
                             });
                           }}
+                        />
+
+                        {/* 5. Hybrid Evaluation Result (Phase 5 R12 — strictly separated from Expected & Observed) */}
+                        <TurnEvaluationSection
+                          turnExecutionId={trn.id}
+                          turnIndex={trn.turn_index}
+                          overview={runEvaluationsQuery.data}
+                          locale={locale}
                         />
 
                         {trn.external_verdict_raw && (
@@ -2237,6 +2279,20 @@ export function RunsView({
             void queryClient.invalidateQueries({ queryKey: ["run-trace-summary", selectedRunId] });
             void queryClient.invalidateQueries({ queryKey: ["turn-trace", selectedRunId] });
             void queryClient.invalidateQueries({ queryKey: ["run-case-turns", selectedRunId] });
+          }}
+        />
+      )}
+
+      {/* Phase 5 Hybrid Evaluation Configuration & Trigger Modal */}
+      {selectedRunId && activeProjectId && (
+        <EvaluationConfigModal
+          open={evalModalOpen}
+          onOpenChange={setEvalModalOpen}
+          projectId={activeProjectId}
+          runId={selectedRunId}
+          locale={locale}
+          onEvaluated={() => {
+            void queryClient.invalidateQueries({ queryKey: ["run-evaluations", selectedRunId] });
           }}
         />
       )}

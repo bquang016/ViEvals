@@ -595,3 +595,35 @@
 3. **Giới hạn gói ZIP bằng chứng (ảnh trùng & thiếu raw log/source untracked):** Các ảnh UI chụp lại gần giống nhau ở một số trạng thái và file untracked chưa nằm trong diff patch tại thời điểm đóng gói ZIP đã được chấp nhận làm giới hạn đóng gói không mở vòng remediation live.
 4. **Trace Langfuse không khả dụng trên FoodGo:** FoodGo không bật Langfuse; ViEvals báo `trace_status=not_configured` / `unavailable_not_enabled` (0 call Langfuse/công ty); `/mock/traces` cục bộ chỉ dùng làm bằng chứng bổ trợ.
 5. **Nhãn UI dropdown `live`:** `frontend/src/components/RunsView.tsx` giữ nguyên nhãn `"Chạy Live (Đang khóa an toàn)"` do không sửa UI ngoài phạm vi Phase 4.3.
+
+---
+
+## 28. Phase 5 — Hybrid Evaluation Engine (`VIEVALS-P05-HYBRID-EVALUATION-ENGINE`, `R00–R14`, `P5-AC00–P5-AC08`, `EV01–EV15`, `L01`)
+
+> **Trạng thái:** Triển khai trên `feature/phase-5-hybrid-evaluation` từ baseline sạch `40d6764` (**Pending Independent Acceptance**; `$0` / **0 live cloud calls**; Judge mặc định **OFF**; `VIEVALS_ALLOW_LIMITED_LIVE_EXECUTION` mặc định **False**; chưa merge `dev`/`main`, chưa deploy, chưa archive).
+
+### 28.1. Deterministic Verdict Aggregation Truth Table (`R06`, `R07`, `EV03–EV07`, `MET09`, `L01`)
+
+| Thứ tự ưu tiên | Điều kiện trên tiêu chí (`critical` / `required` / `optional`) | Verdict cấp Turn / Case | Ghi chú |
+| :---: | :--- | :---: | :--- |
+| 0 | `execution_status != "completed"` (`error`, `blocked`, `uncertain`, `cancelled`) | **`NOT_EVALUATED`** | Tách biệt lỗi thực thi khỏi kết quả chấm điểm (`EXECUTION_NOT_COMPLETED`). |
+| 1 | Có ≥ 1 tiêu chí `critical` trả `FAIL` | **`FAIL`** | Critical fail chi phối tuyệt đối, **không bao giờ bị trung bình hóa** (`EV06`). |
+| 2 | Có ≥ 1 tiêu chí `required` trả `FAIL` | **`FAIL`** | Mọi tiêu chí bắt buộc phải đạt (`EV05`). |
+| 3 | Có ≥ 1 tiêu chí `critical`/`required` trả `EVALUATION_ERROR` | **`EVALUATION_ERROR`** | Lỗi regex không an toàn / judge JSON lỗi sau bounded retries (`EV11`). |
+| 4 | Có ≥ 1 tiêu chí `critical`/`required` trả `NOT_EVALUATED` | **`NOT_EVALUATED`** | **`L01`:** Thiếu trace bắt buộc hoặc Judge tắt/không khả dụng → **không bao giờ false `PASS`** (`EV07`). |
+| 5 | Toàn bộ tiêu chí bắt buộc `PASS` (hoặc ≥ 1 tiêu chí áp dụng `PASS`) | **`PASS`** | Tiêu chí `optional` chỉ ghi nhận phân tích, không làm fail/block. |
+| 6 | Toàn bộ tiêu chí là `N/A` hoặc không có tiêu chí áp dụng | **`N/A`** | Loại trừ khỏi mẫu số `Pass Rate = PASS / (PASS + FAIL)` (`MET09`/`RES12`). |
+
+### 28.2. Đối chiếu Tiêu chí Nghiệm thu (`P5-AC00–P5-AC08`)
+
+| AC | Phạm vi | Kiểm chứng thực tế | Trạng thái |
+| :--- | :--- | :--- | :--- |
+| **P5-AC00 (`R00`)** | Closeout P4.3 Conditional Accepted (`84a6920`, `080a89a`), commit riêng 6 file user (`40d6764`, 0 secret), tạo nhánh `feature/phase-5-hybrid-evaluation` | Đã xác minh sạch `git log` & `git status`; 0 live rerun. | Verified (Pending Independent Acceptance) |
+| **P5-AC01 (`R01–R02`)** | Core plugin registry độc lập FastAPI; Exact Match, Contains, Safe Regex (chặn ReDoS), JSONPath, JSON Schema; xử lý text/JSON/malformed/missing | `core/src/vieval_core/evaluation_engine.py`, `core/tests/test_phase5_evaluation_engine.py` + `test_core_isolation.py` (**6/6 passed**). | Verified (Pending Independent Acceptance) |
+| **P5-AC02 (`R03`)** | Tool/Trace evaluator bám chặt P4.2 normalized trace; `L01` phân biệt `NOT_EVALUATED` vs `N/A` cho target không có trace | `test_tool_trace_evidence_and_l01_missing_trace_semantics` + FoodGo Run B (`12/12 NOT_EVALUATED`, `0 PASS`). | Verified (Pending Independent Acceptance) |
+| **P5-AC03 (`R04–R05`)** | Optional Mock LLM Judge qua ProviderProfile allowlist & discovered model; Judge OFF mặc định → `NOT_EVALUATED`; prompt-injection defense (`EV12`), schema validation (`EV10`), majority vote (`EV14`), same-model disclosure (`EV13`) | `test_mock_judge_off_by_default_injection_defense_and_majority_vote` + IT Helpdesk injection case (`IT-03-INJECTION -> FAIL`). | Verified (Pending Independent Acceptance) |
+| **P5-AC04 (`R06–R08`)** | Truth table `critical`/`required`/`optional`, tách execution error, single-turn/multi-turn/conversation `$RESET` isolation | `test_critical_fail_dominance_execution_separation_and_reset_scope` + FoodGo `FG-11` `$RESET` verified. | Verified (Pending Independent Acceptance) |
+| **P5-AC05 (`R09–R10`)** | Forward migration `0009_phase5_hybrid_evaluation`, durable Dramatiq `EVALUATION_QUEUE` worker, idempotency, Redis `FLUSHALL` recovery, immutable history, 0 chatbot replay | PG16 fresh `0001→0009` (43 bảng) & populated `0008→0009` (39/39 bảng cũ khớp SHA-256), real Dramatiq worker (`PID=19680`), Redis `FLUSHALL` recovered, `TurnAttempt` unchanged (15→15). | Verified (Pending Independent Acceptance) |
+| **P5-AC06 (`R11–R12`)** | No-code Vietnamese UI (`EvaluationPanels.tsx` + `RunsView.tsx`) 100% UI Kit & `--ve-*`, lossless JSON toggle, hiển thị `PASS`/`FAIL`/`NOT_EVALUATED`/`Pass Rate`/Judge OFF | `tsc` 0, ESLint 0, Vite build pass, Vitest **36/36**, Playwright `msedge` (`has_eval_summary=true`, `has_pass_rate=true`, `modal_opened=true`, 2 screenshots). | Verified (Pending Independent Acceptance) |
+| **P5-AC07 (`R13`)** | Đánh giá offline FoodGo (12 cases/15 turns, 0 replay) + IT Helpdesk synthetic (4 cases: 1 PASS, 2 FAIL, 1 NOT_EVALUATED) + 100/1.000 offline stress | FoodGo Run A/B/C pass; Stress 100 (`0.523s`, 90/10) & Stress 1.000 (`1.029s`, 900/100, 0 replay). | Verified (Pending Independent Acceptance) |
+| **P5-AC08 (`R14`)** | Ruff 0, mypy 0, Pytest/Vitest/Playwright/PG16/Redis/Dramatiq raw logs, source diff từ `40d6764`, SHA manifest, Git state, `$0` / 0 live calls | `ViEvals_Phase5_Hybrid_Eval_Evidence.zip` (ngoài repo). | Verified (Pending Independent Acceptance) |

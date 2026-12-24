@@ -203,6 +203,9 @@ def dispatch_outbox_to_dramatiq(queue_name: str, payload: dict[str, Any]) -> Non
             payload.get("trace_job_epoch"),
         )
         return
+    if queue_name == EVALUATION_QUEUE and payload.get("kind") == "evaluate_run":
+        run_evaluation_job.send(str(payload["evaluation_job_id"]))
+        return
     raise ValueError(f"Unsupported outbox queue/kind: {queue_name}/{payload.get('kind')}")
 
 
@@ -244,3 +247,20 @@ def run_trace_collection_job(
             ),
             delay=int(res.get("delay_ms", 250)),
         )
+
+
+@dramatiq.actor(queue_name=EVALUATION_QUEUE, max_retries=0)
+def run_evaluation_job(evaluation_job_id: str) -> None:
+    """Phase 5 Dramatiq actor for durable hybrid evaluation (zero target/chatbot replay)."""
+    configure_structured_logging()
+    from vieval_backend.evaluation_service import execute_evaluation_job_sync
+    from vieval_worker.execution_worker import default_worker_id
+
+    sf = _get_session_factory()
+    with sf() as db:
+        res = execute_evaluation_job_sync(
+            db,
+            evaluation_job_id=evaluation_job_id,
+            worker_id=default_worker_id(),
+        )
+    logger.info("Finished evaluation job %s -> %s", evaluation_job_id, res.get("status"))

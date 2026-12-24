@@ -1266,3 +1266,122 @@ class TurnTraceEvidence(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False
     )
+
+
+class EvaluatorProfile(Base):
+    """Project-scoped versioned evaluator/rubric profile (Phase 5 R01, R05, EV09)."""
+
+    __tablename__ = "evaluator_profiles"
+    __table_args__ = (
+        UniqueConstraint("project_id", "name", "version_number", name="uq_evaluator_profile_ver"),
+        Index("idx_evaluator_profiles_project", "project_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    judge_enabled_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    config_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    config_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class EvaluationJob(Base):
+    """Durable background evaluation job separated from target execution (Phase 5 R09, R10)."""
+
+    __tablename__ = "evaluation_jobs"
+    __table_args__ = (
+        UniqueConstraint("run_id", "evaluation_attempt_no", name="uq_eval_job_run_attempt"),
+        Index("idx_eval_jobs_run_current", "run_id", "is_current"),
+        Index("idx_eval_jobs_status", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("runs.id", ondelete="CASCADE"), nullable=False
+    )
+    evaluator_profile_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("evaluator_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    evaluation_attempt_no: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    is_current: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="queued", nullable=False)
+    frozen_config_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    config_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    judge_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    judge_provider_profile_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    judge_model_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    same_model_disclosure: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    lease_owner: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    lease_epoch: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    summary_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class EvaluationResult(Base):
+    """Immutable per-criterion / turn / case / conversation evaluation evidence (Phase 5 R10)."""
+
+    __tablename__ = "evaluation_results"
+    __table_args__ = (
+        Index("idx_eval_results_job_scope", "evaluation_job_id", "scope"),
+        Index("idx_eval_results_run_turn", "run_id", "turn_execution_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    evaluation_job_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("evaluation_jobs.id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("runs.id", ondelete="CASCADE"), nullable=False
+    )
+    case_execution_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("case_executions.id", ondelete="CASCADE"), nullable=True
+    )
+    turn_execution_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("turn_executions.id", ondelete="CASCADE"), nullable=True
+    )
+    scope: Mapped[str] = mapped_column(String(32), nullable=False)
+    criterion_code: Mapped[str] = mapped_column(String(120), nullable=False)
+    evaluator_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    evaluator_version: Mapped[str] = mapped_column(String(32), default="1.0.0", nullable=False)
+    requirement_level: Mapped[str] = mapped_column(String(32), default="required", nullable=False)
+    verdict: Mapped[str] = mapped_column(String(32), nullable=False)
+    numeric_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    categorical_label: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    reason_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    evidence_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    provenance_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )

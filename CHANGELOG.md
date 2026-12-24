@@ -2,6 +2,14 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 5 — Hybrid Evaluation Engine & Optional Mock Judge (`R00–R14`, `P5-AC00–P5-AC08`, `EV01–EV15`, `L01`)] - 2026-12-24 (`feature/phase-5-hybrid-evaluation`)
+
+### Added (`VIEVALS-P05-HYBRID-EVALUATION-ENGINE` — Pending Independent Acceptance)
+- **Core Hybrid Evaluation Engine (`core/src/vieval_core/evaluation_engine.py`):** Độc lập FastAPI/SQLAlchemy (`test_core_isolation.py` pass); `EvaluatorRegistry` hỗ trợ Exact Match, Contains, Safe Regex (chặn ReDoS), JSONPath, JSON Schema, Tool/Trace Evidence (bám chặt P4.2 normalized trace, `L01` trả `NOT_EVALUATED` khi thiếu trace bắt buộc), Conversation `$RESET` isolation, và `MockLlmJudgeEvaluator` (mặc định **OFF**, `LIVE_JUDGE_LOCKED_P5=True`, JSON Schema validation, prompt-injection defense `EV12`, majority vote `EV14`, same-model disclosure `EV13`); bảng chân trị tổng hợp turn → case → run với critical-fail dominance và `Pass Rate = PASS / (PASS + FAIL)` (`MET09`).
+- **Database Migration `0009` & Durable Evaluation Worker (`0009_phase5_hybrid_evaluation.py`, `evaluation_service.py`, `routers/evaluations.py`, `actors.py`, `main.py`):** 3 bảng forward-only (`evaluator_profiles`, `evaluation_jobs`, `evaluation_results`), REST `/api/v1` CRUD/templates/dry-test/evaluate/overview, Dramatiq `EVALUATION_QUEUE` worker với lease fencing, idempotency, autonomous reconciler phục hồi sau Redis `FLUSHALL`, lịch sử bất biến và **0 chatbot replay**.
+- **No-Code Evaluation UI (`EvaluationPanels.tsx`, `RunsView.tsx`):** 100% UI Kit & `--ve-*` tokens: `EvaluationConfigModal` (template tiếng Việt, danh sách tiêu chí no-code, toggle Judge OFF mặc định, chế độ JSON lossless), `RunEvaluationSummaryBar` (`PASS`/`FAIL`/`NOT_EVAL`/`N/A`/`ERR`/`Pass Rate`), và `TurnEvaluationSection` tách biệt khỏi Input/Expected/Observed/Trace.
+- **Verification (`$0` / 0 live calls):** PG16 fresh `0001→0009` (43 bảng) & populated `0008→0009` (39/39 bảng cũ khớp SHA-256), real Dramatiq worker (`PID=19680`), đánh giá offline FoodGo (12 cases/15 turns), IT Helpdesk synthetic (PASS/FAIL/malformed/injection/exec-error), Redis `FLUSHALL` recovery, stress 100 cases (`0.523s`) & 1.000 cases (`1.029s`), Playwright `msedge` UI, Ruff/mypy/Pytest/tsc/ESLint/Vitest/Vite build đều pass.
+
 ## [Phase 4.3 — Controlled FoodGo Live E2E & Limited Live Execution Opt-in (`R01–R09`, `P43-AC01–P43-AC05`)] - 2026-12-24 (`feature/phase-4.2-trace-collection`)
 
 ### Added & Verified (`VIEVALS-P04.3-FOODGO-LIVE-E2E` — Conditional Accepted)

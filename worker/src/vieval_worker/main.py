@@ -35,12 +35,23 @@ def start_reconciler_thread(
                         dispatch_fn=dispatch_outbox_to_dramatiq,
                         stale_queued_after_sec=interval_sec,
                     )
+                    from vieval_backend.evaluation_service import reconcile_evaluation_jobs
+
+                    with sf() as eval_db:
+                        eval_reconciled = reconcile_evaluation_jobs(
+                            eval_db, dispatch_fn=dispatch_outbox_to_dramatiq
+                        )
                     if (
                         res.get("recovered", 0) > 0
                         or res.get("reconciled_turns", 0) > 0
                         or res.get("outbox_published", 0) > 0
+                        or eval_reconciled > 0
                     ):
-                        logger.info("Autonomous reconciler tick: %s", res)
+                        logger.info(
+                            "Autonomous reconciler tick: %s eval_reconciled=%s",
+                            res,
+                            eval_reconciled,
+                        )
                 except Exception as exc:
                     logger.warning("Autonomous reconciler tick deferred: %s", type(exc).__name__)
         finally:
