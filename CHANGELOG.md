@@ -4,7 +4,7 @@ Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals
 
 ## [Phase 4.3 — Controlled FoodGo Live E2E & Limited Live Execution Opt-in (`R01–R09`, `P43-AC01–P43-AC05`)] - 2026-12-24 (`feature/phase-4.2-trace-collection`)
 
-### Added & Verified (`VIEVALS-P04.3-FOODGO-LIVE-E2E` — Independently Accepted)
+### Added & Verified (`VIEVALS-P04.3-FOODGO-LIVE-E2E` — Conditional Accepted)
 - **Narrowly Scoped Limited Live Execution Opt-in (Default OFF):**
   - `backend/src/vieval_backend/config.py`: Bổ sung cờ opt-in fail-closed `VIEVALS_ALLOW_LIMITED_LIVE_EXECUTION` (mặc định **`False`**, giữ nguyên khóa live mặc định và bảo toàn toàn bộ test `$0`).
   - `backend/src/vieval_backend/execution_service.py`: Chỉ cho phép `run_mode="live"` khi `VIEVALS_ALLOW_LIMITED_LIVE_EXECUTION=true` **và** có giới hạn cứng `policy.max_requests` (`LIVE_MAX_REQUESTS_REQUIRED`), giữ nguyên yêu cầu `unknown_cost_opt_in` & `NetworkPolicy`.

@@ -579,7 +579,7 @@
 
 ## 27. Phase 4.3 — Controlled FoodGo Live E2E (`VIEVALS-P04.3-FOODGO-LIVE-E2E`, `R01–R09`, `P43-AC01–P43-AC05`)
 
-> **Quyết định Independent Acceptance:** **ACCEPTED** (2026-12-24) trên baseline `adc3a73271aba8e49ba58c1e598fd33b4622220d` (`feature/phase-4.2-trace-collection`). Giữ nguyên Limited Live Execution **mặc định tắt** (`VIEVALS_ALLOW_LIMITED_LIVE_EXECUTION=False`), Judge **OFF**, Langfuse live **OFF** (0 call), không hardcode FoodGo vào mã nguồn sản phẩm, bảo toàn 6 pre-existing dirty files; chưa merge `dev`/`main`, chưa deploy, chưa archive.
+> **Quyết định Independent Acceptance:** **CONDITIONAL ACCEPTED** (2026-12-24) trên baseline `adc3a73271aba8e49ba58c1e598fd33b4622220d` (`feature/phase-4.2-trace-collection`). Giữ nguyên Limited Live Execution **mặc định tắt** (`VIEVALS_ALLOW_LIMITED_LIVE_EXECUTION=False`), Judge **OFF**, Langfuse live **OFF** (0 call), không hardcode FoodGo vào mã nguồn sản phẩm; chưa merge `dev`/`main`, chưa deploy, chưa archive.
 
 | Tiêu chí | Phạm vi & Xác minh thực tế | Bằng chứng | Trạng thái |
 | :--- | :--- | :--- | :--- |
@@ -589,7 +589,9 @@
 | **P43-AC04 (`R04`, `R05`, `R09`)** | Đếm trung thực mọi outbound live call tích lũy qua 2 lần chạy (Run 1: 15 lượt hoàn tất + Run 2: 15 lượt thu đủ JSON): tổng **30 outbound calls** (24 LLM-bearing + 6 guardrail skip LLM), **0 retry**, **0 Langfuse call**, **0 lộ secret**. Actual token/cost = `unknown`; trần ước tính xấu nhất tích lũy = `$0.7584` (24 LLM turns) / `$0.9480` (30 turns) **≤ `$1.00`**. | `PHASE_43_FOODGO_LIVE_E2E_REPORT.md`, `phase43_foodgo_live_e2e_evidence.json`. | **Accepted** |
 | **P43-AC05 (`R09`)** | Ruff **0 lỗi**, mypy **0 lỗi**, Pytest **3/3** P4.3 + **8/8** P4.2 + **14/14** P4.1; bộ bằng chứng sanitized ngoài repo (`ViEvals_Phase43_FoodGo_Live_E2E_Evidence.zip`, 13 files, SHA-256 `ccffe64167fce5a688863e4f2732d5e1afd2d8f319ea5ef072b5a17d90635614`). | `ViEvals_Phase43_FoodGo_Live_E2E_Evidence.zip` (ngoài repo). | **Accepted** |
 
-### 27.1. Known Limitations (Phase 4.3)
-1. **Token/Cost từ FoodGo là `unknown`:** FoodGo không trả về `usage`/token/cost từ gateway nên ViEvals không áp hard cap USD theo token thực tế mà giới hạn bằng `max_requests` + ước tính trần xấu nhất thận trọng trước khi chạy.
-2. **Trace Langfuse không khả dụng trên FoodGo:** FoodGo không bật Langfuse; ViEvals báo `trace_status=not_configured` / `unavailable_not_enabled` (0 call Langfuse/công ty); `/mock/traces` cục bộ chỉ dùng làm bằng chứng bổ trợ.
-3. **Nhãn UI dropdown `live`:** `frontend/src/components/RunsView.tsx` giữ nguyên nhãn `"Chạy Live (Đang khóa an toàn)"` do không sửa UI ngoài phạm vi Phase 4.3.
+### 27.1. Known Limitations (Phase 4.3 — Accepted without Live Remediation)
+1. **Token/Cost thực tế từ FoodGo là `unknown` & ước tính không phải hard USD proof:** FoodGo không trả về `usage`/token/cost từ gateway; trần ước tính thận trọng (`$0.7584` / `$0.9480 <= $1.00`) chỉ là ước lượng cận trên dựa trên bảng giá Flash, không phải bằng chứng hard USD billing từ provider.
+2. **Chênh lệch 30 requests tích lũy báo cáo vs 15 lượt trong JSON evidence:** Run 1 (15 lượt) gặp lỗi đọc thuộc tính DB sau khi hoàn tất nên chỉ Run 2 (15 lượt) xuất đầy đủ vào `phase43_foodgo_live_e2e_evidence.json`; tổng 30 requests được ghi nhận trung thực trong báo cáo và chấp nhận không chạy lại live.
+3. **Giới hạn gói ZIP bằng chứng (ảnh trùng & thiếu raw log/source untracked):** Các ảnh UI chụp lại gần giống nhau ở một số trạng thái và file untracked chưa nằm trong diff patch tại thời điểm đóng gói ZIP đã được chấp nhận làm giới hạn đóng gói không mở vòng remediation live.
+4. **Trace Langfuse không khả dụng trên FoodGo:** FoodGo không bật Langfuse; ViEvals báo `trace_status=not_configured` / `unavailable_not_enabled` (0 call Langfuse/công ty); `/mock/traces` cục bộ chỉ dùng làm bằng chứng bổ trợ.
+5. **Nhãn UI dropdown `live`:** `frontend/src/components/RunsView.tsx` giữ nguyên nhãn `"Chạy Live (Đang khóa an toàn)"` do không sửa UI ngoài phạm vi Phase 4.3.
