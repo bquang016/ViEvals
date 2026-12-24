@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from vieval_backend.config import Settings, get_settings
 from vieval_backend.db import build_engine, build_session_factory
+from vieval_backend.errors import AppError
 from vieval_backend.execution_service import (
     ClaimedTurnLease,
     LifecycleAdmissionBlockedError,
@@ -36,6 +37,7 @@ from vieval_backend.execution_service import (
     relay_outbox_events,
     sweep_stale_leases,
 )
+from vieval_backend.target_security import resolve_scoped_target_secret
 from vieval_core.artifacts import LocalFilesystemArtifactStore
 from vieval_core.capabilities import AdapterCapabilities
 from vieval_core.execution_engine import (
@@ -45,7 +47,8 @@ from vieval_core.execution_engine import (
     parse_raw_response_payload,
 )
 from vieval_core.interfaces import TargetInvocationResult
-from vieval_core.network_guard import NetworkPolicy
+from vieval_core.network_guard import NetworkPolicy, NetworkPolicyError
+from vieval_core.secrets import AesGcmSecretStore, SecretStoreError
 from vieval_core.target_adapters import (
     LangflowTargetAdapter,
     LangflowTargetConfig,
@@ -109,6 +112,7 @@ def _invoke_target_for_lease(
     lease: ClaimedTurnLease,
     settings: Settings,
     synthetic_executor: SyntheticTargetExecutor,
+    session_factory: sessionmaker[Session] | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> tuple[TargetInvocationResult, bytes, bytes, dict[str, Any]]:
     """Invoke target safely with truthful evidence provenance (M02, M04)."""
@@ -128,7 +132,11 @@ def _invoke_target_for_lease(
         "utf-8"
     )
 
-    if lease.run_mode == "live" and LIVE_EXECUTION_LOCKED_P41:
+    if (
+        lease.run_mode == "live"
+        and LIVE_EXECUTION_LOCKED_P41
+        and not settings.allow_limited_live_execution
+    ):
         return (
             TargetInvocationResult(
                 status_code=None,
@@ -159,24 +167,100 @@ def _invoke_target_for_lease(
     )
 
     use_http_mock = bool(target_cfg.get("use_http_mock", False)) or http_client is not None
-    if use_http_mock and lease.run_mode == "mock":
+    use_limited_live = lease.run_mode == "live" and settings.allow_limited_live_execution
+    if (use_http_mock and lease.run_mode == "mock") or use_limited_live:
         policy = NetworkPolicy(
-            allow_external_cloud=False,
+            allow_external_cloud=settings.allow_external_cloud if use_limited_live else False,
             allowed_origins=list(settings.allowed_local_origins_list),
         )
-        if adapter_type == "langflow":
-            lf_cfg = LangflowTargetConfig.model_validate(target_cfg)
-            adapter: RestTargetAdapter | LangflowTargetAdapter = LangflowTargetAdapter(
-                config=lf_cfg,
-                policy=policy,
-                client=http_client,
-            )
-        else:
-            rest_cfg = RestTargetConfig.model_validate(target_cfg)
-            adapter = RestTargetAdapter(
-                config=rest_cfg,
-                policy=policy,
-                client=http_client,
+        secret_value: str | None = None
+        auth_type = str(target_cfg.get("auth_type", "none"))
+        secret_ref_id = target_snap.get("secret_ref_id")
+        if (use_limited_live or secret_ref_id) and auth_type != "none":
+            if session_factory is None:
+                return (
+                    TargetInvocationResult(
+                        status_code=None,
+                        error_code="TARGET_SECRET_RESOLUTION_FAILED",
+                        error_message="Worker session factory unavailable for secret resolution.",
+                    ),
+                    normalized_request_bytes,
+                    b"",
+                    {
+                        "request_provenance": "normalized_reconstructed",
+                        "response_provenance": "unavailable",
+                        "raw_wire_request_available": False,
+                        "raw_wire_response_available": False,
+                    },
+                )
+            try:
+                secret_store = AesGcmSecretStore(
+                    active_key_b64=settings.master_key,
+                    active_key_version=settings.master_key_version,
+                    legacy_keys_b64=settings.legacy_master_keys_map,
+                    allowed_env_refs=settings.allowed_env_secret_refs_set,
+                )
+                with session_factory() as sec_db:
+                    secret_value = resolve_scoped_target_secret(
+                        sec_db,
+                        project_id=lease.project_id,
+                        secret_ref_id=str(secret_ref_id) if secret_ref_id else None,
+                        auth_type=auth_type,
+                        secret_store=secret_store,
+                    )
+            except (AppError, SecretStoreError) as exc:
+                err_code = (
+                    exc.code if isinstance(exc, AppError) else "TARGET_SECRET_RESOLUTION_FAILED"
+                )
+                err_msg = exc.message if isinstance(exc, AppError) else str(exc)
+                return (
+                    TargetInvocationResult(
+                        status_code=None,
+                        error_code=err_code,
+                        error_message=err_msg,
+                    ),
+                    normalized_request_bytes,
+                    b"",
+                    {
+                        "request_provenance": "normalized_reconstructed",
+                        "response_provenance": "unavailable",
+                        "raw_wire_request_available": False,
+                        "raw_wire_response_available": False,
+                    },
+                )
+
+        try:
+            if adapter_type == "langflow":
+                lf_cfg = LangflowTargetConfig.model_validate(target_cfg)
+                adapter: RestTargetAdapter | LangflowTargetAdapter = LangflowTargetAdapter(
+                    config=lf_cfg,
+                    policy=policy,
+                    secret_value=secret_value,
+                    client=http_client,
+                )
+            else:
+                rest_cfg = RestTargetConfig.model_validate(target_cfg)
+                adapter = RestTargetAdapter(
+                    config=rest_cfg,
+                    policy=policy,
+                    secret_value=secret_value,
+                    client=http_client,
+                )
+        except NetworkPolicyError as exc:
+            return (
+                TargetInvocationResult(
+                    status_code=None,
+                    error_code="NETWORK_POLICY_BLOCKED",
+                    error_message=str(exc),
+                ),
+                normalized_request_bytes,
+                b"",
+                {
+                    "request_provenance": "normalized_reconstructed",
+                    "response_provenance": "unavailable",
+                    "raw_wire_request_available": False,
+                    "raw_wire_response_available": False,
+                },
             )
 
         res = asyncio.run(
@@ -447,6 +531,7 @@ def execute_turn_job(
             lease=lease,
             settings=cfg,
             synthetic_executor=syn,
+            session_factory=sf,
             http_client=http_client,
         )
     finally:

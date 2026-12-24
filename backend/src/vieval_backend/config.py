@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     allowed_mock_endpoints: str = ""  # Fail-closed allowlist for Phase 1 mock HTTP targets (F01)
     allow_external_cloud: bool = False  # Phase 2 $0 local-first guard (DR04-C, P2-AC33)
     allowed_local_origins: str = ""  # Explicit authorized local/internal origins (P2.7, DR04-B)
+    # Opt-in fail-closed gate for bounded live target runs (P4.3)
+    allow_limited_live_execution: bool = False
 
     @property
     def allowed_origins_list(self) -> list[str]:

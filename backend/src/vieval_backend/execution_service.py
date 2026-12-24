@@ -18,6 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from vieval_backend.audit import record_audit_event
+from vieval_backend.config import get_settings
 from vieval_backend.errors import AppError
 from vieval_backend.models import (
     ArtifactRef,
@@ -494,15 +495,26 @@ def run_preflight(
     warnings: list[dict[str, str]] = []
 
     if run_mode == "live" and LIVE_EXECUTION_LOCKED_P41:
-        blocking_issues.append(
-            {
-                "code": "LIVE_EXECUTION_LOCKED_P41",
-                "message": (
-                    "Live target execution is locked in Phase 4.1 (mock and offline modes only; "
-                    "DR-04 live budget pending)."
-                ),
-            }
-        )
+        if not get_settings().allow_limited_live_execution:
+            blocking_issues.append(
+                {
+                    "code": "LIVE_EXECUTION_LOCKED_P41",
+                    "message": (
+                        "Live target execution is locked in Phase 4.1 (mock and offline "
+                        "modes only; DR-04 live budget pending)."
+                    ),
+                }
+            )
+        elif policy.max_requests is None:
+            blocking_issues.append(
+                {
+                    "code": "LIVE_MAX_REQUESTS_REQUIRED",
+                    "message": (
+                        "Limited live execution requires an explicit max_requests hard cap "
+                        "to bound outbound calls."
+                    ),
+                }
+            )
 
     dv = db.get(DatasetVersion, dataset_version_id)
     if dv is None:
@@ -901,11 +913,18 @@ def create_run_from_preflight(
 ) -> Run:
     """Create an immutable Run + expanded Case/Turn executions + Budget Ledger (+ atomic Outbox)."""
     if run_mode == "live" and LIVE_EXECUTION_LOCKED_P41:
-        raise AppError(
-            status_code=400,
-            code="LIVE_EXECUTION_LOCKED_P41",
-            message="Live execution is locked in Phase 4.1.",
-        )
+        if not get_settings().allow_limited_live_execution:
+            raise AppError(
+                status_code=400,
+                code="LIVE_EXECUTION_LOCKED_P41",
+                message="Live execution is locked in Phase 4.1.",
+            )
+        if policy.max_requests is None:
+            raise AppError(
+                status_code=400,
+                code="LIVE_MAX_REQUESTS_REQUIRED",
+                message="Limited live execution requires an explicit max_requests hard cap.",
+            )
 
     token_row = _lock_row(db, PreflightToken, PreflightToken.id, preflight_token)
     if token_row is None or token_row.project_id != project_id:

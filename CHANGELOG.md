@@ -2,6 +2,20 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 4.3 — Controlled FoodGo Live E2E & Limited Live Execution Opt-in (`R01–R09`, `P43-AC01–P43-AC05`)] - 2026-12-24 (`feature/phase-4.2-trace-collection`)
+
+### Added & Verified (`VIEVALS-P04.3-FOODGO-LIVE-E2E` — Independently Accepted)
+- **Narrowly Scoped Limited Live Execution Opt-in (Default OFF):**
+  - `backend/src/vieval_backend/config.py`: Bổ sung cờ opt-in fail-closed `VIEVALS_ALLOW_LIMITED_LIVE_EXECUTION` (mặc định **`False`**, giữ nguyên khóa live mặc định và bảo toàn toàn bộ test `$0`).
+  - `backend/src/vieval_backend/execution_service.py`: Chỉ cho phép `run_mode="live"` khi `VIEVALS_ALLOW_LIMITED_LIVE_EXECUTION=true` **và** có giới hạn cứng `policy.max_requests` (`LIVE_MAX_REQUESTS_REQUIRED`), giữ nguyên yêu cầu `unknown_cost_opt_in` & `NetworkPolicy`.
+  - `worker/src/vieval_worker/execution_worker.py`: Thêm nhánh live HTTP dispatch cho `LangflowTargetAdapter`/`RestTargetAdapter`, resolve `secret_ref_id` qua `AesGcmSecretStore` (`resolve_scoped_target_secret`) và chặn SSRF/origin ngoài allowlist (`NETWORK_POLICY_BLOCKED`). Không hardcode FoodGo vào mã nguồn sản phẩm.
+- **Controlled FoodGo Live E2E Verification (`<= $1.00`, Judge OFF, Langfuse OFF):**
+  - Offline dry-run 12 case / 15 lượt (`$0`, 0 live call) và chứng minh hard stop-condition (`max_requests=2` → `2 completed / 13 blocked`).
+  - Thực thi qua **PG16 + Redis 7 + Real Dramatiq OS Worker (`PID=37592`)** với `LangflowTargetAdapter` → FoodGo Langflow 1.14.1 (`:7860`) → FoodGo Mock Tools (`:8000`) + Gemini (`gemini-3.5-flash`): **12/12 case, 15/15 lượt `completed`**, 0 lỗi, 0 retry, xác minh `FG-10` multi-turn continuity, `FG-11` `$RESET` session isolation, `FG-07..09` guardrails (~184–221ms, skip LLM), `FG-12` 422 error handling, idempotent 1 attempt/turn.
+  - Tổng tích lũy 2 lần chạy có kiểm soát: 30 outbound calls (24 LLM-bearing + 6 guardrail skip LLM), 0 retry, actual token/cost = `unknown`, trần ước tính xấu nhất = `$0.7584` (24 LLM turns) / `$0.9480` (30 turns) **≤ `$1.00`**.
+  - Xác minh UI ViEvals thực tế bằng Playwright (`msedge`, `$0`) kèm 4 ảnh chụp màn hình; Quality Gates: Ruff 0 lỗi, mypy 0 lỗi, Pytest 3/3 P4.3 + 8/8 P4.2 + 14/14 P4.1 passed.
+- **Known Limitations:** Token/cost thực tế từ FoodGo là `unknown` (ràng buộc bằng `max_requests` + trần ước tính); Langfuse không bật trên FoodGo (`not_configured` / `unavailable_not_enabled`); nhãn UI dropdown `live` trong `RunsView.tsx` giữ nguyên ngoài phạm vi Phase 4.3.
+
 ## [Phase 4.2 Trace Integration & Evidence Collection (`R01–R12`, `TC01–TC14`)] - 2026-12-24 (`feature/phase-4.2-trace-collection`)
 
 ### Added (`VIEVALS-P04.2`)
