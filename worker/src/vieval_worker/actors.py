@@ -25,7 +25,7 @@ from vieval_core.mock_adapters import (
     decide_mock_retry_action,
 )
 from vieval_worker.broker import EVALUATION_QUEUE, EXECUTION_QUEUE
-from vieval_worker.execution_worker import execute_turn_job
+from vieval_worker.execution_worker import execute_trace_collection_job, execute_turn_job
 
 logger = logging.getLogger("vieval_worker.actors")
 
@@ -190,9 +190,17 @@ def run_mock_evaluation_job(job_id: str) -> None:
 
 
 def dispatch_outbox_to_dramatiq(queue_name: str, payload: dict[str, Any]) -> None:
-    """Dispatch an OutboxEvent payload to the corresponding Dramatiq Redis actor (P4.1 L02)."""
+    """Dispatch an OutboxEvent payload to the corresponding Dramatiq Redis actor (P4.1/P4.2)."""
     if queue_name == EXECUTION_QUEUE and payload.get("kind") == "execute_turn":
         run_turn_execution_job.send(str(payload["turn_execution_id"]))
+        return
+    if queue_name == EXECUTION_QUEUE and payload.get("kind") == "collect_trace":
+        run_trace_collection_job.send(
+            str(payload["turn_execution_id"]),
+            int(payload.get("poll_attempt", 1)),
+            payload.get("connector_override_id"),
+            payload.get("profile_override_id"),
+        )
         return
     raise ValueError(f"Unsupported outbox queue/kind: {queue_name}/{payload.get('kind')}")
 
@@ -205,3 +213,30 @@ def run_turn_execution_job(turn_execution_id: str) -> None:
     if res.get("status") == "saturated":
         # Bounded jittered delayed re-admission directly on the Dramatiq actor (R01, IA410-01)
         run_turn_execution_job.send_with_options(args=(turn_execution_id,), delay=150)
+
+
+@dramatiq.actor(queue_name=EXECUTION_QUEUE, max_retries=0)
+def run_trace_collection_job(
+    turn_execution_id: str,
+    poll_attempt: int = 1,
+    connector_override_id: str | None = None,
+    profile_override_id: str | None = None,
+) -> None:
+    """Phase 4.2 Dramatiq actor for bounded async trace polling & re-fetch (no target replay)."""
+    configure_structured_logging()
+    res = execute_trace_collection_job(
+        turn_execution_id,
+        poll_attempt=poll_attempt,
+        connector_override_id=connector_override_id,
+        profile_override_id=profile_override_id,
+    )
+    if res.get("status") == "retry_poll":
+        run_trace_collection_job.send_with_options(
+            args=(
+                turn_execution_id,
+                int(res["next_poll_attempt"]),
+                connector_override_id,
+                profile_override_id,
+            ),
+            delay=int(res.get("delay_ms", 250)),
+        )

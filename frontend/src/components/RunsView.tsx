@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ChevronRight,
+  Database,
   ExternalLink,
   FileUp,
   Pause,
@@ -9,12 +10,21 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Settings2,
   Square,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { apiClient, normalizeApiError } from "../api/client";
+import { apiClient, apiFetch, normalizeApiError } from "../api/client";
 import type { components } from "../api/schema";
 import { buildCanonicalTabId, useAppStore } from "../store/useAppStore";
+import {
+  OfflineTraceImportModal,
+  TraceConfigModal,
+  TurnTraceEvidenceSection,
+  type RunTraceSummary,
+  type TraceConnectorItem,
+  type TraceProfileItem,
+} from "./runs/TraceEvidencePanels";
 import { EmptyState, ErrorBanner, PageHeader } from "./shared";
 import {
   Button,
@@ -177,6 +187,10 @@ export function RunsView({
   const [datasetVersionId, setDatasetVersionId] = useState("");
   const [targetVersionId, setTargetVersionId] = useState("");
   const [suiteId, setSuiteId] = useState("");
+  const [traceConnectorId, setTraceConnectorId] = useState("");
+  const [traceProfileId, setTraceProfileId] = useState("");
+  const [traceConfigOpen, setTraceConfigOpen] = useState(false);
+  const [offlineTraceOpen, setOfflineTraceOpen] = useState(false);
   const [runMode, setRunMode] = useState<"mock" | "offline" | "live">("mock");
   const [concurrencyLimit, setConcurrencyLimit] = useState("5");
   const [requestTimeoutSec, setRequestTimeoutSec] = useState("30");
@@ -217,6 +231,40 @@ export function RunsView({
   const [contiguousCursor, setContiguousCursor] = useState<number>(0);
   const seenEventSeqRef = useRef<Set<number>>(new Set());
   const lastSeqRef = useRef<number>(0);
+
+  const traceConnectorsQuery = useQuery<TraceConnectorItem[]>({
+    queryKey: ["trace-connectors", activeProjectId],
+    enabled: Boolean(activeProjectId) && (createOpen || traceConfigOpen),
+    queryFn: () =>
+      apiFetch<TraceConnectorItem[]>(`/api/v1/projects/${activeProjectId}/trace-connectors`),
+  });
+
+  const traceProfilesQuery = useQuery<TraceProfileItem[]>({
+    queryKey: ["trace-profiles", activeProjectId],
+    enabled: Boolean(activeProjectId) && (createOpen || traceConfigOpen),
+    queryFn: () =>
+      apiFetch<TraceProfileItem[]>(`/api/v1/projects/${activeProjectId}/trace-profiles`),
+  });
+
+  const runTraceSummaryQuery = useQuery<RunTraceSummary>({
+    queryKey: ["run-trace-summary", selectedRunId],
+    enabled: Boolean(selectedRunId),
+    queryFn: () => apiFetch<RunTraceSummary>(`/api/v1/runs/${selectedRunId}/traces/summary`),
+  });
+
+  const bulkTraceRefetchMutation = useMutation({
+    mutationFn: (runId: string) =>
+      apiFetch<Record<string, unknown>>(`/api/v1/runs/${runId}/traces/refetch`, {
+        method: "POST",
+        body: JSON.stringify({ scope: "missing_or_error", execute_sync: true }),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["run-trace-summary", selectedRunId] });
+      void queryClient.invalidateQueries({ queryKey: ["turn-trace", selectedRunId] });
+      void queryClient.invalidateQueries({ queryKey: ["run-case-turns", selectedRunId] });
+    },
+    onError: (err) => setActionError(normalizeApiError(err).message),
+  });
 
   const runsQuery = useQuery({
     queryKey: ["runs", activeProjectId, statusFilter, modeFilter, searchText],
@@ -557,6 +605,8 @@ export function RunsView({
       run_mode: runMode,
       suite_id: suiteId || null,
       selected_case_ids: selectedCases.length > 0 ? selectedCases : null,
+      ...(traceConnectorId ? { trace_connector_id: traceConnectorId } : {}),
+      ...(traceProfileId ? { trace_extraction_profile_id: traceProfileId } : {}),
       policy: {
         ...preservedPolicyExtraRef.current,
         concurrency_limit: parseStrictInt(concurrencyLimit, 5, 1, 20),
@@ -597,6 +647,8 @@ export function RunsView({
         "run_mode",
         "suite_id",
         "selected_case_ids",
+        "trace_connector_id",
+        "trace_extraction_profile_id",
         "policy",
       ]);
       const extraTop: Record<string, unknown> = {};
@@ -612,6 +664,16 @@ export function RunsView({
         setTargetVersionId(rawParsed.target_version_id);
       if (rawParsed.suite_id !== undefined)
         setSuiteId(rawParsed.suite_id ? String(rawParsed.suite_id) : "");
+      if (rawParsed.trace_connector_id !== undefined)
+        setTraceConnectorId(
+          rawParsed.trace_connector_id ? String(rawParsed.trace_connector_id) : "",
+        );
+      if (rawParsed.trace_extraction_profile_id !== undefined)
+        setTraceProfileId(
+          rawParsed.trace_extraction_profile_id
+            ? String(rawParsed.trace_extraction_profile_id)
+            : "",
+        );
       if (
         rawParsed.run_mode === "mock" ||
         rawParsed.run_mode === "offline" ||
@@ -935,6 +997,15 @@ export function RunsView({
                 <Button
                   variant="secondary"
                   size="sm"
+                  data-testid="open-trace-config-btn"
+                  onClick={() => setTraceConfigOpen(true)}
+                >
+                  <Settings2 className="mr-1.5 h-3.5 w-3.5" />
+                  {isVi ? "Cấu hình Trace" : "Trace Settings"}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
                   data-testid="open-offline-import-btn"
                   onClick={() => {
                     setOfflinePreview(null);
@@ -1137,6 +1208,27 @@ export function RunsView({
                 <SemanticBadge variant="outline" tone="neutral">
                   {isVi ? "Chưa chấm điểm · Judge tắt" : "Not Evaluated · Judge OFF"}
                 </SemanticBadge>
+                {runTraceSummaryQuery.data && (
+                  <SemanticBadge
+                    variant="outline"
+                    tone="neutral"
+                    data-testid="run-trace-summary-badge"
+                  >
+                    {isVi
+                      ? `Trace: ${
+                          (runTraceSummaryQuery.data.status_counts.collected ?? 0) +
+                          (runTraceSummaryQuery.data.status_counts.imported_offline ?? 0)
+                        }/${runTraceSummaryQuery.data.total_turns} đã có · ${
+                          runTraceSummaryQuery.data.status_counts.missing ?? 0
+                        } thiếu`
+                      : `Traces: ${
+                          (runTraceSummaryQuery.data.status_counts.collected ?? 0) +
+                          (runTraceSummaryQuery.data.status_counts.imported_offline ?? 0)
+                        }/${runTraceSummaryQuery.data.total_turns} collected · ${
+                          runTraceSummaryQuery.data.status_counts.missing ?? 0
+                        } missing`}
+                  </SemanticBadge>
+                )}
                 <SemanticBadge
                   variant="dot"
                   tone={
@@ -1206,6 +1298,27 @@ export function RunsView({
                     <Square className="mr-1 h-3 w-3" /> {isVi ? "Hủy lần chạy" : "Cancel"}
                   </Button>
                 )}
+                {runDetail.run_mode !== "offline" && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    data-testid="bulk-refetch-trace-btn"
+                    disabled={bulkTraceRefetchMutation.isPending}
+                    onClick={() => bulkTraceRefetchMutation.mutate(runDetail.id)}
+                  >
+                    <Database className="mr-1 h-3 w-3" />
+                    {isVi ? "Lấy lại Trace thiếu" : "Re-fetch Missing Traces"}
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  data-testid="open-offline-trace-import-btn"
+                  onClick={() => setOfflineTraceOpen(true)}
+                >
+                  <FileUp className="mr-1 h-3 w-3" />
+                  {isVi ? "Nhập Trace JSON" : "Import Trace JSON"}
+                </Button>
                 {runDetail.run_mode !== "offline" && (
                   <Button
                     size="sm"
@@ -1546,6 +1659,20 @@ export function RunsView({
                           </div>
                         </div>
 
+                        {/* 4. Observed Trace Evidence (Phase 4.2 R11 — strictly separated from Expected & Evaluation) */}
+                        <TurnTraceEvidenceSection
+                          runId={runDetail.id}
+                          turnExecutionId={trn.id}
+                          turnIndex={trn.turn_index}
+                          traceStatus={trn.trace_status}
+                          locale={locale}
+                          onRefetched={() => {
+                            void queryClient.invalidateQueries({
+                              queryKey: ["run-case-turns", runDetail.id, selectedCaseId],
+                            });
+                          }}
+                        />
+
                         {trn.external_verdict_raw && (
                           <div className="text-[11px] text-[var(--ve-text-muted)]">
                             {isVi ? "Nhãn đánh giá ngoài: " : "External verdict: "}
@@ -1746,6 +1873,36 @@ export function RunsView({
                       options={[
                         { value: "", label: isVi ? "Tất cả test case hợp lệ" : "All non-archived cases" },
                         ...(suitesQuery.data ?? []),
+                      ]}
+                    />
+                  </FormField>
+                  <FormField label={isVi ? "Trace Connector (tùy chọn · Mock $0)" : "Trace Connector (optional · Mock $0)"}>
+                    <SelectMenu
+                      ariaLabel="Trace connector"
+                      placeholder={isVi ? "Không thu thập trace" : "No trace collection"}
+                      value={traceConnectorId}
+                      onChange={setTraceConnectorId}
+                      options={[
+                        { value: "", label: isVi ? "Không thu thập trace" : "No trace collection" },
+                        ...(traceConnectorsQuery.data ?? []).map((c) => ({
+                          value: c.id,
+                          label: `${c.name} (${c.connector_type})`,
+                        })),
+                      ]}
+                    />
+                  </FormField>
+                  <FormField label={isVi ? "Cấu hình trích xuất Trace (tùy chọn)" : "Trace Extraction Profile (optional)"}>
+                    <SelectMenu
+                      ariaLabel="Trace extraction profile"
+                      placeholder={isVi ? "Mặc định Langfuse Preset" : "Default Langfuse Preset"}
+                      value={traceProfileId}
+                      onChange={setTraceProfileId}
+                      options={[
+                        { value: "", label: isVi ? "Mặc định Langfuse Preset" : "Default Langfuse Preset" },
+                        ...(traceProfilesQuery.data ?? []).map((p) => ({
+                          value: p.id,
+                          label: `${p.name} (v${p.version_number})`,
+                        })),
                       ]}
                     />
                   </FormField>
@@ -2056,6 +2213,33 @@ export function RunsView({
           </div>
         </div>
       </ModalDialog>
+
+      {/* Phase 4.2 Trace Connector & Versioned Extraction Profile Modal */}
+      <TraceConfigModal
+        open={traceConfigOpen}
+        onOpenChange={setTraceConfigOpen}
+        projectId={activeProjectId}
+        locale={locale}
+        onSaved={(connId, profId) => {
+          if (connId) setTraceConnectorId(connId);
+          if (profId) setTraceProfileId(profId);
+        }}
+      />
+
+      {/* Phase 4.2 Offline JSON/JSONL Trace Import Modal */}
+      {selectedRunId && (
+        <OfflineTraceImportModal
+          open={offlineTraceOpen}
+          onOpenChange={setOfflineTraceOpen}
+          runId={selectedRunId}
+          locale={locale}
+          onImported={() => {
+            void queryClient.invalidateQueries({ queryKey: ["run-trace-summary", selectedRunId] });
+            void queryClient.invalidateQueries({ queryKey: ["turn-trace", selectedRunId] });
+            void queryClient.invalidateQueries({ queryKey: ["run-case-turns", selectedRunId] });
+          }}
+        />
+      )}
     </div>
   );
 }

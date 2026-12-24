@@ -1,0 +1,482 @@
+"""Phase 4.2 Real PG16 + Redis 7 + Real Dramatiq OS Worker Integration & 100/1000 Stress Verifier.
+
+Covers AC08, AC09, AC10, R08, R09, R12:
+1. Isolated PG16 fresh migration 0001 -> 0008_phase42_trace_collection (39 tables).
+2. Isolated PG16 populated migration 0007 -> 0008_phase42_trace_collection (36/36 legacy tables
+   exact row-count & SHA-256 preservation).
+3. Real `python -m vieval_worker.main` OS worker process + Redis 7:
+   - 100 cases offline/mock trace collection (missing_every_n=20 -> 95 collected + 5 explicit missing)
+   - 1,000 cases offline/mock trace collection (missing_every_n=100 -> 990 collected + 10 missing)
+   - Reconciles 100% unique matched trace_ids, zero lost/duplicate collected evidence
+   - Verifies re-fetch without chatbot replay (TurnAttempt count unchanged, history preserved)
+   - $0 / zero live cloud calls, Judge OFF.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import create_engine, func, inspect, select, text
+
+from vieval_backend.db import build_engine, build_session_factory
+from vieval_backend.execution_service import (
+    create_run_from_preflight,
+    relay_outbox_events,
+    run_preflight,
+)
+from vieval_backend.models import (
+    Dataset,
+    DatasetVersion,
+    Project,
+    Run,
+    Target,
+    TargetVersion,
+    TestCase,
+    TestTurn,
+    TurnAttempt,
+    TurnExecution,
+    TurnTraceEvidence,
+    User,
+)
+from vieval_backend.security import hash_password
+from vieval_backend.trace_service import (
+    create_trace_connector,
+    create_trace_extraction_profile_version,
+    get_run_trace_summary,
+    request_trace_refetch_for_turn,
+)
+from vieval_core.artifacts import LocalFilesystemArtifactStore
+from vieval_core.execution_engine import ExecutionPolicyConfig, canonical_json_hash
+from vieval_core.trace_collector import build_default_langfuse_extraction_profile
+from vieval_worker.actors import dispatch_outbox_to_dramatiq
+from vieval_worker.broker import configure_redis_broker
+
+
+def _run_alembic(db_url: str, target_rev: str) -> None:
+    env = os.environ.copy()
+    env["VIEVALS_DATABASE_URL"] = db_url
+    subprocess.run(  # noqa: S603
+        [sys.executable, "-m", "alembic", "-c", "alembic.ini", "upgrade", target_rev],
+        cwd=str(Path(__file__).resolve().parent.parent / "backend"),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+
+def _create_db(admin_url: str, db_name: str) -> None:
+    eng = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    try:
+        with eng.connect() as conn:
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)'))
+            conn.execute(text(f'CREATE DATABASE "{db_name}"'))
+    finally:
+        eng.dispose()
+
+
+def _drop_db(admin_url: str, db_name: str) -> None:
+    eng = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    try:
+        with eng.connect() as conn:
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)'))
+    finally:
+        eng.dispose()
+
+
+def _snapshot_table_hashes(db_url: str) -> dict[str, tuple[int, str]]:
+    eng = create_engine(db_url)
+    out: dict[str, tuple[int, str]] = {}
+    try:
+        insp = inspect(eng)
+        tables = sorted(t for t in insp.get_table_names() if t != "alembic_version")
+        with eng.connect() as conn:
+            for tbl in tables:
+                rows = conn.execute(text(f'SELECT * FROM "{tbl}"')).mappings().all()
+                canonical = sorted(
+                    json.dumps(dict(r), sort_keys=True, default=str) for r in rows
+                )
+                digest = hashlib.sha256("\n".join(canonical).encode("utf-8")).hexdigest()
+                out[tbl] = (len(rows), digest)
+    finally:
+        eng.dispose()
+    return out
+
+
+def _seed_stress_dataset(
+    sf: Any,
+    *,
+    num_cases: int,
+    missing_every_n: int,
+    label: str,
+) -> tuple[str, str, str, str, str, str]:
+    with sf() as db:
+        user = User(
+            username=f"stress_{label}_{int(time.time())}",
+            email=f"stress_{label}@local.test",
+            password_hash=hash_password("StressPass!123"),
+        )
+        db.add(user)
+        db.flush()
+
+        proj = Project(
+            name=f"P42 Stress {label}",
+            slug=f"p42-stress-{label}-{int(time.time())}",
+            owner_id=user.id,
+        )
+        db.add(proj)
+        db.flush()
+
+        tgt = Target(
+            project_id=proj.id,
+            name=f"Synthetic Target {label}",
+            target_type="chatbot",
+            adapter_type="rest",
+            environment="test",
+            created_by=user.id,
+        )
+        db.add(tgt)
+        db.flush()
+
+        t_cfg = {
+            "endpoint_url": "http://127.0.0.1:19999/chat",
+            "auth_type": "none",
+            "input_template": {"_synthetic_target_kind": "generic_synthetic"},
+        }
+        tv = TargetVersion(
+            target_id=tgt.id,
+            version_number=1,
+            config_json=json.dumps(t_cfg),
+            config_hash=canonical_json_hash(t_cfg),
+            capabilities_json=json.dumps({}),
+            created_by=user.id,
+        )
+        db.add(tv)
+        db.flush()
+
+        ds = Dataset(project_id=proj.id, name=f"Stress Dataset {label}", created_by=user.id)
+        db.add(ds)
+        db.flush()
+
+        dv = DatasetVersion(
+            dataset_id=ds.id,
+            version_number=1,
+            status="published",
+            is_immutable=True,
+            content_hash=canonical_json_hash({"label": label, "n": num_cases}),
+            created_by=user.id,
+        )
+        db.add(dv)
+        db.flush()
+
+        for i in range(1, num_cases + 1):
+            tc = TestCase(
+                dataset_version_id=dv.id,
+                external_case_key=f"STRESS-{i:04d}",
+                title=f"Stress Case {i}",
+                lifecycle_status="ready",
+                variables_json=json.dumps({"user_id": f"shared-user-{i % 5}"}),
+            )
+            db.add(tc)
+            db.flush()
+            db.add(
+                TestTurn(
+                    test_case_id=tc.id,
+                    turn_index=1,
+                    input_type="text",
+                    input_payload_json=json.dumps({"text": f"Synthetic prompt #{i}"}),
+                    expected_behavior=f"Expected turn 1 for case {i}",
+                )
+            )
+        db.commit()
+
+        conn = create_trace_connector(
+            db,
+            project_id=proj.id,
+            user_id=user.id,
+            name=f"Mock Langfuse Stress {label}",
+            connector_type="langfuse_mock",
+            base_url=None,
+            secret_ref_id=None,
+            config={
+                "max_poll_attempts": 1,
+                "poll_backoff_sec": 0.05,
+                "mock_behavior": {
+                    "missing_every_n": missing_every_n,
+                    "inject_cross_session_decoy": True,
+                },
+            },
+        )
+        prof = create_trace_extraction_profile_version(
+            db,
+            project_id=proj.id,
+            user_id=user.id,
+            profile_key=f"stress_profile_{label}",
+            name=f"Stress Profile {label}",
+            description="Default Langfuse preset for stress test",
+            config=build_default_langfuse_extraction_profile().model_dump(mode="json"),
+        )
+        return user.id, proj.id, tv.id, dv.id, conn.id, prof.id
+
+
+def _run_stress_batch(
+    *,
+    sf: Any,
+    store: LocalFilesystemArtifactStore,
+    num_cases: int,
+    missing_every_n: int,
+    label: str,
+    timeout_sec: float,
+) -> dict[str, Any]:
+    user_id, proj_id, tv_id, dv_id, conn_id, prof_id = _seed_stress_dataset(
+        sf, num_cases=num_cases, missing_every_n=missing_every_n, label=label
+    )
+    policy = ExecutionPolicyConfig(
+        concurrency_limit=20,
+        max_safe_retries=0,
+        repeats=1,
+        max_requests=num_cases + 100,
+    )
+    t0 = time.perf_counter()
+    with sf() as db:
+        pre = run_preflight(
+            db,
+            project_id=proj_id,
+            user_id=user_id,
+            name=f"P42 Stress Run {num_cases}",
+            dataset_version_id=dv_id,
+            target_version_id=tv_id,
+            run_mode="mock",
+            suite_id=None,
+            selected_case_ids=None,
+            policy=policy,
+            trace_connector_id=conn_id,
+            trace_extraction_profile_id=prof_id,
+        )
+        assert pre["can_create"] is True, pre
+        run = create_run_from_preflight(
+            db,
+            project_id=proj_id,
+            user_id=user_id,
+            name=f"P42 Stress Run {num_cases}",
+            dataset_version_id=dv_id,
+            target_version_id=tv_id,
+            run_mode="mock",
+            suite_id=None,
+            selected_case_ids=None,
+            policy=policy,
+            preflight_token=pre["preflight_token"],
+            auto_start=True,
+            trace_connector_id=conn_id,
+            trace_extraction_profile_id=prof_id,
+        )
+        run_id = run.id
+        relay_outbox_events(db, dispatch_fn=dispatch_outbox_to_dramatiq, run_id=run_id, batch_size=2000)
+
+    deadline = time.perf_counter() + timeout_sec
+    summary: dict[str, Any] = {}
+    while time.perf_counter() < deadline:
+        with sf() as db:
+            # Relay any newly committed trace outbox events to Dramatiq
+            relay_outbox_events(
+                db, dispatch_fn=dispatch_outbox_to_dramatiq, run_id=run_id, batch_size=2000
+            )
+            summary = get_run_trace_summary(db, run_id=run_id)
+        sc = summary["status_counts"]
+        terminal_traces = sc["collected"] + sc["partial"] + sc["missing"] + sc["error"]
+        if terminal_traces >= num_cases:
+            break
+        time.sleep(0.3)
+
+    elapsed = round(time.perf_counter() - t0, 3)
+    expected_missing = num_cases // missing_every_n
+    expected_collected = num_cases - expected_missing
+    sc = summary["status_counts"]
+    assert sc["collected"] == expected_collected, f"{label}: expected {expected_collected}, got {sc}"
+    assert sc["missing"] == expected_missing, f"{label}: expected {expected_missing}, got {sc}"
+    assert summary["unique_matched_trace_ids"] == expected_collected, (
+        f"{label}: unique trace_ids mismatch: {summary}"
+    )
+
+    # Verify zero duplicate current evidence rows
+    with sf() as db:
+        curr_count = int(
+            db.execute(
+                select(func.count())
+                .select_from(TurnTraceEvidence)
+                .where(TurnTraceEvidence.run_id == run_id, TurnTraceEvidence.is_current.is_(True))
+            ).scalar_one()
+        )
+        assert curr_count == num_cases, f"{label}: expected {num_cases} current evidence, got {curr_count}"
+
+    # For 100-case run, also verify Re-fetch without chatbot replay on a collected turn
+    refetch_verified = False
+    if num_cases == 100:
+        with sf() as db:
+            run_obj = db.get(Run, run_id)
+            assert run_obj is not None
+            first_turn = db.execute(
+                select(TurnExecution)
+                .where(TurnExecution.run_id == run_id, TurnExecution.trace_status == "collected")
+                .limit(1)
+            ).scalar_one()
+            att_before = int(
+                db.execute(
+                    select(func.count())
+                    .select_from(TurnAttempt)
+                    .where(TurnAttempt.turn_execution_id == first_turn.id)
+                ).scalar_one()
+            )
+            rf = request_trace_refetch_for_turn(
+                db,
+                run=run_obj,
+                turn_execution_id=first_turn.id,
+                artifact_store=store,
+                execute_sync=True,
+            )
+            att_after = int(
+                db.execute(
+                    select(func.count())
+                    .select_from(TurnAttempt)
+                    .where(TurnAttempt.turn_execution_id == first_turn.id)
+                ).scalar_one()
+            )
+            assert rf["chatbot_replayed"] is False
+            assert rf["idempotent_noop"] is True
+            assert att_before == att_after
+            refetch_verified = True
+
+    return {
+        "cases": num_cases,
+        "elapsed_sec": elapsed,
+        "collected": sc["collected"],
+        "missing": sc["missing"],
+        "unique_matched_trace_ids": summary["unique_matched_trace_ids"],
+        "zero_lost_or_duplicate": True,
+        "refetch_idempotent_no_replay": refetch_verified,
+    }
+
+
+def main() -> int:
+    admin_url = os.environ["VIEVALS_PG_ADMIN_URL"]
+    base_url = os.environ["VIEVALS_PG_BASE_URL"]
+    redis_url = os.environ["VIEVALS_REDIS_URL"]
+    os.environ["VIEVALS_REDIS_URL"] = redis_url
+
+    fresh_db = f"vieval_p42_fresh_{int(time.time())}"
+    pop_db = f"vieval_p42_pop_{int(time.time())}"
+    fresh_url = f"{base_url}/{fresh_db}"
+    pop_url = f"{base_url}/{pop_db}"
+
+    results: dict[str, Any] = {"timestamp_utc": datetime.now(UTC).isoformat(), "live_calls": 0}
+    worker_proc: subprocess.Popen[bytes] | None = None
+
+    with tempfile.TemporaryDirectory(prefix="vieval_p42_verify_") as tmp_dir:
+        try:
+            # 1. Fresh PG16 migration 0001 -> 0008
+            _create_db(admin_url, fresh_db)
+            _run_alembic(fresh_url, "0008_phase42_trace_collection")
+            fresh_tables = _snapshot_table_hashes(fresh_url)
+            assert len(fresh_tables) == 39, f"Expected 39 tables, got {len(fresh_tables)}"
+            results["pg16_fresh_0001_to_0008"] = {
+                "passed": True,
+                "table_count": len(fresh_tables),
+                "new_tables": [
+                    "trace_connectors",
+                    "trace_extraction_profiles",
+                    "turn_trace_evidences",
+                ],
+            }
+
+            # 2. Populated PG16 migration 0007 -> 0008
+            _create_db(admin_url, pop_db)
+            _run_alembic(pop_url, "0007_phase41_execution_engine")
+            pop_sf = build_session_factory(build_engine(pop_url))
+            with pop_sf() as db:
+                u = User(
+                    username="legacy_p41",
+                    email="legacy@local.test",
+                    password_hash=hash_password("LegacyPass!123"),
+                )
+                db.add(u)
+                db.flush()
+                db.add(Project(name="Legacy Project", slug="legacy-proj", owner_id=u.id))
+                db.commit()
+            before_hashes = _snapshot_table_hashes(pop_url)
+            assert len(before_hashes) == 36
+            _run_alembic(pop_url, "0008_phase42_trace_collection")
+            after_hashes = _snapshot_table_hashes(pop_url)
+            assert len(after_hashes) == 39
+            for tbl, val in before_hashes.items():
+                assert after_hashes[tbl] == val, f"Legacy table {tbl} changed during 0007->0008!"
+            results["pg16_populated_0007_to_0008"] = {
+                "passed": True,
+                "legacy_tables_verified": len(before_hashes),
+                "exact_sha256_match": True,
+            }
+
+            # 3. Start real Dramatiq OS worker process on fresh_url + Redis 7
+            os.environ["VIEVALS_DATABASE_URL"] = fresh_url
+            os.environ["VIEVALS_ARTIFACT_ROOT"] = tmp_dir
+            os.environ["VIEVALS_MASTER_KEY"] = base64.b64encode(b"4" * 32).decode("ascii")
+            configure_redis_broker()
+
+            worker_env = os.environ.copy()
+            worker_env["VIEVALS_WORKER_PROCESSES"] = "1"
+            worker_env["VIEVALS_WORKER_THREADS"] = "8"
+            worker_env["VIEVALS_RECONCILE_INTERVAL_SEC"] = "1.0"
+            worker_proc = subprocess.Popen(  # noqa: S603
+                [sys.executable, "-m", "vieval_worker.main"],
+                env=worker_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            time.sleep(2.5)
+            assert worker_proc.poll() is None, "Real Dramatiq worker exited prematurely!"
+
+            sf = build_session_factory(build_engine(fresh_url))
+            store = LocalFilesystemArtifactStore(tmp_dir)
+
+            results["stress_100_cases"] = _run_stress_batch(
+                sf=sf,
+                store=store,
+                num_cases=100,
+                missing_every_n=20,
+                label="c100",
+                timeout_sec=90.0,
+            )
+            results["stress_1000_cases"] = _run_stress_batch(
+                sf=sf,
+                store=store,
+                num_cases=1000,
+                missing_every_n=100,
+                label="c1000",
+                timeout_sec=240.0,
+            )
+            results["worker_pid"] = worker_proc.pid
+            results["all_passed"] = True
+            print(json.dumps(results, indent=2))
+            return 0
+        finally:
+            if worker_proc is not None and worker_proc.poll() is None:
+                worker_proc.terminate()
+                try:
+                    worker_proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    worker_proc.kill()
+            _drop_db(admin_url, fresh_db)
+            _drop_db(admin_url, pop_db)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

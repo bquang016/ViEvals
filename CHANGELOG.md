@@ -2,6 +2,15 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 4.2 Trace Integration & Evidence Collection (`R01–R12`, `TC01–TC14`)] - 2026-12-24 (`feature/phase-4.2-trace-collection`)
+
+### Added (`VIEVALS-P04.2`)
+- **Database & Migration (`0008_phase42_trace_collection.py`):** Bổ sung 3 bảng forward-only `trace_connectors`, `trace_extraction_profiles` (versioned bất biến), và `turn_trace_evidences` (lịch sử snapshot bất biến theo `collection_attempt_no` + `is_current`). Xác minh trên PG16 cô lập: fresh `0001→0008` (39 bảng) & populated `0007→0008` (36/36 bảng cũ khớp 100% SHA-256).
+- **Core Trace Collector (`core/src/vieval_core/trace_collector.py`):** Độc lập hoàn toàn với FastAPI & `TargetAdapter`; hỗ trợ `MockLangfuseTraceConnector` (`$0`, khóa live cloud `LIVE_TRACE_LOCKED_P42=True`), `NoTraceConnector`, tương quan chặt `correlate_trace_candidates` (cấm suy diễn từ `user_id`, cô lập `$RESET`), safe pure-Python JSONPath `evaluate_jsonpath`, no-code presets (Langfuse & IT Helpdesk JSON độc lập), bảo toàn nguyên vẹn `malformed_json`, redaction secret/PII và parser import JSON/JSONL offline.
+- **Backend API & Async Worker (`trace_service.py`, `routers/traces.py`, `actors.py`, `execution_worker.py`):** CRUD project-scoped Trace Connectors & Versioned Extraction Profiles, zero-network dry-test extract, gắn `trace_config` bất biến vào Run snapshot, thu thập & poll có giới hạn qua Dramatiq (`run_trace_collection_job`) + Outbox reconciler, re-fetch từng lượt/toàn run **không replay chatbot** (idempotent & giữ lịch sử cũ), và offline JSON/JSONL trace import preview/commit.
+- **Frontend UI (`TraceEvidencePanels.tsx`, `RunsView.tsx`):** Xây dựng 100% trên UI Kit & `--ve-*` tokens: `TraceConfigModal` (No-code + custom JSONPath + lossless JSON toggle), `OfflineTraceImportModal`, Run Trace Summary badge, nút Re-fetch không gọi lại bot, và `TurnTraceEvidenceSection` tiếng Việt tách biệt `Expected` vs `Observed` vs `Evaluation` kèm mục chẩn đoán nâng cao thu gọn mặc định.
+- **Verification & Docs:** Pytest **132/132**, Ruff 0 lỗi, mypy 0 lỗi, `tsc --noEmit` 0 lỗi, ESLint 0 lỗi, Vitest **34/34**, Vite build pass, Playwright `1.66.1` (`msedge`) **4/4**, PG16 + Redis 7 + real Dramatiq worker 100 cases (`35.032s`, `95 collected` / `5 missing`) & 1.000 cases (`131.148s`, `990 collected` / `10 missing`, 0 lost/duplicate). Bổ sung `docs/guides/PHASE_42_TRACE_UAT_GUIDE.md` và bảng đối chiếu `TC01–TC14` tại `docs/planning/ACCEPTANCE_CRITERIA.md`.
+
 ## [Phase 4.1 Multi-Tab QA Workspace & Large-Table Ergonomics (`WS00–WS07`)] - 2026-12-24 (`feature/phase-4.1-execution-engine`)
 
 ### Added & Changed (`VIEVALS-P04.1-WORKSPACE-UX`)

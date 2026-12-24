@@ -93,6 +93,8 @@ class RunPreflightRequest(BaseModel):
     run_mode: RunMode = "mock"
     suite_id: str | None = None
     selected_case_ids: list[str] | None = None
+    trace_connector_id: str | None = None
+    trace_extraction_profile_id: str | None = None
     policy: RunPolicyInput = Field(default_factory=RunPolicyInput)
 
 
@@ -462,6 +464,8 @@ def preflight_run_endpoint(
         run_mode=body.run_mode,
         suite_id=body.suite_id,
         selected_case_ids=body.selected_case_ids,
+        trace_connector_id=body.trace_connector_id,
+        trace_extraction_profile_id=body.trace_extraction_profile_id,
         policy=policy,
     )
     return RunPreflightResponse.model_validate(result)
@@ -488,6 +492,8 @@ def create_run_endpoint(
         run_mode=body.run_mode,
         suite_id=body.suite_id,
         selected_case_ids=body.selected_case_ids,
+        trace_connector_id=body.trace_connector_id,
+        trace_extraction_profile_id=body.trace_extraction_profile_id,
         policy=policy,
         preflight_token=body.preflight_token,
         auto_start=body.auto_start,

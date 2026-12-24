@@ -1145,3 +1145,124 @@ class RunEvent(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False
     )
+
+
+class TraceConnector(Base):
+    """Project-scoped Trace Connector decoupled from TargetAdapter (P4.2 R01-R02, TC01)."""
+
+    __tablename__ = "trace_connectors"
+    __table_args__ = (
+        Index("idx_trace_connectors_project_active", "project_id", "is_active"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    connector_type: Mapped[str] = mapped_column(
+        String(32), default="langfuse_mock", nullable=False
+    )
+    base_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    secret_ref_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("encrypted_secrets.id", ondelete="SET NULL"), nullable=True
+    )
+    config_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class TraceExtractionProfile(Base):
+    """Versioned No-code + Optional JSONPath Trace Extraction Profile (P4.2 R04-R05)."""
+
+    __tablename__ = "trace_extraction_profiles"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id",
+            "profile_key",
+            "version_number",
+            name="uq_trace_profile_project_key_ver",
+        ),
+        Index("idx_trace_profiles_project_key", "project_id", "profile_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    profile_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    config_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    config_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class TurnTraceEvidence(Base):
+    """Immutable per-turn trace evidence snapshot preserving full collection history (P4.2 R07, R12)."""
+
+    __tablename__ = "turn_trace_evidences"
+    __table_args__ = (
+        UniqueConstraint(
+            "turn_execution_id",
+            "collection_attempt_no",
+            name="uq_turn_trace_evidence_attempt",
+        ),
+        Index("idx_turn_trace_evidence_run_current", "run_id", "is_current"),
+        Index("idx_turn_trace_evidence_turn_current", "turn_execution_id", "is_current"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("runs.id", ondelete="CASCADE"), nullable=False
+    )
+    case_execution_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("case_executions.id", ondelete="CASCADE"), nullable=False
+    )
+    turn_execution_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("turn_executions.id", ondelete="CASCADE"), nullable=False
+    )
+    collection_attempt_no: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    is_current: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    provenance: Mapped[str] = mapped_column(String(64), default="none", nullable=False)
+    connector_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("trace_connectors.id", ondelete="SET NULL"), nullable=True
+    )
+    extraction_profile_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("trace_extraction_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    extraction_profile_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    matched_trace_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    correlation_proof_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    raw_trace_artifact_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("artifact_refs.id", ondelete="SET NULL"), nullable=True
+    )
+    raw_trace_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    parse_status: Mapped[str] = mapped_column(String(32), default="unavailable", nullable=False)
+    normalized_evidence_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    normalized_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    missing_evidence_flags_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    redaction_summary_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    poll_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    idempotent_noop: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )

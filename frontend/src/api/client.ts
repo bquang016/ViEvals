@@ -71,3 +71,29 @@ export async function bootstrapCsrfToken(): Promise<string> {
   useAppStore.getState().setCsrfToken(data.csrf_token);
   return data.csrf_token;
 }
+
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method ?? "GET").toUpperCase();
+  const headers = new Headers(init?.headers ?? {});
+  if (!headers.has("Content-Type") && init?.body && typeof init.body === "string") {
+    headers.set("Content-Type", "application/json");
+  }
+  if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+    const token = resolveActiveCsrfToken();
+    if (token) {
+      headers.set("X-CSRF-Token", token);
+    }
+  }
+  const resp = await fetch(`${API_BASE_URL}${path}`, {
+    ...init,
+    method,
+    headers,
+    credentials: "include",
+  });
+  const text = await resp.text();
+  const parsed = text ? (JSON.parse(text) as unknown) : null;
+  if (!resp.ok) {
+    throw parsed ?? { error: { code: `HTTP_${resp.status}`, message: resp.statusText } };
+  }
+  return parsed as T;
+}

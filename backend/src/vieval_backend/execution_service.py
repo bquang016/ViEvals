@@ -482,6 +482,8 @@ def run_preflight(
     suite_id: str | None,
     selected_case_ids: list[str] | None,
     policy: ExecutionPolicyConfig,
+    trace_connector_id: str | None = None,
+    trace_extraction_profile_id: str | None = None,
 ) -> dict[str, Any]:
     """Zero-network all-turn preflight validation returning preflight_token + config_fingerprint."""
     project = db.get(Project, project_id)
@@ -811,6 +813,19 @@ def run_preflight(
             }
         )
 
+    if trace_connector_id or trace_extraction_profile_id:
+        from vieval_backend.trace_service import build_run_trace_config_snapshot
+
+        try:
+            build_run_trace_config_snapshot(
+                db,
+                project_id=project_id,
+                trace_connector_id=trace_connector_id,
+                trace_extraction_profile_id=trace_extraction_profile_id,
+            )
+        except AppError as exc:
+            blocking_issues.append({"code": exc.code, "message": exc.message})
+
     fingerprint_payload = {
         "project_id": project_id,
         "name": name,
@@ -821,6 +836,8 @@ def run_preflight(
         "run_mode": run_mode,
         "suite_id": suite_id,
         "selected_case_ids": sorted(selected_case_ids) if selected_case_ids is not None else None,
+        "trace_connector_id": trace_connector_id,
+        "trace_extraction_profile_id": trace_extraction_profile_id,
         "policy": policy.model_dump(mode="json"),
     }
     config_fingerprint = canonical_json_hash(fingerprint_payload)
@@ -879,6 +896,8 @@ def create_run_from_preflight(
     preflight_token: str,
     auto_start: bool = True,
     parent_run_id: str | None = None,
+    trace_connector_id: str | None = None,
+    trace_extraction_profile_id: str | None = None,
 ) -> Run:
     """Create an immutable Run + expanded Case/Turn executions + Budget Ledger (+ atomic Outbox)."""
     if run_mode == "live" and LIVE_EXECUTION_LOCKED_P41:
@@ -955,6 +974,8 @@ def create_run_from_preflight(
         "run_mode": run_mode,
         "suite_id": suite_id,
         "selected_case_ids": sorted(selected_case_ids) if selected_case_ids is not None else None,
+        "trace_connector_id": trace_connector_id,
+        "trace_extraction_profile_id": trace_extraction_profile_id,
         "policy": policy.model_dump(mode="json"),
     }
     expected_fp = canonical_json_hash(fingerprint_payload)
@@ -998,8 +1019,19 @@ def create_run_from_preflight(
             "capabilities": capabilities.model_dump(mode="json"),
         }
 
+    trace_config_snap: dict[str, Any] | None = None
+    if trace_connector_id or trace_extraction_profile_id:
+        from vieval_backend.trace_service import build_run_trace_config_snapshot
+
+        trace_config_snap = build_run_trace_config_snapshot(
+            db,
+            project_id=project_id,
+            trace_connector_id=trace_connector_id,
+            trace_extraction_profile_id=trace_extraction_profile_id,
+        )
+
     config_snapshot = {
-        "schema_version": "p41.1",
+        "schema_version": "p42.1" if trace_config_snap is not None else "p41.1",
         "project_id": project_id,
         "run_mode": run_mode,
         "parent_run_id": parent_run_id,
@@ -1017,6 +1049,7 @@ def create_run_from_preflight(
             ),
         },
         "target_version": safe_target_snapshot,
+        "trace_config": trace_config_snap,
         "selection": selection_meta,
         "policy": policy.model_dump(mode="json"),
         "cost_classification": cost_classification,
@@ -2387,6 +2420,25 @@ def commit_turn_outcome(
                         dedupe_suffix=f"seq_after_t{te.turn_index}",
                     )
                     next_turn_enqueued = next_turn.id
+
+            # Phase 4.2: atomically enqueue async trace collection when trace connector is configured
+            run_snap_for_trace = json.loads(run.config_snapshot_json or "{}")
+            trace_cfg_node = (
+                run_snap_for_trace.get("trace_config")
+                if isinstance(run_snap_for_trace, dict)
+                else None
+            )
+            if isinstance(trace_cfg_node, dict) and trace_cfg_node.get("enabled"):
+                from vieval_backend.trace_service import enqueue_outbox_trace_collection
+
+                te.trace_status = "pending"
+                enqueue_outbox_trace_collection(
+                    db,
+                    run_id=run.id,
+                    turn_execution_id=te.id,
+                    dedupe_suffix=f"after_commit_a{lease.attempt_no}",
+                    poll_attempt=1,
+                )
         elif outcome == "error":
             run.error_turns += 1
             _block_turn_and_dependents(
@@ -2753,10 +2805,37 @@ def reconcile_durable_execution(
         if reconciled_turns > 0:
             db.commit()
 
+    # Reconcile pending/polling trace collection jobs for completed turns (survives Redis loss)
+    trace_cutoff = now - timedelta(seconds=max(stale_queued_after_sec, 1.0))
+    trace_bucket = int(now.timestamp() // max(1, int(max(stale_queued_after_sec, 1.0))))
+    trace_stmt = select(TurnExecution).where(
+        TurnExecution.status == "completed",
+        TurnExecution.trace_status.in_(["pending", "polling"]),
+        TurnExecution.updated_at <= trace_cutoff,
+    )
+    if run_id is not None:
+        trace_stmt = trace_stmt.where(TurnExecution.run_id == run_id)
+    pending_traces = db.execute(trace_stmt.limit(200)).scalars().all()
+    reconciled_traces = 0
+    if pending_traces:
+        from vieval_backend.trace_service import enqueue_outbox_trace_collection
+
+        for pt in pending_traces:
+            enqueue_outbox_trace_collection(
+                db,
+                run_id=pt.run_id,
+                turn_execution_id=pt.id,
+                dedupe_suffix=f"reconcile_trace_b{trace_bucket}",
+                poll_attempt=1,
+            )
+            reconciled_traces += 1
+        db.commit()
+
     pub, fail = relay_outbox_events(db, dispatch_fn=dispatch_fn, run_id=run_id, batch_size=500)
     return {
         **sweep,
         "reconciled_turns": reconciled_turns,
+        "reconciled_traces": reconciled_traces,
         "outbox_published": pub,
         "outbox_failed": fail,
     }

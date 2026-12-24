@@ -649,7 +649,44 @@ def extend_worker_heartbeat(
         )
 
 
+def execute_trace_collection_job(
+    turn_execution_id: str,
+    *,
+    poll_attempt: int = 1,
+    connector_override_id: str | None = None,
+    profile_override_id: str | None = None,
+    session_factory: sessionmaker[Session] | None = None,
+    artifact_store: LocalFilesystemArtifactStore | None = None,
+    settings: Settings | None = None,
+    http_client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Collect trace evidence for one turn asynchronously without ever replaying chatbot (P4.2)."""
+    from vieval_backend.trace_service import collect_trace_for_turn
+
+    cfg = settings or get_settings()
+    sf = session_factory or _get_cached_session_factory(cfg.database_url)
+    store = artifact_store or LocalFilesystemArtifactStore(
+        cfg.artifact_root, max_bytes=cfg.artifact_max_bytes
+    )
+    with sf() as db:
+        res = collect_trace_for_turn(
+            db,
+            turn_execution_id=turn_execution_id,
+            artifact_store=store,
+            poll_attempt=poll_attempt,
+            connector_override_id=connector_override_id,
+            profile_override_id=profile_override_id,
+            allowed_local_origins=list(cfg.allowed_local_origins_list),
+            http_client=http_client,
+        )
+    run_id = res.get("run_id")
+    if isinstance(run_id, str) and run_id:
+        publish_run_wakeup(cfg.redis_url, run_id, 0)
+    return res
+
+
 __all__ = [
+    "execute_trace_collection_job",
     "execute_turn_job",
     "extend_worker_heartbeat",
     "get_synthetic_executor",
