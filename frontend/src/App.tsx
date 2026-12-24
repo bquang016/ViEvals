@@ -1,7 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bell,
+  Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Database,
   FolderKanban,
   LayoutDashboard,
@@ -11,12 +14,13 @@ import {
   Pin,
   PinOff,
   Play,
+  Search,
   Server,
   Target,
   User,
   X,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiClient, bootstrapCsrfToken, normalizeApiError } from "./api/client";
 import { DatasetsView } from "./components/DatasetsView";
 import { LoginPage } from "./components/LoginPage";
@@ -26,10 +30,9 @@ import { ProvidersView } from "./components/ProvidersView";
 import { RunsView } from "./components/RunsView";
 import { sceneBrandWordmark } from "./components/SceneToggle";
 import { TargetsView } from "./components/TargetsView";
-import { Button, DropdownMenu, ModalDialog, SelectMenu, Tooltip } from "./components/ui";
+import { Button, DropdownMenu, Input, ModalDialog, SelectMenu, Tooltip } from "./components/ui";
 import { messages, type Locale } from "./i18n/messages";
 import {
-  buildCanonicalTabId,
   useAppStore,
   type ThemeMode,
   type WorkspaceTab,
@@ -39,9 +42,18 @@ import {
 // Strictly dev-only lazy import; dead-code eliminated in production builds (U04, UAC04).
 const DevUiKitGallery = import.meta.env.DEV
   ? lazy(() =>
-    import("./components/dev/UiKitGallery").then((m) => ({ default: m.UiKitGallery })),
-  )
+      import("./components/dev/UiKitGallery").then((m) => ({ default: m.UiKitGallery })),
+    )
   : null;
+
+const SECTION_TITLE_KEYS: Record<WorkspaceTabKind, string> = {
+  overview: "navOverview",
+  projects: "navProjects",
+  targets: "navTargets",
+  datasets: "navDatasets",
+  runs: "navRuns",
+  providers: "navProviders",
+};
 
 export function App() {
   const queryClient = useQueryClient();
@@ -51,6 +63,7 @@ export function App() {
     scene,
     sidebarCollapsed,
     activeProjectId,
+    activeSection,
     tabs,
     activeTabId,
     setLocale,
@@ -59,7 +72,8 @@ export function App() {
     setCurrentUserId,
     toggleSidebar,
     setActiveProjectId,
-    openTab,
+    setActiveSection,
+    promoteTab,
     closeTab,
     closeOtherTabs,
     closeAllTabs,
@@ -72,6 +86,11 @@ export function App() {
 
   const [loginError, setLoginError] = useState<string | null>(null);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [tabMenuOpen, setTabMenuOpen] = useState(false);
+  const [tabSearch, setTabSearch] = useState("");
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+
   const [pendingCloseAction, setPendingCloseAction] = useState<
     | { type: "single"; tabId: string; dirtyLabels: string[] }
     | { type: "others"; keepTabId: string; dirtyLabels: string[] }
@@ -80,8 +99,12 @@ export function App() {
   >(null);
 
   const mainScrollRef = useRef<HTMLElement | null>(null);
-  const tabScrollPositionsRef = useRef<Map<string, number>>(new Map());
-  const prevActiveTabIdRef = useRef<string>(activeTabId);
+  const tabScrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const tabMenuRef = useRef<HTMLDivElement | null>(null);
+  const tabElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const scrollPositionsRef = useRef<Map<string, number>>(new Map());
+  const activeViewKey = activeTabId ? `tab:${activeTabId}` : `sec:${activeSection}`;
+  const prevViewKeyRef = useRef<string>(activeViewKey);
 
   const isDevGalleryRoute =
     import.meta.env.DEV &&
@@ -140,18 +163,71 @@ export function App() {
     setCurrentUserId(meQuery.data?.id ?? null);
   }, [meQuery.data?.id, setCurrentUserId]);
 
-  // Preserve & restore per-tab scroll position on tab switch (WS03)
+  // Preserve & restore per-view scroll position on switch (WS03)
   useEffect(() => {
     const el = mainScrollRef.current;
     if (!el) return;
-    const prevId = prevActiveTabIdRef.current;
-    if (prevId && prevId !== activeTabId) {
-      tabScrollPositionsRef.current.set(prevId, el.scrollTop);
+    const prevKey = prevViewKeyRef.current;
+    if (prevKey && prevKey !== activeViewKey) {
+      scrollPositionsRef.current.set(prevKey, el.scrollTop);
     }
-    const saved = tabScrollPositionsRef.current.get(activeTabId) ?? 0;
-    el.scrollTop = saved;
-    prevActiveTabIdRef.current = activeTabId;
-  }, [activeTabId]);
+    el.scrollTop = scrollPositionsRef.current.get(activeViewKey) ?? 0;
+    prevViewKeyRef.current = activeViewKey;
+  }, [activeViewKey]);
+
+  // Update horizontal tab overflow arrows
+  const updateTabScrollState = useCallback(() => {
+    const el = tabScrollContainerRef.current;
+    if (!el) {
+      setCanScrollLeft(false);
+      setCanScrollRight(false);
+      return;
+    }
+    setCanScrollLeft(el.scrollLeft > 2);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 2);
+  }, []);
+
+  useEffect(() => {
+    updateTabScrollState();
+    const el = tabScrollContainerRef.current;
+    if (!el) return undefined;
+    el.addEventListener("scroll", updateTabScrollState, { passive: true });
+    window.addEventListener("resize", updateTabScrollState);
+    return () => {
+      el.removeEventListener("scroll", updateTabScrollState);
+      window.removeEventListener("resize", updateTabScrollState);
+    };
+  }, [tabs.length, sidebarCollapsed, updateTabScrollState]);
+
+  // Auto-scroll active tab cleanly into view so it is NEVER clipped
+  useEffect(() => {
+    if (!activeTabId) return;
+    const tabEl = tabElementsRef.current.get(activeTabId);
+    if (tabEl && typeof tabEl.scrollIntoView === "function") {
+      tabEl.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+    }
+    const timer = setTimeout(updateTabScrollState, 180);
+    return () => clearTimeout(timer);
+  }, [activeTabId, tabs.length, updateTabScrollState]);
+
+  // Close tab switcher popover on outside click or Escape
+  useEffect(() => {
+    if (!tabMenuOpen) return undefined;
+    const onDown = (e: MouseEvent) => {
+      if (tabMenuRef.current && !tabMenuRef.current.contains(e.target as Node)) {
+        setTabMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setTabMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [tabMenuOpen]);
 
   useEffect(() => {
     const first = projectsQuery.data?.[0];
@@ -192,6 +268,22 @@ export function App() {
     },
   });
 
+  const activeTab = useMemo(
+    () => (activeTabId ? (tabs.find((tb) => tb.id === activeTabId) ?? null) : null),
+    [tabs, activeTabId],
+  );
+
+  const tabDisplayLabel = useCallback(
+    (tab: WorkspaceTab): string => (tab.label ? tab.label : (t[tab.titleKey] ?? tab.titleKey)),
+    [t],
+  );
+
+  const filteredMenuTabs = useMemo(() => {
+    const q = tabSearch.trim().toLowerCase();
+    if (!q) return tabs;
+    return tabs.filter((tb) => tabDisplayLabel(tb).toLowerCase().includes(q));
+  }, [tabs, tabSearch, tabDisplayLabel]);
+
   if (isDevGalleryRoute && DevUiKitGallery) {
     return (
       <Suspense fallback={<div className="p-6 text-xs">Loading UI Kit Gallery...</div>}>
@@ -210,25 +302,6 @@ export function App() {
     );
   }
 
-  const activeTab = tabs.find((tb) => tb.id === activeTabId) ?? tabs[0];
-
-  const tabDisplayLabel = (tab: WorkspaceTab): string =>
-    tab.label ? tab.label : (t[tab.titleKey] ?? tab.titleKey);
-
-  const handleNav = (kind: WorkspaceTabKind, titleKey: string) => {
-    const id = buildCanonicalTabId(kind, activeProjectId);
-    openTab({
-      id,
-      kind,
-      titleKey,
-      projectId:
-        kind === "targets" || kind === "datasets" || kind === "runs"
-          ? (activeProjectId ?? undefined)
-          : undefined,
-      closable: kind !== "overview",
-    });
-  };
-
   const requestCloseTab = (tabId: string) => {
     const target = tabs.find((tb) => tb.id === tabId);
     if (!target || !target.closable) return;
@@ -240,7 +313,7 @@ export function App() {
       });
       return;
     }
-    tabScrollPositionsRef.current.delete(tabId);
+    scrollPositionsRef.current.delete(`tab:${tabId}`);
     closeTab(tabId);
   };
 
@@ -256,7 +329,7 @@ export function App() {
       });
       return;
     }
-    for (const tb of toClose) tabScrollPositionsRef.current.delete(tb.id);
+    for (const tb of toClose) scrollPositionsRef.current.delete(`tab:${tb.id}`);
     closeOtherTabs(keepTabId);
   };
 
@@ -271,14 +344,14 @@ export function App() {
       });
       return;
     }
-    for (const tb of toClose) tabScrollPositionsRef.current.delete(tb.id);
+    for (const tb of toClose) scrollPositionsRef.current.delete(`tab:${tb.id}`);
     closeAllTabs();
   };
 
   const confirmPendingClose = () => {
     if (!pendingCloseAction) return;
     if (pendingCloseAction.type === "single") {
-      tabScrollPositionsRef.current.delete(pendingCloseAction.tabId);
+      scrollPositionsRef.current.delete(`tab:${pendingCloseAction.tabId}`);
       closeTab(pendingCloseAction.tabId);
     } else if (pendingCloseAction.type === "others") {
       closeOtherTabs(pendingCloseAction.keepTabId);
@@ -310,18 +383,30 @@ export function App() {
     }
   };
 
+  const scrollTabsBy = (delta: number) => {
+    tabScrollContainerRef.current?.scrollBy({ left: delta, behavior: "smooth" });
+  };
+
+  const currentSectionLabel = t[SECTION_TITLE_KEYS[activeSection]] ?? activeSection;
+  const closableUnpinnedCount = tabs.filter((tb) => tb.closable && !tb.pinned).length;
+  const closableOtherUnpinnedCount = activeTab
+    ? tabs.filter((tb) => tb.closable && !tb.pinned && tb.id !== activeTab.id).length
+    : 0;
+
   return (
     <div className="flex min-h-screen bg-[var(--ve-bg-canvas)] text-[var(--ve-text-primary)]">
       {/* Collapsible Left Sidebar: 240px <-> 56px icon rail (DR-05) */}
       <aside
         data-testid="app-sidebar"
         data-collapsed={sidebarCollapsed ? "true" : "false"}
-        className={`flex shrink-0 flex-col border-r border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] transition-[width] duration-150 ${sidebarCollapsed ? "w-14" : "w-60"
-          }`}
+        className={`flex shrink-0 flex-col border-r border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] transition-[width] duration-150 ${
+          sidebarCollapsed ? "w-14" : "w-60"
+        }`}
       >
         <div
-          className={`flex h-12 items-center border-b border-[var(--ve-border-default)] px-3 ${sidebarCollapsed ? "justify-center" : "justify-between"
-            }`}
+          className={`flex h-11 items-center border-b border-[var(--ve-border-default)] px-3 ${
+            sidebarCollapsed ? "justify-center" : "justify-between"
+          }`}
         >
           {!sidebarCollapsed && (
             <div className="flex items-center overflow-hidden">
@@ -338,7 +423,7 @@ export function App() {
               data-testid="toggle-sidebar"
               aria-label={sidebarCollapsed ? t.expandSidebar : t.collapseSidebar}
               onClick={toggleSidebar}
-              className="rounded p-1 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)] hover:text-[var(--ve-text-primary)]"
+              className="cursor-pointer rounded p-1 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)] hover:text-[var(--ve-text-primary)]"
             >
               {sidebarCollapsed ? (
                 <PanelLeftOpen className="h-4 w-4" />
@@ -379,22 +464,24 @@ export function App() {
               { kind: "providers", key: "navProviders", icon: Server },
             ] as const
           ).map(({ kind, key, icon: Icon }) => {
-            const isActive = activeTab?.kind === kind;
+            const isActive = activeTab ? activeTab.kind === kind : activeSection === kind;
             return (
               <button
                 key={kind}
                 type="button"
                 data-testid={`nav-${kind}`}
-                onClick={() => handleNav(kind, key)}
-                className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors duration-150 ${isActive
-                  ? "bg-[var(--ve-bg-muted)] font-semibold text-[var(--ve-text-primary)]"
-                  : "font-medium text-[var(--ve-text-secondary)] hover:bg-[var(--ve-bg-muted)]/60 hover:text-[var(--ve-text-primary)]"
-                  }`}
+                onClick={() => setActiveSection(kind)}
+                className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors duration-150 ${
+                  isActive
+                    ? "bg-[var(--ve-bg-muted)] font-semibold text-[var(--ve-text-primary)]"
+                    : "font-medium text-[var(--ve-text-secondary)] hover:bg-[var(--ve-bg-muted)]/60 hover:text-[var(--ve-text-primary)]"
+                }`}
               >
                 <Icon
                   strokeWidth={1.75}
-                  className={`h-4 w-4 shrink-0 ${isActive ? "text-[var(--ve-text-primary)]" : "text-[var(--ve-text-muted)]"
-                    }`}
+                  className={`h-4 w-4 shrink-0 ${
+                    isActive ? "text-[var(--ve-text-primary)]" : "text-[var(--ve-text-muted)]"
+                  }`}
                   aria-hidden="true"
                 />
                 {!sidebarCollapsed && <span>{t[key]}</span>}
@@ -404,156 +491,305 @@ export function App() {
         </nav>
       </aside>
 
-      {/* Main Content Area: Flat Linear/Postman IDE Tab Bar + Mounted Multi-Tab Workspace */}
+      {/* Main Content Area: Object-Only Top Tab Bar + Mounted Workspace */}
       <div className="flex min-w-0 flex-1 flex-col bg-[var(--ve-bg-canvas)]">
         <header className="flex h-11 items-center justify-between gap-2 border-b border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] px-3">
+          {/* Left: Current Section Anchor + Object-Only Scrollable Tab Strip (no ugly scrollbar) */}
           <div className="flex min-w-0 flex-1 items-center gap-1">
-            <div
-              role="tablist"
-              aria-label={isVi ? "Các tab đang mở" : "Open workspace tabs"}
-              data-testid="workspace-tablist"
-              className="flex min-w-0 items-center gap-0.5 overflow-x-auto"
+            <button
+              type="button"
+              data-testid="active-section-anchor"
+              onClick={() => setActiveTab(null)}
+              className={`flex h-7 shrink-0 cursor-pointer items-center rounded-md px-2 text-xs transition-colors ${
+                !activeTab
+                  ? "bg-[var(--ve-bg-canvas)] font-semibold text-[var(--ve-text-primary)] ring-1 ring-[var(--ve-border-default)]"
+                  : "font-medium text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)]/60 hover:text-[var(--ve-text-primary)]"
+              }`}
             >
-              {tabs.map((tab, idx) => {
-                const isSelected = tab.id === activeTab?.id;
-                const display = tabDisplayLabel(tab);
-                return (
-                  <div
-                    key={tab.id}
-                    role="tab"
-                    tabIndex={isSelected ? 0 : -1}
-                    aria-selected={isSelected}
-                    data-testid={`workspace-tab-${tab.id}`}
-                    data-pinned={tab.pinned ? "true" : "false"}
-                    data-dirty={tab.dirty ? "true" : "false"}
-                    onKeyDown={(e) => handleTabKeyDown(e, idx, tab)}
-                    className={`group flex h-8 max-w-[230px] shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors duration-150 ${
-                      isSelected
-                        ? "border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] text-[var(--ve-text-primary)]"
-                        : "border-transparent text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)]/60 hover:text-[var(--ve-text-primary)]"
-                    }`}
+              {currentSectionLabel}
+            </button>
+
+            {tabs.length > 0 && (
+              <>
+                <div className="mx-1 h-4 w-px shrink-0 bg-[var(--ve-border-default)]" />
+
+                {canScrollLeft && (
+                  <button
+                    type="button"
+                    aria-label={isVi ? "Cuộn tab sang trái" : "Scroll tabs left"}
+                    onClick={() => scrollTabsBy(-180)}
+                    className="flex h-7 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)] hover:text-[var(--ve-text-primary)]"
                   >
-                    {tab.pinned && tab.id !== "overview" && (
-                      <Pin
-                        className="h-3 w-3 shrink-0 text-[var(--ve-brand-fg)]"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab(tab.id)}
-                      className="cursor-pointer truncate text-left"
-                      title={display}
-                    >
-                      {display}
-                    </button>
-                    {tab.dirty && (
-                      <span
-                        data-testid={`tab-dirty-dot-${tab.id}`}
-                        title={isVi ? "Có thay đổi chưa lưu" : "Unsaved changes"}
-                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ve-status-warning)]"
-                      />
-                    )}
-                    {tab.closable && (
-                      <div className="flex shrink-0 items-center gap-0.5">
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                )}
+
+                <div
+                  ref={tabScrollContainerRef}
+                  role="tablist"
+                  aria-label={isVi ? "Các tab đối tượng đang mở" : "Open object tabs"}
+                  data-testid="workspace-tablist"
+                  onWheel={(e) => {
+                    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                      e.currentTarget.scrollLeft += e.deltaY;
+                    }
+                  }}
+                  className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                >
+                  {tabs.map((tab, idx) => {
+                    const isSelected = tab.id === activeTab?.id;
+                    const display = tabDisplayLabel(tab);
+                    const showActions = isSelected ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100";
+                    return (
+                      <div
+                        key={tab.id}
+                        ref={(node) => {
+                          if (node) tabElementsRef.current.set(tab.id, node);
+                          else tabElementsRef.current.delete(tab.id);
+                        }}
+                        role="tab"
+                        tabIndex={isSelected ? 0 : -1}
+                        aria-selected={isSelected}
+                        data-testid={`workspace-tab-${tab.id}`}
+                        data-pinned={tab.pinned ? "true" : "false"}
+                        data-preview={tab.isPreview ? "true" : "false"}
+                        data-dirty={tab.dirty ? "true" : "false"}
+                        onKeyDown={(e) => handleTabKeyDown(e, idx, tab)}
+                        className={`group flex h-8 max-w-[220px] shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors duration-150 ${
+                          isSelected
+                            ? "border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] text-[var(--ve-text-primary)]"
+                            : "border-transparent text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)]/60 hover:text-[var(--ve-text-primary)]"
+                        }`}
+                      >
+                        {tab.pinned && (
+                          <Pin
+                            className="h-3 w-3 shrink-0 text-[var(--ve-brand-fg)]"
+                            aria-hidden="true"
+                          />
+                        )}
                         <button
                           type="button"
-                          data-testid={`pin-tab-${tab.id}`}
-                          aria-label={
-                            tab.pinned
+                          onClick={() => setActiveTab(tab.id)}
+                          onDoubleClick={() => promoteTab(tab.id)}
+                          className={`cursor-pointer truncate text-left ${tab.isPreview ? "italic" : ""}`}
+                          title={
+                            tab.isPreview
                               ? isVi
-                                ? `Bỏ ghim tab ${display}`
-                                : `Unpin tab ${display}`
-                              : isVi
-                                ? `Ghim tab ${display}`
-                                : `Pin tab ${display}`
+                                ? `${display} (Tab xem tạm — bấm đúp hoặc ghim để giữ lại)`
+                                : `${display} (Preview tab — double-click or pin to keep)`
+                              : display
                           }
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            togglePinTab(tab.id);
-                          }}
-                          className="cursor-pointer rounded p-0.5 text-[var(--ve-text-muted)] opacity-60 hover:bg-[var(--ve-bg-muted)] hover:text-[var(--ve-text-primary)] hover:opacity-100"
                         >
-                          {tab.pinned ? (
-                            <PinOff className="h-3 w-3" />
-                          ) : (
-                            <Pin className="h-3 w-3" />
-                          )}
+                          {display}
+                        </button>
+                        {tab.dirty && (
+                          <span
+                            data-testid={`tab-dirty-dot-${tab.id}`}
+                            title={isVi ? "Có thay đổi chưa lưu" : "Unsaved changes"}
+                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ve-status-warning)]"
+                          />
+                        )}
+                        {tab.closable && (
+                          <div className={`flex shrink-0 items-center gap-0.5 transition-opacity ${showActions}`}>
+                            <button
+                              type="button"
+                              data-testid={`pin-tab-${tab.id}`}
+                              aria-label={
+                                tab.pinned
+                                  ? isVi
+                                    ? `Bỏ ghim tab ${display}`
+                                    : `Unpin tab ${display}`
+                                  : isVi
+                                    ? `Ghim tab ${display}`
+                                    : `Pin tab ${display}`
+                              }
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                togglePinTab(tab.id);
+                              }}
+                              className="cursor-pointer rounded p-0.5 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)] hover:text-[var(--ve-text-primary)]"
+                            >
+                              {tab.pinned ? (
+                                <PinOff className="h-3 w-3" />
+                              ) : (
+                                <Pin className="h-3 w-3" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`close-tab-${tab.id}`}
+                              aria-label={`${t.closeTab}: ${display}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                requestCloseTab(tab.id);
+                              }}
+                              className="cursor-pointer rounded p-0.5 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)] hover:text-[var(--ve-text-primary)]"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {canScrollRight && (
+                  <button
+                    type="button"
+                    aria-label={isVi ? "Cuộn tab sang phải" : "Scroll tabs right"}
+                    onClick={() => scrollTabsBy(180)}
+                    className="flex h-7 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)] hover:text-[var(--ve-text-primary)]"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                )}
+
+                {/* Structured Tab Switcher & Actions Popover (active checkmark, search, divider) */}
+                <div ref={tabMenuRef} className="relative shrink-0">
+                  <button
+                    type="button"
+                    data-testid="tab-overflow-trigger"
+                    aria-expanded={tabMenuOpen}
+                    aria-label={isVi ? "Danh sách & thao tác tab" : "Open tabs & actions"}
+                    onClick={() => {
+                      setTabSearch("");
+                      setTabMenuOpen((v) => !v);
+                    }}
+                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] px-2 text-xs text-[var(--ve-text-muted)] hover:border-[var(--ve-border-strong)] hover:text-[var(--ve-text-primary)]"
+                  >
+                    <MoreHorizontal className="h-3.5 w-3.5" />
+                    <span className="font-mono text-[11px] tabular-nums">{tabs.length}</span>
+                  </button>
+
+                  {tabMenuOpen && (
+                    <div
+                      data-testid="tab-overflow-popover"
+                      className="absolute top-9 right-0 z-40 w-64 rounded-xl border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-1.5 text-xs shadow-[var(--ve-shadow-md)]"
+                    >
+                      {tabs.length >= 4 && (
+                        <div className="relative mb-1.5 px-1 pt-0.5">
+                          <Search className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-[var(--ve-text-muted)]" />
+                          <Input
+                            value={tabSearch}
+                            onChange={(e) => setTabSearch(e.target.value)}
+                            placeholder={isVi ? "Tìm tab đang mở..." : "Search open tabs..."}
+                            className="h-7 pl-7 text-xs"
+                            aria-label={isVi ? "Tìm tab đang mở" : "Search open tabs"}
+                          />
+                        </div>
+                      )}
+
+                      <div className="max-h-52 space-y-0.5 overflow-y-auto">
+                        {filteredMenuTabs.map((tb) => {
+                          const isCurrent = tb.id === activeTab?.id;
+                          return (
+                            <button
+                              key={tb.id}
+                              type="button"
+                              data-testid={`tab-menu-item-${tb.id}`}
+                              onClick={() => {
+                                setActiveTab(tb.id);
+                                setTabMenuOpen(false);
+                              }}
+                              className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
+                                isCurrent
+                                  ? "bg-[var(--ve-bg-muted)] font-semibold text-[var(--ve-text-primary)]"
+                                  : "text-[var(--ve-text-secondary)] hover:bg-[var(--ve-bg-subtle)] hover:text-[var(--ve-text-primary)]"
+                              }`}
+                            >
+                              <span className="flex min-w-0 items-center gap-1.5">
+                                <span className="w-3.5 shrink-0">
+                                  {isCurrent && (
+                                    <Check
+                                      className="h-3.5 w-3.5 text-[var(--ve-text-primary)]"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                </span>
+                                {tb.pinned && (
+                                  <Pin className="h-3 w-3 shrink-0 text-[var(--ve-brand-fg)]" />
+                                )}
+                                <span className={`truncate ${tb.isPreview ? "italic" : ""}`}>
+                                  {tabDisplayLabel(tb)}
+                                </span>
+                              </span>
+                              {tb.dirty && (
+                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ve-status-warning)]" />
+                              )}
+                            </button>
+                          );
+                        })}
+                        {filteredMenuTabs.length === 0 && (
+                          <div className="px-2 py-2 text-center text-[11px] text-[var(--ve-text-muted)]">
+                            {isVi ? "Không tìm thấy tab phù hợp" : "No matching tabs"}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Clear Divider separating tab list from actions */}
+                      <div
+                        data-testid="tab-menu-divider"
+                        className="my-1.5 border-t border-[var(--ve-border-default)]"
+                      />
+
+                      <div className="space-y-0.5">
+                        {activeTab?.closable && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              togglePinTab(activeTab.id);
+                              setTabMenuOpen(false);
+                            }}
+                            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[var(--ve-text-secondary)] hover:bg-[var(--ve-bg-subtle)] hover:text-[var(--ve-text-primary)]"
+                          >
+                            {activeTab.pinned ? (
+                              <PinOff className="h-3.5 w-3.5" />
+                            ) : (
+                              <Pin className="h-3.5 w-3.5" />
+                            )}
+                            <span>
+                              {activeTab.pinned
+                                ? isVi
+                                  ? "Bỏ ghim tab đang mở"
+                                  : "Unpin active tab"
+                                : isVi
+                                  ? "Ghim tab đang mở"
+                                  : "Pin active tab"}
+                            </span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={closableOtherUnpinnedCount === 0}
+                          onClick={() => {
+                            if (activeTab) requestCloseOtherTabs(activeTab.id);
+                            setTabMenuOpen(false);
+                          }}
+                          className="flex w-full cursor-pointer items-center rounded-lg px-2 py-1.5 text-left text-[var(--ve-text-secondary)] hover:bg-[var(--ve-bg-subtle)] hover:text-[var(--ve-text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {isVi ? "Đóng các tab khác" : "Close other tabs"}
                         </button>
                         <button
                           type="button"
-                          data-testid={`close-tab-${tab.id}`}
-                          aria-label={`${t.closeTab}: ${display}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            requestCloseTab(tab.id);
+                          disabled={closableUnpinnedCount === 0}
+                          onClick={() => {
+                            requestCloseAllTabs();
+                            setTabMenuOpen(false);
                           }}
-                          className="cursor-pointer rounded p-0.5 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)] hover:text-[var(--ve-text-primary)]"
+                          className="flex w-full cursor-pointer items-center rounded-lg px-2 py-1.5 text-left text-[var(--ve-danger-text)] hover:bg-[var(--ve-danger-bg)] disabled:cursor-not-allowed disabled:opacity-40"
                         >
-                          <X className="h-3 w-3" />
+                          {isVi ? "Đóng tất cả tab chưa ghim" : "Close all unpinned tabs"}
                         </button>
                       </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Tab Overflow & Bulk Actions Menu (WS04) */}
-            <DropdownMenu
-              align="left"
-              triggerLabel={isVi ? "Quản lý tab" : "Tab actions & overflow"}
-              trigger={
-                <span
-                  data-testid="tab-overflow-trigger"
-                  className="inline-flex items-center gap-1 text-[var(--ve-text-muted)]"
-                >
-                  <MoreHorizontal className="h-3.5 w-3.5" />
-                  <span className="font-mono text-[10px] tabular-nums">{tabs.length}</span>
-                </span>
-              }
-              items={[
-                ...tabs.map((tb) => ({
-                  id: `jump-${tb.id}`,
-                  label: `${tb.pinned && tb.id !== "overview" ? "📌 " : ""}${tabDisplayLabel(tb)}${tb.dirty ? " •" : ""}`,
-                  onSelect: () => setActiveTab(tb.id),
-                })),
-                ...(activeTab?.closable
-                  ? [
-                      {
-                        id: "toggle-pin-active",
-                        label: activeTab.pinned
-                          ? isVi
-                            ? "Bỏ ghim tab đang mở"
-                            : "Unpin active tab"
-                          : isVi
-                            ? "Ghim tab đang mở"
-                            : "Pin active tab",
-                        onSelect: () => togglePinTab(activeTab.id),
-                      },
-                    ]
-                  : []),
-                {
-                  id: "close-others",
-                  label: isVi ? "Đóng các tab khác" : "Close other tabs",
-                  disabled: tabs.filter((tb) => tb.closable && !tb.pinned && tb.id !== activeTab?.id)
-                    .length === 0,
-                  onSelect: () => {
-                    if (activeTab) requestCloseOtherTabs(activeTab.id);
-                  },
-                },
-                {
-                  id: "close-all",
-                  label: isVi ? "Đóng tất cả tab chưa ghim" : "Close all unpinned tabs",
-                  danger: true,
-                  disabled: tabs.filter((tb) => tb.closable && !tb.pinned).length === 0,
-                  onSelect: requestCloseAllTabs,
-                },
-              ]}
-            />
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
           </div>
 
-          <div className="relative flex items-center gap-2 text-xs">
+          <div className="relative flex shrink-0 items-center gap-2 text-xs">
             <SelectMenu
               size="sm"
               align="right"
@@ -597,19 +833,22 @@ export function App() {
                   <span className="inline-flex items-center gap-1.5">
                     <User className="h-3.5 w-3.5 text-[var(--ve-text-muted)]" aria-hidden="true" />
                     <span data-testid="signed-in-user">{meQuery.data.username}</span>
-                    <ChevronDown className="h-3.5 w-3.5 text-[var(--ve-text-muted)]" aria-hidden="true" />
+                    <ChevronDown
+                      className="h-3.5 w-3.5 text-[var(--ve-text-muted)]"
+                      aria-hidden="true"
+                    />
                   </span>
                 }
                 items={[
                   {
                     id: "overview",
                     label: t.navOverview,
-                    onSelect: () => handleNav("overview", "navOverview"),
+                    onSelect: () => setActiveSection("overview"),
                   },
                   {
                     id: "projects",
                     label: t.navProjects,
-                    onSelect: () => handleNav("projects", "navProjects"),
+                    onSelect: () => setActiveSection("projects"),
                   },
                   {
                     id: "logout",
@@ -627,6 +866,47 @@ export function App() {
           ref={mainScrollRef}
           className="flex-1 overflow-y-auto bg-[var(--ve-bg-canvas)] px-4 py-3"
         >
+          {/* Primary Sidebar Section Views (kept mounted for filter/scroll preservation) */}
+          <div
+            data-testid="section-panel-overview"
+            className={!activeTab && activeSection === "overview" ? "block min-w-0" : "hidden"}
+          >
+            <OverviewView />
+          </div>
+          <div
+            data-testid="section-panel-projects"
+            className={!activeTab && activeSection === "projects" ? "block min-w-0" : "hidden"}
+          >
+            <ProjectsView />
+          </div>
+          <div
+            data-testid="section-panel-targets"
+            className={!activeTab && activeSection === "targets" ? "block min-w-0" : "hidden"}
+          >
+            <TargetsView />
+          </div>
+          <div
+            key={`sec-datasets-${activeProjectId ?? "none"}`}
+            data-testid="section-panel-datasets"
+            className={!activeTab && activeSection === "datasets" ? "block min-w-0" : "hidden"}
+          >
+            <DatasetsView />
+          </div>
+          <div
+            key={`sec-runs-${activeProjectId ?? "none"}`}
+            data-testid="section-panel-runs"
+            className={!activeTab && activeSection === "runs" ? "block min-w-0" : "hidden"}
+          >
+            <RunsView tabId="__section_runs__" isTabActive={!activeTab && activeSection === "runs"} />
+          </div>
+          <div
+            data-testid="section-panel-providers"
+            className={!activeTab && activeSection === "providers" ? "block min-w-0" : "hidden"}
+          >
+            <ProvidersView />
+          </div>
+
+          {/* Open Object Tabs (Specific Runs, etc.) */}
           {tabs.map((tab) => {
             const isActive = tab.id === activeTab?.id;
             return (
@@ -637,10 +917,6 @@ export function App() {
                 data-testid={`tabpanel-${tab.id}`}
                 className={isActive ? "block min-w-0" : "hidden"}
               >
-                {tab.kind === "overview" && <OverviewView />}
-                {tab.kind === "projects" && <ProjectsView />}
-                {tab.kind === "targets" && <TargetsView />}
-                {tab.kind === "datasets" && <DatasetsView tabId={tab.id} />}
                 {tab.kind === "runs" && (
                   <RunsView
                     tabId={tab.id}
@@ -648,7 +924,7 @@ export function App() {
                     initialRunId={tab.resourceId}
                   />
                 )}
-                {tab.kind === "providers" && <ProvidersView />}
+                {tab.kind === "datasets" && <DatasetsView tabId={tab.id} />}
               </div>
             );
           })}

@@ -900,7 +900,7 @@ export function RunsView({
 
   const isDedicatedRunTab = Boolean(initialRunId);
 
-  const openRunInDedicatedTab = (r: { id: string; name: string }) => {
+  const openRunInDedicatedTab = (r: { id: string; name: string }, preview = true) => {
     if (tabId) {
       openTab({
         id: buildCanonicalTabId("runs", activeProjectId, r.id),
@@ -910,6 +910,7 @@ export function RunsView({
         projectId: activeProjectId ?? undefined,
         resourceId: r.id,
         closable: true,
+        isPreview: preview,
       });
     } else {
       setSelectedRunId(r.id);
@@ -1041,7 +1042,8 @@ export function RunsView({
                       return (
                         <tr
                           key={r.id}
-                          onClick={() => openRunInDedicatedTab(r)}
+                          onClick={() => openRunInDedicatedTab(r, true)}
+                          onDoubleClick={() => openRunInDedicatedTab(r, false)}
                           data-testid={`run-row-${r.id}`}
                           className={`h-10 cursor-pointer border-b border-[var(--ve-border-subtle)] transition-colors ${
                             isSel
@@ -1088,7 +1090,7 @@ export function RunsView({
                                 }
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  openRunInDedicatedTab(r);
+                                  openRunInDedicatedTab(r, false);
                                 }}
                                 className="cursor-pointer rounded p-1 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)] hover:text-[var(--ve-text-primary)]"
                               >

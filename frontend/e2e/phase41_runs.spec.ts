@@ -216,8 +216,8 @@ test("Phase 4.1.1 H-AC12: Real browser SSE disconnect/reconnect catches up >2,00
   }
 
   // Verify no-code Create Run modal, UX02 collapsed advanced options & 0-retry / JSON parity in real browser
-  // Switch back to Runs list tab (since clicking run row opened its dedicated full-height Run Detail tab!)
-  await page.getByTestId(`workspace-tab-p:${projectId}:runs`).getByRole("button").first().click();
+  // Return to Runs section via section anchor (object-only tabs keep sidebar sections out of tab bar!)
+  await page.getByTestId("active-section-anchor").click();
   await page.getByTestId("open-create-run-btn").click();
   await page.getByTestId("advanced-run-options-toggle").click();
   await expect(
@@ -703,47 +703,53 @@ test("Phase 4.1 WS01-WS06: Multi-tab workspace preserves filter, protects dirty/
   await page.goto("/");
   await page.getByTestId("nav-runs").click();
 
-  const runsTabId = `p:${projA}:runs`;
   const runDetailTabId = `p:${projA}:runs:${runId}`;
 
-  // Type a search filter in Runs list tab (WS03)
+  // Type a search filter in Runs section (WS03)
   const searchInput = page
-    .getByTestId(`tabpanel-${runsTabId}`)
+    .getByTestId("section-panel-runs")
     .getByRole("textbox", { name: "Search runs" });
   await searchInput.fill("Multi-tab");
 
-  // Open dedicated Run Detail tab (WS01/WS02) & click again to verify zero duplication
-  await page.getByTestId(`open-run-tab-${runId}`).click();
+  // Single-click opens VS Code-style preview tab (italic), ExternalLink promotes to permanent tab (WS01/WS02)
+  await page.getByTestId(`run-row-${runId}`).click();
   await expect(page.getByTestId(`workspace-tab-${runDetailTabId}`)).toBeVisible();
+  await expect(page.getByTestId(`workspace-tab-${runDetailTabId}`)).toHaveAttribute(
+    "data-preview",
+    "true",
+  );
   await expect(page.getByTestId(`workspace-tab-${runDetailTabId}`)).toHaveCount(1);
 
-  // Switch back to Runs list tab -> search filter MUST be preserved (WS03)!
-  await page.getByTestId(`workspace-tab-${runsTabId}`).getByRole("button").first().click();
+  // Switch back to Runs section -> search filter MUST be preserved (WS03)!
+  await page.getByTestId("active-section-anchor").click();
   await expect(searchInput).toHaveValue("Multi-tab");
 
-  // Pin the Run Detail tab (WS04)
+  // Pin the Run Detail tab (promotes preview -> pinned permanent tab, WS04)
+  await page.getByTestId(`workspace-tab-${runDetailTabId}`).hover();
   await page.getByTestId(`pin-tab-${runDetailTabId}`).click();
   await expect(page.getByTestId(`workspace-tab-${runDetailTabId}`)).toHaveAttribute(
     "data-pinned",
     "true",
   );
+  await expect(page.getByTestId(`workspace-tab-${runDetailTabId}`)).toHaveAttribute(
+    "data-preview",
+    "false",
+  );
 
-  // Open Create Run modal -> marks Runs tab dirty -> close triggers confirmation dialog (WS03/WS04)
-  await page.getByTestId(`tabpanel-${runsTabId}`).getByTestId("open-create-run-btn").click();
-  await expect(page.getByTestId(`tab-dirty-dot-${runsTabId}`)).toBeVisible();
-  await page.getByTestId(`close-tab-${runsTabId}`).dispatchEvent("click");
-  await expect(page.getByTestId("dirty-tab-confirm-dialog")).toBeVisible();
-  await page.getByTestId("cancel-dirty-tab-close").click();
-  await expect(page.getByTestId(`workspace-tab-${runsTabId}`)).toBeVisible();
+  // Open Tab Switcher Popover -> verify active indicator & divider
+  await page.getByTestId(`workspace-tab-${runDetailTabId}`).getByRole("button").first().click();
+  await page.getByTestId("tab-overflow-trigger").click();
+  await expect(page.getByTestId("tab-overflow-popover")).toBeVisible();
+  await expect(page.getByTestId("tab-menu-divider")).toBeVisible();
+  await page.keyboard.press("Escape");
 
   if (process.env.PW_WS_SCREENSHOT_PATH) {
     await page.screenshot({ path: process.env.PW_WS_SCREENSHOT_PATH, fullPage: true });
   }
 
-  // Reload page -> persisted workspace restores pinned Run Detail + Runs tab cleanly (WS05)
+  // Reload page -> persisted workspace restores pinned Run Detail tab cleanly (WS05)
   await page.reload();
   await expect(page.getByTestId(`workspace-tab-${runDetailTabId}`)).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByTestId(`workspace-tab-${runsTabId}`)).toBeVisible();
 });
 
 /**

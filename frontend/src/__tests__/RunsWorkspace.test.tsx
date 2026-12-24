@@ -639,74 +639,81 @@ describe("Phase 4.1 Runs Workspace (P41-AC31, GUX01-08, L03)", () => {
     expect((screen.getByTestId("advanced-run-options") as HTMLDetailsElement).open).toBe(false);
   });
 
-  it("WS01-WS06: canonical tab dedup, pin protection, project-isolated persistence, and sticky 100-row DataTable", () => {
+  it("WS01-WS06: object-only tabs, VS Code preview tab reuse/promotion, pin protection, project-isolated persistence, and sticky 100-row DataTable", () => {
     window.localStorage.clear();
     const store = useAppStore.getState();
     store.resetWorkspace();
     store.setCurrentUserId("user-ws-1");
     store.setActiveProjectId("proj-A");
 
-    const runsTabId = buildCanonicalTabId("runs", "proj-A");
-    const runDetailTabId = buildCanonicalTabId("runs", "proj-A", "run-42");
-    const datasetsTabId = buildCanonicalTabId("datasets", "proj-A");
+    // Sidebar navigation changes activeSection WITHOUT spawning redundant section tabs
+    useAppStore.getState().setActiveSection("runs");
+    expect(useAppStore.getState().activeSection).toBe("runs");
+    expect(useAppStore.getState().tabs).toHaveLength(0);
 
-    // WS01/WS02: open & dedup canonical tabs
+    const run41TabId = buildCanonicalTabId("runs", "proj-A", "run-41");
+    const run42TabId = buildCanonicalTabId("runs", "proj-A", "run-42");
+    const run43TabId = buildCanonicalTabId("runs", "proj-A", "run-43");
+
+    // VS Code preview tab: single-click run-41 -> preview; single-click run-42 -> reuses preview slot!
     useAppStore.getState().openTab({
-      id: runsTabId,
+      id: run41TabId,
       kind: "runs",
       titleKey: "navRuns",
+      label: "Mock Run #41",
       projectId: "proj-A",
+      resourceId: "run-41",
       closable: true,
+      isPreview: true,
     });
+    expect(useAppStore.getState().tabs.map((t) => t.id)).toEqual([run41TabId]);
+    expect(useAppStore.getState().tabs[0]?.isPreview).toBe(true);
+
     useAppStore.getState().openTab({
-      id: runsTabId,
-      kind: "runs",
-      titleKey: "navRuns",
-      projectId: "proj-A",
-      closable: true,
-    });
-    useAppStore.getState().openTab({
-      id: runDetailTabId,
+      id: run42TabId,
       kind: "runs",
       titleKey: "navRuns",
       label: "Mock Run #42",
       projectId: "proj-A",
       resourceId: "run-42",
       closable: true,
+      isPreview: true,
     });
+    expect(useAppStore.getState().tabs.map((t) => t.id)).toEqual([run42TabId]);
+
+    // Promote run-42 (e.g. double-click) then open run-43 -> both stay open, zero duplicates
+    useAppStore.getState().promoteTab(run42TabId);
+    expect(useAppStore.getState().tabs[0]?.isPreview).toBe(false);
     useAppStore.getState().openTab({
-      id: datasetsTabId,
-      kind: "datasets",
-      titleKey: "navDatasets",
+      id: run43TabId,
+      kind: "runs",
+      titleKey: "navRuns",
+      label: "Mock Run #43",
       projectId: "proj-A",
+      resourceId: "run-43",
       closable: true,
+      isPreview: false,
     });
+    expect(useAppStore.getState().tabs.map((t) => t.id)).toEqual([run42TabId, run43TabId]);
 
-    expect(useAppStore.getState().tabs.map((t) => t.id)).toEqual([
-      "overview",
-      runsTabId,
-      runDetailTabId,
-      datasetsTabId,
-    ]);
-
-    // WS04: pin runDetailTabId, then closeAllTabs preserves overview + pinned tab
-    useAppStore.getState().togglePinTab(runDetailTabId);
-    useAppStore.getState().setTabDirty(runDetailTabId, true);
+    // WS04: pin run42TabId, then closeAllTabs preserves pinned tab
+    useAppStore.getState().togglePinTab(run42TabId);
+    useAppStore.getState().setTabDirty(run42TabId, true);
     useAppStore.getState().closeAllTabs();
-    expect(useAppStore.getState().tabs.map((t) => t.id)).toEqual(["overview", runDetailTabId]);
+    expect(useAppStore.getState().tabs.map((t) => t.id)).toEqual([run42TabId]);
 
     // WS05: persisted payload stores minimal metadata only (never dirty flag or raw data)
-    const rawSaved = window.localStorage.getItem("vieval_workspace_tabs_v1:user-ws-1:proj-A");
+    const rawSaved = window.localStorage.getItem("vieval_workspace_tabs_v2:user-ws-1:proj-A");
     expect(rawSaved).toBeTruthy();
     expect(rawSaved).not.toContain('"dirty":true');
 
     // WS05: project isolation — switching to proj-B does not leak proj-A tabs
     useAppStore.getState().setActiveProjectId("proj-B");
-    expect(useAppStore.getState().tabs.map((t) => t.id)).toEqual(["overview"]);
+    expect(useAppStore.getState().tabs).toEqual([]);
 
     // Switching back to proj-A restores proj-A tabs cleanly
     useAppStore.getState().setActiveProjectId("proj-A");
-    expect(useAppStore.getState().tabs.map((t) => t.id)).toEqual(["overview", runDetailTabId]);
+    expect(useAppStore.getState().tabs.map((t) => t.id)).toEqual([run42TabId]);
 
     // WS06: sticky header & 100 synthetic rows render cleanly in existing DataTable
     const rows = Array.from({ length: 100 }, (_, i) => ({
