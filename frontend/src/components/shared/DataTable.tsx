@@ -15,11 +15,13 @@ export interface DataTableProps<TData> {
   selectedRowId?: string | null;
   getRowId?: (row: TData) => string;
   onRowClick?: (row: TData) => void;
+  maxHeightClassName?: string;
   className?: string;
 }
 
 /**
- * Reusable TanStack Table v8 DataTable with Balanced-Compact density (36px header / 40px rows, DR-05, U03).
+ * Reusable TanStack Table v8 DataTable with Balanced-Compact density (36px header / 40px rows, DR-05, U03)
+ * and sticky header + horizontal scroll ergonomics for 100-1,000-row QA tables (WS06).
  */
 export function DataTable<TData>({
   data,
@@ -29,6 +31,7 @@ export function DataTable<TData>({
   selectedRowId,
   getRowId,
   onRowClick,
+  maxHeightClassName = "max-h-[65vh]",
   className,
 }: DataTableProps<TData>) {
   const table = useReactTable({
@@ -45,21 +48,22 @@ export function DataTable<TData>({
         className,
       )}
     >
-      <table className="w-full border-collapse text-left text-[13px]">
-        <thead className="border-b border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] text-xs font-medium text-[var(--ve-text-muted)]">
-          {table.getHeaderGroups().map((hg) => (
-            <tr key={hg.id} className="h-[var(--ve-row-header)]">
-              {hg.headers.map((header) => (
-                <th key={header.id} className="px-3 font-medium">
-                  {header.isPlaceholder
-                    ? null
-                    : flexRender(header.column.columnDef.header, header.getContext())}
-                </th>
-              ))}
-            </tr>
-          ))}
-        </thead>
-        <tbody className="divide-y divide-[var(--ve-border-subtle)]">
+      <div className={cn("w-full overflow-x-auto overflow-y-auto", maxHeightClassName)}>
+        <table className="w-full min-w-max border-collapse text-left text-[13px]">
+          <thead className="sticky top-0 z-10 border-b border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] text-xs font-medium text-[var(--ve-text-muted)]">
+            {table.getHeaderGroups().map((hg) => (
+              <tr key={hg.id} className="h-[var(--ve-row-header)]">
+                {hg.headers.map((header) => (
+                  <th key={header.id} className="whitespace-nowrap px-3 font-medium">
+                    {header.isPlaceholder
+                      ? null
+                      : flexRender(header.column.columnDef.header, header.getContext())}
+                  </th>
+                ))}
+              </tr>
+            ))}
+          </thead>
+          <tbody className="divide-y divide-[var(--ve-border-subtle)]">
           {loading ? (
             Array.from({ length: 4 }).map((_, idx) => (
               <tr key={`skeleton-${idx}`} className="h-[var(--ve-row-data)]">
@@ -114,6 +118,7 @@ export function DataTable<TData>({
           )}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }

@@ -22,7 +22,7 @@ import {
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { apiClient, normalizeApiError } from "../api/client";
 import type { components } from "../api/schema";
-import { useAppStore } from "../store/useAppStore";
+import { buildCanonicalTabId, useAppStore } from "../store/useAppStore";
 import { CaseBuilderModal } from "./datasets/CaseBuilderModal";
 import { getDatasetsCopy } from "./datasets/i18n";
 import {
@@ -70,9 +70,9 @@ function lifecycleTone(status: string): "pass" | "uncertain" | "neutral" {
 /**
  * Modular No-code First Datasets, Test Cases & Rules Workspace (P3.12, P3.1 R04-R06).
  */
-export function DatasetsView() {
+export function DatasetsView({ tabId }: { tabId?: string } = {}) {
   const queryClient = useQueryClient();
-  const { activeProjectId, locale, openTab } = useAppStore();
+  const { activeProjectId, locale, openTab, setTabDirty } = useAppStore();
   const t = getDatasetsCopy(locale);
   const { pushToast } = useToast();
 
@@ -106,6 +106,14 @@ export function DatasetsView() {
   const [publishConfirmOpen, setPublishConfirmOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [importPreview, setImportPreview] = useState<ImportPreviewResponse | null>(null);
+
+  // Track unsaved modal work on this tab so closing warns before discard (WS03/WS04)
+  useEffect(() => {
+    if (!tabId) return;
+    const isDirty = caseModalOpen || Boolean(editingModalCase) || importOpen;
+    setTabDirty(tabId, isDirty);
+    return () => setTabDirty(tabId, false);
+  }, [tabId, caseModalOpen, editingModalCase, importOpen, setTabDirty]);
 
   // No-code Dataset Variables & Resources state
   const [draftVarEntries, setDraftVarEntries] = useState<VisualObjectEntry[]>([]);
@@ -1071,9 +1079,10 @@ export function DatasetsView() {
                       data-testid="dataset-next-go-runs"
                       onClick={() =>
                         openTab({
-                          id: "runs",
+                          id: buildCanonicalTabId("runs", activeProjectId),
                           kind: "runs",
                           titleKey: "navRuns",
+                          projectId: activeProjectId ?? undefined,
                           closable: true,
                         })
                       }

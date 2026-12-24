@@ -5,15 +5,18 @@ import {
   Database,
   FolderKanban,
   LayoutDashboard,
+  MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
+  Pin,
+  PinOff,
   Play,
   Server,
   Target,
   User,
   X,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { apiClient, bootstrapCsrfToken, normalizeApiError } from "./api/client";
 import { DatasetsView } from "./components/DatasetsView";
 import { LoginPage } from "./components/LoginPage";
@@ -23,9 +26,15 @@ import { ProvidersView } from "./components/ProvidersView";
 import { RunsView } from "./components/RunsView";
 import { sceneBrandWordmark } from "./components/SceneToggle";
 import { TargetsView } from "./components/TargetsView";
-import { DropdownMenu, SelectMenu, Tooltip } from "./components/ui";
+import { Button, DropdownMenu, ModalDialog, SelectMenu, Tooltip } from "./components/ui";
 import { messages, type Locale } from "./i18n/messages";
-import { useAppStore, type ThemeMode, type WorkspaceTabKind } from "./store/useAppStore";
+import {
+  buildCanonicalTabId,
+  useAppStore,
+  type ThemeMode,
+  type WorkspaceTab,
+  type WorkspaceTabKind,
+} from "./store/useAppStore";
 
 // Strictly dev-only lazy import; dead-code eliminated in production builds (U04, UAC04).
 const DevUiKitGallery = import.meta.env.DEV
@@ -47,17 +56,32 @@ export function App() {
     setLocale,
     setTheme,
     setCsrfToken,
+    setCurrentUserId,
     toggleSidebar,
     setActiveProjectId,
     openTab,
     closeTab,
+    closeOtherTabs,
+    closeAllTabs,
+    togglePinTab,
     setActiveTab,
     resetWorkspace,
   } = useAppStore();
   const t = messages[locale];
+  const isVi = locale === "vi";
 
   const [loginError, setLoginError] = useState<string | null>(null);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [pendingCloseAction, setPendingCloseAction] = useState<
+    | { type: "single"; tabId: string; dirtyLabels: string[] }
+    | { type: "others"; keepTabId: string; dirtyLabels: string[] }
+    | { type: "all"; dirtyLabels: string[] }
+    | null
+  >(null);
+
+  const mainScrollRef = useRef<HTMLElement | null>(null);
+  const tabScrollPositionsRef = useRef<Map<string, number>>(new Map());
+  const prevActiveTabIdRef = useRef<string>(activeTabId);
 
   const isDevGalleryRoute =
     import.meta.env.DEV &&
@@ -111,6 +135,23 @@ export function App() {
       return data;
     },
   });
+
+  useEffect(() => {
+    setCurrentUserId(meQuery.data?.id ?? null);
+  }, [meQuery.data?.id, setCurrentUserId]);
+
+  // Preserve & restore per-tab scroll position on tab switch (WS03)
+  useEffect(() => {
+    const el = mainScrollRef.current;
+    if (!el) return;
+    const prevId = prevActiveTabIdRef.current;
+    if (prevId && prevId !== activeTabId) {
+      tabScrollPositionsRef.current.set(prevId, el.scrollTop);
+    }
+    const saved = tabScrollPositionsRef.current.get(activeTabId) ?? 0;
+    el.scrollTop = saved;
+    prevActiveTabIdRef.current = activeTabId;
+  }, [activeTabId]);
 
   useEffect(() => {
     const first = projectsQuery.data?.[0];
@@ -171,14 +212,102 @@ export function App() {
 
   const activeTab = tabs.find((tb) => tb.id === activeTabId) ?? tabs[0];
 
+  const tabDisplayLabel = (tab: WorkspaceTab): string =>
+    tab.label ? tab.label : (t[tab.titleKey] ?? tab.titleKey);
+
   const handleNav = (kind: WorkspaceTabKind, titleKey: string) => {
+    const id = buildCanonicalTabId(kind, activeProjectId);
     openTab({
-      id: kind,
+      id,
       kind,
       titleKey,
-      projectId: activeProjectId ?? undefined,
+      projectId:
+        kind === "targets" || kind === "datasets" || kind === "runs"
+          ? (activeProjectId ?? undefined)
+          : undefined,
       closable: kind !== "overview",
     });
+  };
+
+  const requestCloseTab = (tabId: string) => {
+    const target = tabs.find((tb) => tb.id === tabId);
+    if (!target || !target.closable) return;
+    if (target.dirty) {
+      setPendingCloseAction({
+        type: "single",
+        tabId,
+        dirtyLabels: [tabDisplayLabel(target)],
+      });
+      return;
+    }
+    tabScrollPositionsRef.current.delete(tabId);
+    closeTab(tabId);
+  };
+
+  const requestCloseOtherTabs = (keepTabId: string) => {
+    const toClose = tabs.filter((tb) => tb.closable && !tb.pinned && tb.id !== keepTabId);
+    if (toClose.length === 0) return;
+    const dirtyOnes = toClose.filter((tb) => tb.dirty);
+    if (dirtyOnes.length > 0) {
+      setPendingCloseAction({
+        type: "others",
+        keepTabId,
+        dirtyLabels: dirtyOnes.map(tabDisplayLabel),
+      });
+      return;
+    }
+    for (const tb of toClose) tabScrollPositionsRef.current.delete(tb.id);
+    closeOtherTabs(keepTabId);
+  };
+
+  const requestCloseAllTabs = () => {
+    const toClose = tabs.filter((tb) => tb.closable && !tb.pinned);
+    if (toClose.length === 0) return;
+    const dirtyOnes = toClose.filter((tb) => tb.dirty);
+    if (dirtyOnes.length > 0) {
+      setPendingCloseAction({
+        type: "all",
+        dirtyLabels: dirtyOnes.map(tabDisplayLabel),
+      });
+      return;
+    }
+    for (const tb of toClose) tabScrollPositionsRef.current.delete(tb.id);
+    closeAllTabs();
+  };
+
+  const confirmPendingClose = () => {
+    if (!pendingCloseAction) return;
+    if (pendingCloseAction.type === "single") {
+      tabScrollPositionsRef.current.delete(pendingCloseAction.tabId);
+      closeTab(pendingCloseAction.tabId);
+    } else if (pendingCloseAction.type === "others") {
+      closeOtherTabs(pendingCloseAction.keepTabId);
+    } else {
+      closeAllTabs();
+    }
+    setPendingCloseAction(null);
+  };
+
+  const handleTabKeyDown = (e: React.KeyboardEvent, idx: number, tab: WorkspaceTab) => {
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      const next = tabs[(idx + 1) % tabs.length];
+      if (next) setActiveTab(next.id);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      const prev = tabs[(idx - 1 + tabs.length) % tabs.length];
+      if (prev) setActiveTab(prev.id);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      if (tabs[0]) setActiveTab(tabs[0].id);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      const last = tabs[tabs.length - 1];
+      if (last) setActiveTab(last.id);
+    } else if (e.key === "Delete" && tab.closable) {
+      e.preventDefault();
+      requestCloseTab(tab.id);
+    }
   };
 
   return (
@@ -275,35 +404,153 @@ export function App() {
         </nav>
       </aside>
 
-      {/* Main Content Area: IDE Tab Bar + Top Bar + Active View */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-12 items-center justify-between border-b border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] px-4">
-          <div role="tablist" className="flex items-center gap-1 overflow-x-auto">
-            {tabs.map((tab) => (
-              <div
-                key={tab.id}
-                role="tab"
-                aria-selected={tab.id === activeTab?.id}
-                className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150 ${tab.id === activeTab?.id
-                  ? "border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] text-[var(--ve-text-primary)] shadow-[var(--ve-shadow-xs)]"
-                  : "border-transparent text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-subtle)] hover:text-[var(--ve-text-primary)]"
-                  }`}
-              >
-                <button type="button" onClick={() => setActiveTab(tab.id)}>
-                  {t[tab.titleKey] ?? tab.titleKey}
-                </button>
-                {tab.closable && (
-                  <button
-                    type="button"
-                    aria-label={t.closeTab}
-                    onClick={() => closeTab(tab.id)}
-                    className="rounded p-0.5 text-[var(--ve-text-muted)] hover:text-[var(--ve-text-primary)]"
+      {/* Main Content Area: Flat Linear/Postman IDE Tab Bar + Mounted Multi-Tab Workspace */}
+      <div className="flex min-w-0 flex-1 flex-col bg-[var(--ve-bg-canvas)]">
+        <header className="flex h-11 items-center justify-between gap-2 border-b border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] px-3">
+          <div className="flex min-w-0 flex-1 items-center gap-1">
+            <div
+              role="tablist"
+              aria-label={isVi ? "Các tab đang mở" : "Open workspace tabs"}
+              data-testid="workspace-tablist"
+              className="flex min-w-0 items-center gap-0.5 overflow-x-auto"
+            >
+              {tabs.map((tab, idx) => {
+                const isSelected = tab.id === activeTab?.id;
+                const display = tabDisplayLabel(tab);
+                return (
+                  <div
+                    key={tab.id}
+                    role="tab"
+                    tabIndex={isSelected ? 0 : -1}
+                    aria-selected={isSelected}
+                    data-testid={`workspace-tab-${tab.id}`}
+                    data-pinned={tab.pinned ? "true" : "false"}
+                    data-dirty={tab.dirty ? "true" : "false"}
+                    onKeyDown={(e) => handleTabKeyDown(e, idx, tab)}
+                    className={`group flex h-8 max-w-[230px] shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors duration-150 ${
+                      isSelected
+                        ? "border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] text-[var(--ve-text-primary)]"
+                        : "border-transparent text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)]/60 hover:text-[var(--ve-text-primary)]"
+                    }`}
                   >
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-              </div>
-            ))}
+                    {tab.pinned && tab.id !== "overview" && (
+                      <Pin
+                        className="h-3 w-3 shrink-0 text-[var(--ve-brand-fg)]"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab(tab.id)}
+                      className="cursor-pointer truncate text-left"
+                      title={display}
+                    >
+                      {display}
+                    </button>
+                    {tab.dirty && (
+                      <span
+                        data-testid={`tab-dirty-dot-${tab.id}`}
+                        title={isVi ? "Có thay đổi chưa lưu" : "Unsaved changes"}
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ve-status-warning)]"
+                      />
+                    )}
+                    {tab.closable && (
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          type="button"
+                          data-testid={`pin-tab-${tab.id}`}
+                          aria-label={
+                            tab.pinned
+                              ? isVi
+                                ? `Bỏ ghim tab ${display}`
+                                : `Unpin tab ${display}`
+                              : isVi
+                                ? `Ghim tab ${display}`
+                                : `Pin tab ${display}`
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            togglePinTab(tab.id);
+                          }}
+                          className="cursor-pointer rounded p-0.5 text-[var(--ve-text-muted)] opacity-60 hover:bg-[var(--ve-bg-muted)] hover:text-[var(--ve-text-primary)] hover:opacity-100"
+                        >
+                          {tab.pinned ? (
+                            <PinOff className="h-3 w-3" />
+                          ) : (
+                            <Pin className="h-3 w-3" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`close-tab-${tab.id}`}
+                          aria-label={`${t.closeTab}: ${display}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            requestCloseTab(tab.id);
+                          }}
+                          className="cursor-pointer rounded p-0.5 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)] hover:text-[var(--ve-text-primary)]"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Tab Overflow & Bulk Actions Menu (WS04) */}
+            <DropdownMenu
+              align="left"
+              triggerLabel={isVi ? "Quản lý tab" : "Tab actions & overflow"}
+              trigger={
+                <span
+                  data-testid="tab-overflow-trigger"
+                  className="inline-flex items-center gap-1 text-[var(--ve-text-muted)]"
+                >
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                  <span className="font-mono text-[10px] tabular-nums">{tabs.length}</span>
+                </span>
+              }
+              items={[
+                ...tabs.map((tb) => ({
+                  id: `jump-${tb.id}`,
+                  label: `${tb.pinned && tb.id !== "overview" ? "📌 " : ""}${tabDisplayLabel(tb)}${tb.dirty ? " •" : ""}`,
+                  onSelect: () => setActiveTab(tb.id),
+                })),
+                ...(activeTab?.closable
+                  ? [
+                      {
+                        id: "toggle-pin-active",
+                        label: activeTab.pinned
+                          ? isVi
+                            ? "Bỏ ghim tab đang mở"
+                            : "Unpin active tab"
+                          : isVi
+                            ? "Ghim tab đang mở"
+                            : "Pin active tab",
+                        onSelect: () => togglePinTab(activeTab.id),
+                      },
+                    ]
+                  : []),
+                {
+                  id: "close-others",
+                  label: isVi ? "Đóng các tab khác" : "Close other tabs",
+                  disabled: tabs.filter((tb) => tb.closable && !tb.pinned && tb.id !== activeTab?.id)
+                    .length === 0,
+                  onSelect: () => {
+                    if (activeTab) requestCloseOtherTabs(activeTab.id);
+                  },
+                },
+                {
+                  id: "close-all",
+                  label: isVi ? "Đóng tất cả tab chưa ghim" : "Close all unpinned tabs",
+                  danger: true,
+                  disabled: tabs.filter((tb) => tb.closable && !tb.pinned).length === 0,
+                  onSelect: requestCloseAllTabs,
+                },
+              ]}
+            />
           </div>
 
           <div className="relative flex items-center gap-2 text-xs">
@@ -376,14 +623,69 @@ export function App() {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto bg-[var(--ve-bg-subtle)] p-5">
-          {activeTab?.kind === "overview" && <OverviewView />}
-          {activeTab?.kind === "projects" && <ProjectsView />}
-          {activeTab?.kind === "targets" && <TargetsView />}
-          {activeTab?.kind === "datasets" && <DatasetsView />}
-          {activeTab?.kind === "runs" && <RunsView />}
-          {activeTab?.kind === "providers" && <ProvidersView />}
+        <main
+          ref={mainScrollRef}
+          className="flex-1 overflow-y-auto bg-[var(--ve-bg-canvas)] px-4 py-3"
+        >
+          {tabs.map((tab) => {
+            const isActive = tab.id === activeTab?.id;
+            return (
+              <div
+                key={tab.id}
+                role="tabpanel"
+                aria-hidden={!isActive}
+                data-testid={`tabpanel-${tab.id}`}
+                className={isActive ? "block min-w-0" : "hidden"}
+              >
+                {tab.kind === "overview" && <OverviewView />}
+                {tab.kind === "projects" && <ProjectsView />}
+                {tab.kind === "targets" && <TargetsView />}
+                {tab.kind === "datasets" && <DatasetsView tabId={tab.id} />}
+                {tab.kind === "runs" && (
+                  <RunsView
+                    tabId={tab.id}
+                    isTabActive={isActive}
+                    initialRunId={tab.resourceId}
+                  />
+                )}
+                {tab.kind === "providers" && <ProvidersView />}
+              </div>
+            );
+          })}
         </main>
+
+        {/* Dirty Tab Unsaved Changes Confirmation Dialog (WS03 / WS04) */}
+        <ModalDialog
+          open={Boolean(pendingCloseAction)}
+          onOpenChange={(open) => {
+            if (!open) setPendingCloseAction(null);
+          }}
+          title={isVi ? "Tab đang có thay đổi chưa lưu" : "Unsaved changes in tab"}
+          description={
+            isVi
+              ? `Đóng tab sau có thể làm mất dữ liệu đang nhập: ${pendingCloseAction?.dirtyLabels.join(", ") ?? ""}. Bạn có chắc muốn tiếp tục?`
+              : `Closing the following tab(s) may discard unsaved form edits: ${pendingCloseAction?.dirtyLabels.join(", ") ?? ""}. Continue?`
+          }
+        >
+          <div className="flex justify-end gap-2 pt-2" data-testid="dirty-tab-confirm-dialog">
+            <Button
+              size="sm"
+              variant="secondary"
+              data-testid="cancel-dirty-tab-close"
+              onClick={() => setPendingCloseAction(null)}
+            >
+              {isVi ? "Quay lại" : "Cancel"}
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              data-testid="confirm-dirty-tab-close"
+              onClick={confirmPendingClose}
+            >
+              {isVi ? "Đóng và bỏ thay đổi" : "Close & Discard"}
+            </Button>
+          </div>
+        </ModalDialog>
       </div>
     </div>
   );

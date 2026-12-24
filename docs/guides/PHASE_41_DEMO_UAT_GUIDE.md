@@ -69,3 +69,9 @@
 - [ ] **UAT-03 (Luồng Excel → Publish → Run):** Nhập 1 file Excel tổng hợp mẫu (có 1 case có `expected_behavior` và 1 case để trống `expected_behavior`), lưu, xuất bản Snapshot, bấm nút *Chuyển sang Chạy kiểm thử (Runs)*, tạo và chạy Mock Run.
 - [ ] **UAT-04 (Đối chiếu Input / Expected / Actual):** Mở kết quả Run vừa chạy, kiểm tra case có kỳ vọng hiển thị đủ 3 khối **Đầu vào đã gửi**, **Kỳ vọng**, **Phản hồi thực tế**; kiểm tra case không có kỳ vọng hiển thị rõ **`Không có dữ liệu kỳ vọng`**; mở mục *Chi tiết kỹ thuật & Luồng sự kiện chẩn đoán* thấy đủ sự kiện và thông số.
 - [ ] **UAT-05 (Pause / Resume / Cancel):** Thử bấm *Tạm dừng* → *Tiếp tục* hoặc *Hủy lần chạy* trên một Run mock nhiều case, xác nhận trạng thái và bộ đếm cập nhật chính xác.
+- [ ] **UAT-06 (Workspace nhiều tab kiểu IDE — `WS01–WS06`):**
+  1. Mở đồng thời tab **Datasets** và **Chạy kiểm thử (Runs)**, bấm biểu tượng *Mở trong tab riêng* trên một dòng Run để mở tab chi tiết độc lập (bấm lại không tạo tab trùng).
+  2. Nhập từ khóa lọc ở tab Runs, chuyển sang tab khác rồi quay lại — xác nhận từ khóa lọc & vị trí cuộn vẫn được giữ nguyên.
+  3. Bấm biểu tượng *Ghim tab* trên tab chi tiết Run, sau đó mở menu `⋯` cạnh thanh tab → chọn *Đóng tất cả tab chưa ghim* — xác nhận tab đã ghim được giữ lại.
+  4. Mở modal *Tạo lần chạy mới* (chưa lưu) rồi bấm `×` đóng tab — xác nhận hộp thoại cảnh báo *"Tab đang có thay đổi chưa lưu"* xuất hiện và bấm *Quay lại* không làm mất dữ liệu.
+  5. Nhấn `F5` tải lại trang — xác nhận các tab đã mở của đúng dự án được khôi phục gọn gàng; đổi sang dự án khác xác nhận không lẫn tab giữa các dự án.

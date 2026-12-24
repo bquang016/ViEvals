@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ChevronRight,
+  ExternalLink,
   FileUp,
   Pause,
   Play,
@@ -13,11 +14,10 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { apiClient, normalizeApiError } from "../api/client";
 import type { components } from "../api/schema";
-import { useAppStore } from "../store/useAppStore";
+import { buildCanonicalTabId, useAppStore } from "../store/useAppStore";
 import { EmptyState, ErrorBanner, PageHeader } from "./shared";
 import {
   Button,
-  Card,
   Checkbox,
   FormField,
   Input,
@@ -150,14 +150,22 @@ function extractReadableInput(resolvedInput: Record<string, unknown> | null | un
   return { kind: "json", content: JSON.stringify(resolvedInput, null, 2) };
 }
 
-export function RunsView() {
+export function RunsView({
+  tabId,
+  isTabActive = true,
+  initialRunId,
+}: {
+  tabId?: string;
+  isTabActive?: boolean;
+  initialRunId?: string;
+} = {}) {
   const queryClient = useQueryClient();
-  const { activeProjectId, locale } = useAppStore();
+  const { activeProjectId, locale, openTab, setTabDirty } = useAppStore();
 
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [modeFilter, setModeFilter] = useState<string>("");
   const [searchText, setSearchText] = useState<string>("");
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(initialRunId ?? null);
   const [selectedCaseId, setSelectedCaseId] = useState<string | null>(null);
   const [caseStatusFilter, setCaseStatusFilter] = useState<string>("");
   const [actionError, setActionError] = useState<string | null>(null);
@@ -370,6 +378,13 @@ export function RunsView() {
     },
   });
 
+  // Track unsaved modal work on this tab so closing warns before discard (WS03/WS04)
+  useEffect(() => {
+    if (!tabId) return;
+    setTabDirty(tabId, createOpen || offlineOpen);
+    return () => setTabDirty(tabId, false);
+  }, [tabId, createOpen, offlineOpen, setTabDirty]);
+
   // Reset event buffer when switching selected run
   useEffect(() => {
     seenEventSeqRef.current = new Set();
@@ -383,9 +398,10 @@ export function RunsView() {
   const activeRunStatus = runDetailQuery.data?.status;
 
   // Durable SSE subscription + automatic 2s REST polling fallback with dedup (L03, R23, P41-D06)
+  // Pauses background polling/SSE when tab is inactive to avoid hidden ongoing requests (WS03).
   useEffect(() => {
-    if (!selectedRunId) {
-      setStreamMode("idle");
+    if (!selectedRunId || !isTabActive) {
+      if (!selectedRunId) setStreamMode("idle");
       return undefined;
     }
 
@@ -506,7 +522,7 @@ export function RunsView() {
       es?.close();
       if (pollTimer) clearInterval(pollTimer);
     };
-  }, [selectedRunId, activeRunStatus, activeProjectId, queryClient]);
+  }, [selectedRunId, isTabActive, activeRunStatus, activeProjectId, queryClient]);
 
   const parseStrictInt = (raw: string, fallback: number, min: number, max: number): number => {
     const trimmed = raw.trim();
@@ -705,7 +721,19 @@ export function RunsView() {
     onSuccess: (data) => {
       setCreateOpen(false);
       setPreflightResult(null);
-      setSelectedRunId(data.id);
+      if (tabId) {
+        openTab({
+          id: buildCanonicalTabId("runs", activeProjectId, data.id),
+          kind: "runs",
+          titleKey: "navRuns",
+          label: data.name,
+          projectId: activeProjectId ?? undefined,
+          resourceId: data.id,
+          closable: true,
+        });
+      } else {
+        setSelectedRunId(data.id);
+      }
       void queryClient.invalidateQueries({ queryKey: ["runs", activeProjectId] });
     },
     onError: (err) => {
@@ -870,218 +898,265 @@ export function RunsView() {
     );
   }
 
+  const isDedicatedRunTab = Boolean(initialRunId);
+
+  const openRunInDedicatedTab = (r: { id: string; name: string }) => {
+    if (tabId) {
+      openTab({
+        id: buildCanonicalTabId("runs", activeProjectId, r.id),
+        kind: "runs",
+        titleKey: "navRuns",
+        label: r.name,
+        projectId: activeProjectId ?? undefined,
+        resourceId: r.id,
+        closable: true,
+      });
+    } else {
+      setSelectedRunId(r.id);
+    }
+  };
+
   const isVi = locale === "vi";
 
   return (
-    <div className="space-y-4" data-testid="runs-workspace">
-      <PageHeader
-        title={isVi ? "Chạy kiểm thử (Runs)" : "Execution Runs"}
-        subtitle={
-          isVi
-            ? "Chọn Dataset đã xuất bản và Mock Chatbot để chạy kiểm thử, theo dõi tiến độ và đối chiếu Đầu vào / Kỳ vọng / Phản hồi thực tế (chưa chấm PASS/FAIL)."
-            : "Run published datasets against a Mock Chatbot, monitor progress, and inspect Input / Expected / Actual Output (Judge OFF — no evaluation verdicts yet)."
-        }
-        actions={
-          <div className="flex items-center gap-2">
+    <div className="space-y-3" data-testid="runs-workspace">
+      {!isDedicatedRunTab && (
+        <>
+          <PageHeader
+            title={isVi ? "Chạy kiểm thử (Runs)" : "Execution Runs"}
+            subtitle={
+              isVi
+                ? "Chọn Dataset đã xuất bản và Mock Chatbot để chạy kiểm thử; bấm vào một lần chạy để mở toàn màn hình trong tab riêng."
+                : "Run published datasets against a Mock Chatbot; click any run to inspect it full-height in its own workspace tab."
+            }
+            actions={
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="open-offline-import-btn"
+                  onClick={() => {
+                    setOfflinePreview(null);
+                    setOfflineOpen(true);
+                  }}
+                >
+                  <FileUp className="mr-1.5 h-3.5 w-3.5" />
+                  {isVi ? "Nhập phản hồi Offline" : "Import Offline Responses"}
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  data-testid="open-create-run-btn"
+                  onClick={() => {
+                    setPreflightResult(null);
+                    setCreateMode("nocode");
+                    setCreateOpen(true);
+                  }}
+                >
+                  <Plus className="mr-1.5 h-3.5 w-3.5" />
+                  {isVi ? "Tạo lần chạy mới" : "New Run"}
+                </Button>
+              </div>
+            }
+          />
+
+          {actionError && <ErrorBanner message={actionError} />}
+
+          {/* Compact Single-Row Filter Toolbar (Linear/Airtable style) */}
+          <div className="flex flex-wrap items-center gap-2 border-b border-[var(--ve-border-default)] pb-2.5">
+            <div className="w-56">
+              <Input
+                placeholder={isVi ? "Tìm theo tên lần chạy..." : "Search runs..."}
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+                aria-label="Search runs"
+              />
+            </div>
+            <div className="w-48">
+              <SelectMenu
+                ariaLabel="Filter status"
+                value={statusFilter}
+                onChange={setStatusFilter}
+                options={[
+                  { value: "", label: isVi ? "Mọi trạng thái" : "All statuses" },
+                  { value: "running", label: formatStatusLabel("running", locale) },
+                  { value: "paused", label: formatStatusLabel("paused", locale) },
+                  { value: "completed", label: formatStatusLabel("completed", locale) },
+                  {
+                    value: "completed_with_errors",
+                    label: formatStatusLabel("completed_with_errors", locale),
+                  },
+                  { value: "cancelled", label: formatStatusLabel("cancelled", locale) },
+                ]}
+              />
+            </div>
+            <div className="w-36">
+              <SelectMenu
+                ariaLabel="Filter mode"
+                value={modeFilter}
+                onChange={setModeFilter}
+                options={[
+                  { value: "", label: isVi ? "Mọi chế độ" : "All modes" },
+                  { value: "mock", label: isVi ? "Mock ($0)" : "Mock" },
+                  { value: "offline", label: "Offline" },
+                ]}
+              />
+            </div>
             <Button
-              variant="secondary"
+              variant="ghost"
               size="sm"
-              data-testid="open-offline-import-btn"
-              onClick={() => {
-                setOfflinePreview(null);
-                setOfflineOpen(true);
-              }}
+              onClick={() => void runsQuery.refetch()}
+              aria-label="Refresh runs"
             >
-              <FileUp className="mr-1.5 h-3.5 w-3.5" />
-              {isVi ? "Nhập phản hồi Offline" : "Import Offline Responses"}
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              data-testid="open-create-run-btn"
-              onClick={() => {
-                setPreflightResult(null);
-                setCreateMode("nocode");
-                setCreateOpen(true);
-              }}
-            >
-              <Plus className="mr-1.5 h-3.5 w-3.5" />
-              {isVi ? "Tạo lần chạy mới" : "New Run"}
+              <RefreshCw className="h-3.5 w-3.5" />
             </Button>
           </div>
-        }
-      />
 
-      {actionError && <ErrorBanner message={actionError} />}
-
-      {/* Filter Toolbar */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="w-56">
-          <Input
-            placeholder={isVi ? "Tìm theo tên lần chạy..." : "Search runs..."}
-            value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
-            aria-label="Search runs"
-          />
-        </div>
-        <div className="w-48">
-          <SelectMenu
-            ariaLabel="Filter status"
-            value={statusFilter}
-            onChange={setStatusFilter}
-            options={[
-              { value: "", label: isVi ? "Mọi trạng thái" : "All statuses" },
-              { value: "running", label: formatStatusLabel("running", locale) },
-              { value: "paused", label: formatStatusLabel("paused", locale) },
-              { value: "completed", label: formatStatusLabel("completed", locale) },
-              {
-                value: "completed_with_errors",
-                label: formatStatusLabel("completed_with_errors", locale),
-              },
-              { value: "cancelled", label: formatStatusLabel("cancelled", locale) },
-            ]}
-          />
-        </div>
-        <div className="w-36">
-          <SelectMenu
-            ariaLabel="Filter mode"
-            value={modeFilter}
-            onChange={setModeFilter}
-            options={[
-              { value: "", label: isVi ? "Mọi chế độ" : "All modes" },
-              { value: "mock", label: isVi ? "Mock ($0)" : "Mock" },
-              { value: "offline", label: "Offline" },
-            ]}
-          />
-        </div>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => void runsQuery.refetch()}
-          aria-label="Refresh runs"
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-        </Button>
-      </div>
-
-      {/* Runs Table */}
-      <Card className="overflow-hidden p-0">
-        {runsQuery.data && runsQuery.data.items.length > 0 ? (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
-              <thead>
-                <tr className="h-9 border-b border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] text-[11px] font-medium text-[var(--ve-text-muted)]">
-                  <th className="px-3">{isVi ? "Lần chạy" : "Run"}</th>
-                  <th className="px-3">{isVi ? "Chế độ" : "Mode"}</th>
-                  <th className="px-3">{isVi ? "Trạng thái thực thi" : "Execution Status"}</th>
-                  <th className="px-3">{isVi ? "Tiến độ (Lượt)" : "Progress (Turns)"}</th>
-                  <th className="px-3">
-                    {isVi ? "Lỗi / Bị chặn / Chưa chắc" : "Errors / Blocked / Uncertain"}
-                  </th>
-                  <th className="px-3 text-right">{isVi ? "Xem" : "Action"}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {runsQuery.data.items.map((r: RunSummary) => {
-                  const isSel = selectedRunId === r.id;
-                  return (
-                    <tr
-                      key={r.id}
-                      onClick={() => setSelectedRunId(r.id)}
-                      data-testid={`run-row-${r.id}`}
-                      className={`h-10 cursor-pointer border-b border-[var(--ve-border-subtle)] transition-colors ${
-                        isSel
-                          ? "bg-[var(--ve-bg-muted)] text-[var(--ve-text-primary)]"
-                          : "hover:bg-[var(--ve-bg-subtle)]"
-                      }`}
-                    >
-                      <td className="px-3 font-medium">
-                        <div>{r.name}</div>
-                        {r.parent_run_id && (
-                          <div className="font-mono text-[10px] text-[var(--ve-text-muted)]">
-                            {isVi
-                              ? `← chạy lại từ ${r.parent_run_id.slice(0, 8)}`
-                              : `← rerun of ${r.parent_run_id.slice(0, 8)}`}
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-3">
-                        <SemanticBadge variant="outline" tone="neutral">
-                          {r.run_mode === "mock" ? "Mock" : r.run_mode}
-                        </SemanticBadge>
-                      </td>
-                      <td className="px-3">
-                        <SemanticBadge variant="soft" tone={statusTone(r.status)}>
-                          {formatStatusLabel(r.status, locale)}
-                        </SemanticBadge>
-                      </td>
-                      <td className="px-3 font-mono tabular-nums">
-                        {r.completed_turns}/{r.total_turns} ({r.total_cases} cases)
-                      </td>
-                      <td className="px-3 font-mono tabular-nums text-[var(--ve-text-muted)]">
-                        {r.error_turns} {isVi ? "lỗi" : "err"} · {r.blocked_turns}{" "}
-                        {isVi ? "chặn" : "blk"} · {r.uncertain_turns} {isVi ? "chưa chắc" : "unc"}
-                      </td>
-                      <td className="px-3 text-right">
-                        <ChevronRight className="ml-auto h-3.5 w-3.5 text-[var(--ve-text-muted)]" />
-                      </td>
+          {/* Flat Full-Width Runs Table (Sticky header + horizontal/vertical scroll — Option A + WS06) */}
+          <div className="overflow-hidden rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)]">
+            {runsQuery.data && runsQuery.data.items.length > 0 ? (
+              <div className="max-h-[68vh] overflow-x-auto overflow-y-auto">
+                <table className="w-full min-w-[680px] border-collapse text-left text-xs">
+                  <thead className="sticky top-0 z-10">
+                    <tr className="h-9 border-b border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] text-[11px] font-medium text-[var(--ve-text-muted)]">
+                      <th className="whitespace-nowrap px-3">{isVi ? "Lần chạy" : "Run"}</th>
+                      <th className="whitespace-nowrap px-3">{isVi ? "Chế độ" : "Mode"}</th>
+                      <th className="whitespace-nowrap px-3">
+                        {isVi ? "Trạng thái thực thi" : "Execution Status"}
+                      </th>
+                      <th className="whitespace-nowrap px-3">
+                        {isVi ? "Tiến độ (Lượt)" : "Progress (Turns)"}
+                      </th>
+                      <th className="whitespace-nowrap px-3">
+                        {isVi ? "Lỗi / Bị chặn / Chưa chắc" : "Errors / Blocked / Uncertain"}
+                      </th>
+                      <th className="whitespace-nowrap px-3 text-right">
+                        {isVi ? "Mở" : "Open"}
+                      </th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                  </thead>
+                  <tbody>
+                    {runsQuery.data.items.map((r: RunSummary) => {
+                      const isSel = selectedRunId === r.id;
+                      return (
+                        <tr
+                          key={r.id}
+                          onClick={() => openRunInDedicatedTab(r)}
+                          data-testid={`run-row-${r.id}`}
+                          className={`h-10 cursor-pointer border-b border-[var(--ve-border-subtle)] transition-colors ${
+                            isSel
+                              ? "bg-[var(--ve-bg-muted)] text-[var(--ve-text-primary)]"
+                              : "hover:bg-[var(--ve-bg-subtle)]"
+                          }`}
+                        >
+                          <td className="px-3 font-medium">
+                            <div>{r.name}</div>
+                            {r.parent_run_id && (
+                              <div className="font-mono text-[10px] text-[var(--ve-text-muted)]">
+                                {isVi
+                                  ? `← chạy lại từ ${r.parent_run_id.slice(0, 8)}`
+                                  : `← rerun of ${r.parent_run_id.slice(0, 8)}`}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3">
+                            <SemanticBadge variant="outline" tone="neutral">
+                              {r.run_mode === "mock" ? "Mock" : r.run_mode}
+                            </SemanticBadge>
+                          </td>
+                          <td className="px-3">
+                            <SemanticBadge variant="soft" tone={statusTone(r.status)}>
+                              {formatStatusLabel(r.status, locale)}
+                            </SemanticBadge>
+                          </td>
+                          <td className="px-3 font-mono tabular-nums">
+                            {r.completed_turns}/{r.total_turns} ({r.total_cases} cases)
+                          </td>
+                          <td className="px-3 font-mono tabular-nums text-[var(--ve-text-muted)]">
+                            {r.error_turns} {isVi ? "lỗi" : "err"} · {r.blocked_turns}{" "}
+                            {isVi ? "chặn" : "blk"} · {r.uncertain_turns}{" "}
+                            {isVi ? "chưa chắc" : "unc"}
+                          </td>
+                          <td className="px-3 text-right">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                data-testid={`open-run-tab-${r.id}`}
+                                title={isVi ? "Mở trong tab riêng" : "Open in dedicated tab"}
+                                aria-label={
+                                  isVi ? `Mở tab riêng: ${r.name}` : `Open tab for ${r.name}`
+                                }
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openRunInDedicatedTab(r);
+                                }}
+                                className="cursor-pointer rounded p-1 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)] hover:text-[var(--ve-text-primary)]"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                              </button>
+                              <ChevronRight className="h-3.5 w-3.5 text-[var(--ve-text-muted)]" />
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="p-6">
+                <EmptyState
+                  title={isVi ? "Chưa có lần chạy kiểm thử nào" : "No execution runs yet"}
+                  description={
+                    isVi
+                      ? 'Nhấn "Tạo lần chạy mới" để chọn phiên bản Dataset đã xuất bản và Mock Chatbot, sau đó bắt đầu chạy.'
+                      : 'Click "New Run" to select a published Dataset version and a Mock Chatbot, then start execution.'
+                  }
+                />
+              </div>
+            )}
           </div>
-        ) : (
-          <div className="p-6">
-            <EmptyState
-              title={isVi ? "Chưa có lần chạy kiểm thử nào" : "No execution runs yet"}
-              description={
-                isVi
-                  ? 'Nhấn "Tạo lần chạy mới" để chọn phiên bản Dataset đã xuất bản và Mock Chatbot, sau đó bắt đầu chạy.'
-                  : 'Click "New Run" to select a published Dataset version and a Mock Chatbot, then start execution.'
-              }
-            />
-          </div>
-        )}
-      </Card>
+        </>
+      )}
 
-      {/* Run Detail Workspace */}
+      {/* Flat Full-Height Run Detail Workspace (Linear + Postman style — Option A + Option B) */}
       {runDetail && (
-        <div className="space-y-4" data-testid="run-detail-panel">
-          <Card className="space-y-3 p-4">
+        <div className="space-y-3" data-testid="run-detail-panel">
+          {isDedicatedRunTab && actionError && <ErrorBanner message={actionError} />}
+          <div className="space-y-2.5 border-b border-[var(--ve-border-default)] pb-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="space-y-0.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-semibold">{runDetail.name}</h3>
-                  <SemanticBadge variant="soft" tone={statusTone(runDetail.status)}>
-                    {formatStatusLabel(runDetail.status, locale)}
-                  </SemanticBadge>
-                  <SemanticBadge variant="outline" tone="neutral">
-                    {isVi ? "Chưa chấm điểm · Judge tắt" : "Not Evaluated · Judge OFF"}
-                  </SemanticBadge>
-                  <SemanticBadge
-                    variant="dot"
-                    tone={
-                      streamMode === "sse"
-                        ? "pass"
-                        : streamMode === "polling"
-                          ? "uncertain"
-                          : "neutral"
-                    }
-                  >
-                    {streamMode === "sse"
-                      ? isVi
-                        ? "Cập nhật trực tiếp"
-                        : "SSE Live"
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-semibold text-[var(--ve-text-primary)]">
+                  {runDetail.name}
+                </h2>
+                <SemanticBadge variant="soft" tone={statusTone(runDetail.status)}>
+                  {formatStatusLabel(runDetail.status, locale)}
+                </SemanticBadge>
+                <SemanticBadge variant="outline" tone="neutral">
+                  {isVi ? "Chưa chấm điểm · Judge tắt" : "Not Evaluated · Judge OFF"}
+                </SemanticBadge>
+                <SemanticBadge
+                  variant="dot"
+                  tone={
+                    streamMode === "sse"
+                      ? "pass"
                       : streamMode === "polling"
-                        ? isVi
-                          ? "Đồng bộ định kỳ (2s)"
-                          : "Polling 2s"
-                        : isVi
-                          ? "Đã đồng bộ"
-                          : "Synced"}
-                  </SemanticBadge>
-                </div>
+                        ? "uncertain"
+                        : "neutral"
+                  }
+                >
+                  {streamMode === "sse"
+                    ? isVi
+                      ? "Cập nhật trực tiếp"
+                      : "SSE Live"
+                    : streamMode === "polling"
+                      ? isVi
+                        ? "Đồng bộ định kỳ (2s)"
+                        : "Polling 2s"
+                      : isVi
+                        ? "Đã đồng bộ"
+                        : "Synced"}
+                </SemanticBadge>
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1152,64 +1227,50 @@ export function RunsView() {
               </div>
             </div>
 
-            {/* Progress Bar */}
-            <div className="space-y-1">
-              <div className="flex justify-between text-[11px] text-[var(--ve-text-muted)]">
+            {/* Compact Single-Line Metrics Strip + Slim Progress Bar (Postman/Linear style — no 4-box KPI bloat) */}
+            <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--ve-text-secondary)]">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                 <span>
-                  {isVi
-                    ? "Tiến độ gọi chatbot (Trạng thái thực thi — chưa phải kết quả Đạt/Không đạt)"
-                    : "Execution Progress (Execution status only — not PASS/FAIL evaluation)"}
+                  {isVi ? "Lượt:" : "Turns:"}{" "}
+                  <strong className="font-mono tabular-nums text-[var(--ve-text-primary)]">
+                    {runDetail.completed_turns}/{runDetail.total_turns}
+                  </strong>
                 </span>
-                <span className="font-mono tabular-nums">{progressPct}%</span>
+                <span>
+                  {isVi ? "Cases:" : "Cases:"}{" "}
+                  <strong className="font-mono tabular-nums text-[var(--ve-text-primary)]">
+                    {runDetail.completed_cases}/{runDetail.total_cases}
+                  </strong>
+                </span>
+                <span>
+                  {isVi ? "Lỗi / Bị chặn:" : "Error / Blocked:"}{" "}
+                  <strong className="font-mono tabular-nums text-[var(--ve-text-primary)]">
+                    {runDetail.error_turns} / {runDetail.blocked_turns}
+                  </strong>
+                </span>
+                <span>
+                  {isVi ? "Chưa chắc / Hủy:" : "Uncertain / Cancelled:"}{" "}
+                  <strong className="font-mono tabular-nums text-[var(--ve-text-primary)]">
+                    {runDetail.uncertain_turns} / {runDetail.cancelled_turns}
+                  </strong>
+                </span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--ve-bg-muted)]">
-                <div
-                  className="h-full bg-[var(--ve-text-primary)] transition-all"
-                  style={{ width: `${progressPct}%` }}
-                />
-              </div>
+              <span className="font-mono text-[11px] tabular-nums text-[var(--ve-text-muted)]">
+                {progressPct}%
+              </span>
             </div>
 
-            {/* Primary Execution Summary Counters (Always visible — UX05) */}
-            <div className="grid grid-cols-2 gap-2 text-xs md:grid-cols-4">
-              <div className="rounded-md border border-[var(--ve-border-default)] p-2">
-                <div className="text-[10px] text-[var(--ve-text-muted)]">
-                  {isVi ? "Lượt đã nhận phản hồi" : "Completed Turns"}
-                </div>
-                <div className="font-mono text-sm font-semibold tabular-nums">
-                  {runDetail.completed_turns}/{runDetail.total_turns}
-                </div>
-              </div>
-              <div className="rounded-md border border-[var(--ve-border-default)] p-2">
-                <div className="text-[10px] text-[var(--ve-text-muted)]">
-                  {isVi ? "Số Test Case" : "Total Cases"}
-                </div>
-                <div className="font-mono text-sm font-semibold tabular-nums">
-                  {runDetail.completed_cases}/{runDetail.total_cases}
-                </div>
-              </div>
-              <div className="rounded-md border border-[var(--ve-border-default)] p-2">
-                <div className="text-[10px] text-[var(--ve-text-muted)]">
-                  {isVi ? "Lỗi / Bị chặn" : "Error / Blocked"}
-                </div>
-                <div className="font-mono text-sm font-semibold tabular-nums">
-                  {runDetail.error_turns} / {runDetail.blocked_turns}
-                </div>
-              </div>
-              <div className="rounded-md border border-[var(--ve-border-default)] p-2">
-                <div className="text-[10px] text-[var(--ve-text-muted)]">
-                  {isVi ? "Chưa chắc chắn / Đã hủy" : "Uncertain / Cancelled"}
-                </div>
-                <div className="font-mono text-sm font-semibold tabular-nums">
-                  {runDetail.uncertain_turns} / {runDetail.cancelled_turns}
-                </div>
-              </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--ve-bg-muted)]">
+              <div
+                className="h-full bg-[var(--ve-text-primary)] transition-all"
+                style={{ width: `${progressPct}%` }}
+              />
             </div>
 
             {/* Collapsed Technical Diagnostics & Event Stream (UX05) */}
             <details
               data-testid="run-diagnostics-panel"
-              className="rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-3 py-2 text-xs"
+              className="rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-2.5 py-1.5 text-xs"
             >
               <summary
                 data-testid="run-diagnostics-toggle"
@@ -1219,39 +1280,24 @@ export function RunsView() {
                   ? `Chi tiết kỹ thuật & Luồng sự kiện chẩn đoán (${seenSeqCount} sự kiện · Snapshot ${runDetail.snapshot_hash.slice(0, 8)})`
                   : `Technical Diagnostics & Event Stream (${seenSeqCount} events · Snapshot ${runDetail.snapshot_hash.slice(0, 8)})`}
               </summary>
-              <div className="mt-3 space-y-3">
-                <div className="font-mono text-[11px] text-[var(--ve-text-muted)]">
-                  Run ID: {runDetail.id} · Snapshot: {runDetail.snapshot_hash.slice(0, 16)} · Events
-                  seq #{runDetail.last_event_seq}
-                </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  <div className="rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-2">
-                    <div className="text-[10px] text-[var(--ve-text-muted)]">
-                      {isVi ? "Phân loại chi phí" : "Cost Classification"}
-                    </div>
-                    <div className="font-mono text-xs font-semibold">
-                      {runDetail.budget_ledger?.cost_classification ?? "synthetic_zero"}
-                    </div>
-                  </div>
-                  <div className="rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-2">
-                    <div className="text-[10px] text-[var(--ve-text-muted)]">
-                      {isVi ? "Đỉnh song song (Concurrency)" : "Concurrency Peak"}
-                    </div>
-                    <div className="font-mono text-xs font-semibold tabular-nums">
-                      {runDetail.budget_ledger?.active_concurrency ?? 0} /{" "}
-                      {runDetail.budget_ledger?.max_concurrency ?? runDetail.concurrency_limit} (peak{" "}
-                      {runDetail.budget_ledger?.peak_concurrency ?? 0})
-                    </div>
-                  </div>
-                  <div className="rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-2">
-                    <div className="text-[10px] text-[var(--ve-text-muted)]">
-                      {isVi ? "Số request đã dùng" : "Requests Used"}
-                    </div>
-                    <div className="font-mono text-xs font-semibold tabular-nums">
-                      {runDetail.budget_ledger?.completed_requests ?? 0} /{" "}
-                      {runDetail.budget_ledger?.max_requests ?? 0}
-                    </div>
-                  </div>
+              <div className="mt-2.5 space-y-2.5">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-[var(--ve-text-muted)]">
+                  <span>Run: {runDetail.id}</span>
+                  <span>Snapshot: {runDetail.snapshot_hash.slice(0, 16)}</span>
+                  <span>Events: #{runDetail.last_event_seq}</span>
+                  <span>
+                    {isVi ? "Chi phí:" : "Cost:"}{" "}
+                    {runDetail.budget_ledger?.cost_classification ?? "synthetic_zero"}
+                  </span>
+                  <span>
+                    Concurrency: {runDetail.budget_ledger?.active_concurrency ?? 0}/
+                    {runDetail.budget_ledger?.max_concurrency ?? runDetail.concurrency_limit} (peak{" "}
+                    {runDetail.budget_ledger?.peak_concurrency ?? 0})
+                  </span>
+                  <span>
+                    Requests: {runDetail.budget_ledger?.completed_requests ?? 0}/
+                    {runDetail.budget_ledger?.max_requests ?? 0}
+                  </span>
                 </div>
 
                 {liveEvents.length > 0 && (
@@ -1260,9 +1306,9 @@ export function RunsView() {
                     data-seen-seq-count={String(seenSeqCount)}
                     data-contiguous-cursor={String(contiguousCursor)}
                     data-stream-mode={streamMode}
-                    className="rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-2.5"
+                    className="rounded border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] p-2"
                   >
-                    <div className="mb-1.5 text-[11px] font-semibold">
+                    <div className="mb-1 text-[11px] font-semibold">
                       {isVi
                         ? "Luồng sự kiện bền vững (chống trùng theo run_event_seq)"
                         : "Durable Run Event Stream (Deduplicated by run_event_seq)"}
@@ -1290,16 +1336,16 @@ export function RunsView() {
                 )}
               </div>
             </details>
-          </Card>
+          </div>
 
-          {/* Cases & Conversation Turns Split View */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            <Card className="p-3 lg:col-span-5">
+          {/* Full-Height Hairline Master-Detail Split (Linear/Braintrust style — no nested cards) */}
+          <div className="grid grid-cols-1 overflow-hidden rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] lg:grid-cols-12">
+            <div className="border-b border-[var(--ve-border-default)] p-3 lg:col-span-4 lg:border-r lg:border-b-0">
               <div className="mb-2 flex items-center justify-between gap-2">
                 <h4 className="text-xs font-semibold">
-                  {isVi ? "Danh sách Test Case đã chạy" : "Case Executions"}
+                  {isVi ? "Danh sách Test Case" : "Case Executions"}
                 </h4>
-                <div className="w-40">
+                <div className="w-36">
                   <SelectMenu
                     ariaLabel="Filter cases"
                     value={caseStatusFilter}
@@ -1315,31 +1361,29 @@ export function RunsView() {
                   />
                 </div>
               </div>
-              <div className="max-h-96 space-y-1 overflow-y-auto">
+              <div className="max-h-[64vh] divide-y divide-[var(--ve-border-subtle)] overflow-y-auto">
                 {(casesQuery.data?.items ?? []).map((ce: CaseExec) => (
                   <button
                     key={ce.id}
                     type="button"
                     data-testid={`case-exec-row-${ce.external_case_key}`}
                     onClick={() => setSelectedCaseId(ce.id)}
-                    className={`flex w-full items-center justify-between rounded-md border px-2.5 py-2 text-left text-xs transition-colors ${
+                    className={`flex w-full cursor-pointer items-center justify-between px-2.5 py-2 text-left text-xs transition-colors ${
                       selectedCaseId === ce.id
-                        ? "border-[var(--ve-border-strong)] bg-[var(--ve-bg-muted)]"
-                        : "border-[var(--ve-border-subtle)] hover:bg-[var(--ve-bg-subtle)]"
+                        ? "bg-[var(--ve-bg-muted)] text-[var(--ve-text-primary)]"
+                        : "hover:bg-[var(--ve-bg-subtle)]"
                     }`}
                   >
-                    <div>
-                      <div className="font-medium">
+                    <div className="min-w-0 pr-2">
+                      <div className="truncate font-medium">
                         {ce.external_case_key}
                         {ce.repeat_index > 1 ? ` (lần ${ce.repeat_index})` : ""}
                       </div>
-                      <div className="text-[10px] text-[var(--ve-text-muted)]">
-                        {ce.fixture_status !== "not_required"
-                          ? `Fixture: ${ce.fixture_status}`
-                          : isVi
-                            ? "Nhấn để xem Input / Kỳ vọng / Phản hồi"
-                            : "Click to inspect Input / Expected / Actual"}
-                      </div>
+                      {ce.fixture_status !== "not_required" && (
+                        <div className="text-[10px] text-[var(--ve-text-muted)]">
+                          Fixture: {ce.fixture_status}
+                        </div>
+                      )}
                     </div>
                     <SemanticBadge variant="soft" tone={statusTone(ce.status)}>
                       {formatStatusLabel(ce.status, locale)}
@@ -1347,10 +1391,10 @@ export function RunsView() {
                   </button>
                 ))}
               </div>
-            </Card>
+            </div>
 
-            <Card className="p-3 lg:col-span-7">
-              <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="p-3 lg:col-span-8">
+              <div className="mb-2 flex items-center justify-between gap-2 border-b border-[var(--ve-border-subtle)] pb-2">
                 <h4 className="text-xs font-semibold">
                   {isVi
                     ? "Chi tiết từng lượt: Đầu vào · Kỳ vọng · Phản hồi thực tế"
@@ -1363,7 +1407,7 @@ export function RunsView() {
                 )}
               </div>
               {selectedCaseId && turnsQuery.data ? (
-                <div className="max-h-[32rem] space-y-3 overflow-y-auto">
+                <div className="max-h-[64vh] space-y-3 overflow-y-auto pr-1">
                   {turnsQuery.data.map((trn: TurnExec) => {
                     const inputDisplay = extractReadableInput(trn.resolved_input);
                     const frozenTurn = frozenCaseQuery.data?.turns?.find(
@@ -1589,7 +1633,7 @@ export function RunsView() {
                     : "Select a Case Execution on the left to inspect Input Sent, Expected, and Actual Output."}
                 </div>
               )}
-            </Card>
+            </div>
           </div>
         </div>
       )}

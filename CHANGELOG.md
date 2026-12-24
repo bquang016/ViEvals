@@ -2,6 +2,15 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 4.1 Multi-Tab QA Workspace & Large-Table Ergonomics (`WS00–WS07`)] - 2026-12-24 (`feature/phase-4.1-execution-engine`)
+
+### Added & Changed (`VIEVALS-P04.1-WORKSPACE-UX`)
+- **`WS00` (Mobbin MCP Research):** Nghiên cứu 4 sản phẩm tham chiếu (Bolt.new, GitLab, Stripe, Mixpanel) cho multi-tab workspace kiểu IDE và bảng dữ liệu lớn.
+- **`WS01–WS04` (IDE-Inspired Multi-Tab Bar & State Preservation):** Mở rộng thanh tab hiện có trong `App.tsx` với định danh canonical theo dự án (`buildCanonicalTabId`), mở chi tiết Run trong tab riêng, chống trùng tab, điều hướng bàn phím, ghim/bỏ ghim (Pin/Unpin), menu tràn tab & đóng hàng loạt (`Close Others` / `Close All` bảo vệ tab đã ghim), giữ nguyên filter/scroll từng tab khi chuyển đổi, tạm dừng SSE/polling ở tab nền, và hộp thoại xác nhận bảo vệ tab đang có thay đổi chưa lưu (`dirty`).
+- **`WS05` (Safe Per-User/Project Persistence):** Khôi phục metadata tab tối thiểu theo `userId` + `projectId` trong `localStorage` (tuyệt đối không lưu credentials, raw payload hay draft chưa lưu), cô lập hoàn toàn giữa các dự án.
+- **`WS06` (Large-Table Ergonomics):** Bổ sung sticky `<thead>` và cuộn ngang/dọc mượt trên `DataTable` và bảng `RunsView` cho bộ dữ liệu 100–1.000 dòng.
+- **`WS07`:** Tích hợp liền mạch với `UX Simplification v1.1` (SHA `4b6fbda`), cập nhật hướng dẫn UAT & tài liệu nghiệm thu hợp nhất.
+
 ## [Phase 4.1 UX Simplification & Manual Fixture Safety Guard (`UX00–UX07`)] - 2026-12-24 (`feature/phase-4.1-execution-engine`)
 
 ### Added & Changed (`VIEVALS-P04.1-UX-SIMPLIFICATION-V1.1`)

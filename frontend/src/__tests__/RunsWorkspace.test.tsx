@@ -2,7 +2,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RunsView } from "../components/RunsView";
-import { useAppStore } from "../store/useAppStore";
+import { DataTable } from "../components/shared/DataTable";
+import { buildCanonicalTabId, useAppStore } from "../store/useAppStore";
 
 const mockGet = vi.fn();
 const mockPost = vi.fn();
@@ -636,5 +637,95 @@ describe("Phase 4.1 Runs Workspace (P41-AC31, GUX01-08, L03)", () => {
     // UX02: Create Run modal hides advanced options by default
     fireEvent.click(screen.getByTestId("open-create-run-btn"));
     expect((screen.getByTestId("advanced-run-options") as HTMLDetailsElement).open).toBe(false);
+  });
+
+  it("WS01-WS06: canonical tab dedup, pin protection, project-isolated persistence, and sticky 100-row DataTable", () => {
+    window.localStorage.clear();
+    const store = useAppStore.getState();
+    store.resetWorkspace();
+    store.setCurrentUserId("user-ws-1");
+    store.setActiveProjectId("proj-A");
+
+    const runsTabId = buildCanonicalTabId("runs", "proj-A");
+    const runDetailTabId = buildCanonicalTabId("runs", "proj-A", "run-42");
+    const datasetsTabId = buildCanonicalTabId("datasets", "proj-A");
+
+    // WS01/WS02: open & dedup canonical tabs
+    useAppStore.getState().openTab({
+      id: runsTabId,
+      kind: "runs",
+      titleKey: "navRuns",
+      projectId: "proj-A",
+      closable: true,
+    });
+    useAppStore.getState().openTab({
+      id: runsTabId,
+      kind: "runs",
+      titleKey: "navRuns",
+      projectId: "proj-A",
+      closable: true,
+    });
+    useAppStore.getState().openTab({
+      id: runDetailTabId,
+      kind: "runs",
+      titleKey: "navRuns",
+      label: "Mock Run #42",
+      projectId: "proj-A",
+      resourceId: "run-42",
+      closable: true,
+    });
+    useAppStore.getState().openTab({
+      id: datasetsTabId,
+      kind: "datasets",
+      titleKey: "navDatasets",
+      projectId: "proj-A",
+      closable: true,
+    });
+
+    expect(useAppStore.getState().tabs.map((t) => t.id)).toEqual([
+      "overview",
+      runsTabId,
+      runDetailTabId,
+      datasetsTabId,
+    ]);
+
+    // WS04: pin runDetailTabId, then closeAllTabs preserves overview + pinned tab
+    useAppStore.getState().togglePinTab(runDetailTabId);
+    useAppStore.getState().setTabDirty(runDetailTabId, true);
+    useAppStore.getState().closeAllTabs();
+    expect(useAppStore.getState().tabs.map((t) => t.id)).toEqual(["overview", runDetailTabId]);
+
+    // WS05: persisted payload stores minimal metadata only (never dirty flag or raw data)
+    const rawSaved = window.localStorage.getItem("vieval_workspace_tabs_v1:user-ws-1:proj-A");
+    expect(rawSaved).toBeTruthy();
+    expect(rawSaved).not.toContain('"dirty":true');
+
+    // WS05: project isolation — switching to proj-B does not leak proj-A tabs
+    useAppStore.getState().setActiveProjectId("proj-B");
+    expect(useAppStore.getState().tabs.map((t) => t.id)).toEqual(["overview"]);
+
+    // Switching back to proj-A restores proj-A tabs cleanly
+    useAppStore.getState().setActiveProjectId("proj-A");
+    expect(useAppStore.getState().tabs.map((t) => t.id)).toEqual(["overview", runDetailTabId]);
+
+    // WS06: sticky header & 100 synthetic rows render cleanly in existing DataTable
+    const rows = Array.from({ length: 100 }, (_, i) => ({
+      id: `row-${i + 1}`,
+      key: `TC-${String(i + 1).padStart(3, "0")}`,
+      title: `Synthetic Case ${i + 1}`,
+    }));
+    const { container } = render(
+      <DataTable
+        data={rows}
+        getRowId={(r) => r.id}
+        columns={[
+          { accessorKey: "key", header: "Case Key" },
+          { accessorKey: "title", header: "Title" },
+        ]}
+      />,
+    );
+    const thead = container.querySelector("thead");
+    expect(thead?.className).toContain("sticky");
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(100);
   });
 });

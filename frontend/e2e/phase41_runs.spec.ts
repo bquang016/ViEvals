@@ -216,6 +216,8 @@ test("Phase 4.1.1 H-AC12: Real browser SSE disconnect/reconnect catches up >2,00
   }
 
   // Verify no-code Create Run modal, UX02 collapsed advanced options & 0-retry / JSON parity in real browser
+  // Switch back to Runs list tab (since clicking run row opened its dedicated full-height Run Detail tab!)
+  await page.getByTestId(`workspace-tab-p:${projectId}:runs`).getByRole("button").first().click();
   await page.getByTestId("open-create-run-btn").click();
   await page.getByTestId("advanced-run-options-toggle").click();
   await expect(
@@ -529,6 +531,219 @@ test("Phase 4.1 UX01-UX06: Vietnamese junior QA journey inspects Input, Expected
   if (process.env.PW_UX_VI_SCREENSHOT_PATH) {
     await page.screenshot({ path: process.env.PW_UX_VI_SCREENSHOT_PATH, fullPage: true });
   }
+});
+
+/**
+ * WS01-WS06 Real Browser Playwright E2E (IDE-Inspired Multi-Tab Workspace):
+ * Verifies canonical tab dedup, opening a dedicated Run Detail tab, filter state preservation
+ * across tab switches, pin protection on Close All, dirty-tab unsaved confirmation,
+ * safe per-user/project localStorage restore on reload, and project isolation.
+ */
+test("Phase 4.1 WS01-WS06: Multi-tab workspace preserves filter, protects dirty/pinned tabs, and restores per project", async ({
+  page,
+}) => {
+  const projA = "proj-ws-a";
+  const projB = "proj-ws-b";
+  const runId = "run-ws-01";
+
+  await page.route("**/api/v1/auth/me", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        id: "user-ws-e2e",
+        username: "qa_ws",
+        email: "qa.ws@local.test",
+        preferred_locale: "vi",
+      }),
+    });
+  });
+
+  await page.route("**/api/v1/projects", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([
+        {
+          id: projA,
+          name: "Dự án A",
+          slug: "du-an-a",
+          description: "",
+          status: "active",
+          data_classification: "local_only",
+          retention_days: 30,
+          created_at: "2026-12-24T00:00:00Z",
+          updated_at: "2026-12-24T00:00:00Z",
+        },
+        {
+          id: projB,
+          name: "Dự án B",
+          slug: "du-an-b",
+          description: "",
+          status: "active",
+          data_classification: "local_only",
+          retention_days: 30,
+          created_at: "2026-12-24T00:00:00Z",
+          updated_at: "2026-12-24T00:00:00Z",
+        },
+      ]),
+    });
+  });
+
+  await page.route(`**/api/v1/projects/${projA}/runs*`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        items: [
+          {
+            id: runId,
+            project_id: projA,
+            parent_run_id: null,
+            name: "Run A — Multi-tab Check",
+            run_mode: "mock",
+            status: "completed",
+            dataset_version_id: "dv-a-1",
+            target_version_id: "tv-a-1",
+            suite_id: null,
+            snapshot_hash: "deadbeef00112233",
+            judge_enabled: false,
+            unknown_cost_opt_in: false,
+            concurrency_limit: 5,
+            request_timeout_sec: 30,
+            max_safe_retries: 2,
+            repeats: 1,
+            total_cases: 100,
+            total_turns: 100,
+            completed_cases: 100,
+            completed_turns: 100,
+            error_turns: 0,
+            blocked_turns: 0,
+            uncertain_turns: 0,
+            cancelled_turns: 0,
+            last_event_seq: 1,
+            started_at: "2026-12-24T05:00:00Z",
+            completed_at: "2026-12-24T05:00:05Z",
+            created_at: "2026-12-24T05:00:00Z",
+            updated_at: "2026-12-24T05:00:05Z",
+          },
+        ],
+        total: 1,
+        page: 1,
+        page_size: 50,
+      }),
+    });
+  });
+
+  await page.route(`**/api/v1/projects/${projB}/runs*`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ items: [], total: 0, page: 1, page_size: 50 }),
+    });
+  });
+
+  await page.route(`**/api/v1/runs/${runId}`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        id: runId,
+        project_id: projA,
+        parent_run_id: null,
+        name: "Run A — Multi-tab Check",
+        run_mode: "mock",
+        status: "completed",
+        dataset_version_id: "dv-a-1",
+        target_version_id: "tv-a-1",
+        suite_id: null,
+        snapshot_hash: "deadbeef00112233",
+        judge_enabled: false,
+        unknown_cost_opt_in: false,
+        concurrency_limit: 5,
+        request_timeout_sec: 30,
+        max_safe_retries: 2,
+        repeats: 1,
+        total_cases: 100,
+        total_turns: 100,
+        completed_cases: 100,
+        completed_turns: 100,
+        error_turns: 0,
+        blocked_turns: 0,
+        uncertain_turns: 0,
+        cancelled_turns: 0,
+        last_event_seq: 1,
+        started_at: "2026-12-24T05:00:00Z",
+        completed_at: "2026-12-24T05:00:05Z",
+        created_at: "2026-12-24T05:00:00Z",
+        updated_at: "2026-12-24T05:00:05Z",
+        config_snapshot: {},
+        offline_provenance: null,
+        budget_ledger: null,
+      }),
+    });
+  });
+
+  await page.route(`**/api/v1/runs/${runId}/case-executions*`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ items: [], total: 0, page: 1, page_size: 100 }),
+    });
+  });
+
+  await page.route(`**/api/v1/runs/${runId}/events/history*`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ run_id: runId, run_status: "completed", last_event_seq: 0, items: [] }),
+    });
+  });
+
+  await page.goto("/");
+  await page.getByTestId("nav-runs").click();
+
+  const runsTabId = `p:${projA}:runs`;
+  const runDetailTabId = `p:${projA}:runs:${runId}`;
+
+  // Type a search filter in Runs list tab (WS03)
+  const searchInput = page
+    .getByTestId(`tabpanel-${runsTabId}`)
+    .getByRole("textbox", { name: "Search runs" });
+  await searchInput.fill("Multi-tab");
+
+  // Open dedicated Run Detail tab (WS01/WS02) & click again to verify zero duplication
+  await page.getByTestId(`open-run-tab-${runId}`).click();
+  await expect(page.getByTestId(`workspace-tab-${runDetailTabId}`)).toBeVisible();
+  await expect(page.getByTestId(`workspace-tab-${runDetailTabId}`)).toHaveCount(1);
+
+  // Switch back to Runs list tab -> search filter MUST be preserved (WS03)!
+  await page.getByTestId(`workspace-tab-${runsTabId}`).getByRole("button").first().click();
+  await expect(searchInput).toHaveValue("Multi-tab");
+
+  // Pin the Run Detail tab (WS04)
+  await page.getByTestId(`pin-tab-${runDetailTabId}`).click();
+  await expect(page.getByTestId(`workspace-tab-${runDetailTabId}`)).toHaveAttribute(
+    "data-pinned",
+    "true",
+  );
+
+  // Open Create Run modal -> marks Runs tab dirty -> close triggers confirmation dialog (WS03/WS04)
+  await page.getByTestId(`tabpanel-${runsTabId}`).getByTestId("open-create-run-btn").click();
+  await expect(page.getByTestId(`tab-dirty-dot-${runsTabId}`)).toBeVisible();
+  await page.getByTestId(`close-tab-${runsTabId}`).dispatchEvent("click");
+  await expect(page.getByTestId("dirty-tab-confirm-dialog")).toBeVisible();
+  await page.getByTestId("cancel-dirty-tab-close").click();
+  await expect(page.getByTestId(`workspace-tab-${runsTabId}`)).toBeVisible();
+
+  if (process.env.PW_WS_SCREENSHOT_PATH) {
+    await page.screenshot({ path: process.env.PW_WS_SCREENSHOT_PATH, fullPage: true });
+  }
+
+  // Reload page -> persisted workspace restores pinned Run Detail + Runs tab cleanly (WS05)
+  await page.reload();
+  await expect(page.getByTestId(`workspace-tab-${runDetailTabId}`)).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId(`workspace-tab-${runsTabId}`)).toBeVisible();
 });
 
 /**
