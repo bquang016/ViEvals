@@ -397,7 +397,7 @@ export function QuickTestWizard() {
       setErrorMsg(null);
       const cleanName = newTargetName.trim();
       if (!cleanName) {
-        throw new Error(isVi ? "Hãy nhập tên chatbot (Target)." : "Enter a target name.");
+        throw new Error(isVi ? "Hãy nhập tên chatbot." : "Enter a chatbot name.");
       }
       if (!newTargetUrl.trim()) {
         throw new Error(
@@ -1066,7 +1066,7 @@ export function QuickTestWizard() {
         <Card className="space-y-4 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold">
-              {isVi ? "Bước 1: Chọn chatbot (Target) cần kiểm thử" : "Step 1: Select target chatbot"}
+              {isVi ? "Bước 1: Chọn chatbot cần kiểm thử" : "Step 1: Select chatbot to test"}
             </h2>
             <div className="flex items-center gap-2">
               <Button
@@ -1420,8 +1420,8 @@ export function QuickTestWizard() {
               <FormField
                 label={
                   isVi
-                    ? "Tiêu chí chấm bằng ngôn ngữ tự nhiên (Rubric)"
-                    : "Natural-language rubric"
+                    ? "Tiêu chí chấm điểm"
+                    : "Evaluation rubric"
                 }
                 htmlFor="wiz-rubric"
               >

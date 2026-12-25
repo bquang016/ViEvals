@@ -188,6 +188,7 @@ export function RunsView({
   const [selectedRunId, setSelectedRunId] = useState<string | null>(initialRunId ?? null);
   const [selectedCaseId, setSelectedCaseId] = useState<string | null>(null);
   const [caseStatusFilter, setCaseStatusFilter] = useState<string>("");
+  const [caseVerdictFilter, setCaseVerdictFilter] = useState<string>("");
   const [actionError, setActionError] = useState<string | null>(null);
 
   // Create Run Modal state
@@ -317,7 +318,7 @@ export function RunsView({
           if (v.status === "published" && v.is_immutable) {
             versionOptions.push({
               value: v.id,
-              label: `${ds.name} — v${v.version_number} (Published)`,
+              label: `${ds.name} — v${v.version_number} (${locale === "vi" ? "Đã xuất bản" : "Published"})`,
             });
           }
         }
@@ -1354,7 +1355,7 @@ export function RunsView({
                   data-testid="open-evaluate-run-btn"
                   onClick={() => setEvalModalOpen(true)}
                 >
-                  {isVi ? "Chấm điểm (Evaluate)" : "Evaluate Run"}
+                  {isVi ? "Chấm điểm" : "Evaluate run"}
                 </Button>
                 {runDetail.run_mode !== "offline" && (
                   <Button
@@ -1496,28 +1497,52 @@ export function RunsView({
           {/* Full-Height Hairline Master-Detail Split (Linear/Braintrust style — no nested cards) */}
           <div className="grid grid-cols-1 overflow-hidden rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] lg:grid-cols-12">
             <div className="border-b border-[var(--ve-border-default)] p-3 lg:col-span-4 lg:border-r lg:border-b-0">
-              <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
                 <h4 className="text-xs font-semibold">
                   {isVi ? "Danh sách Test Case" : "Case Executions"}
                 </h4>
-                <div className="w-36">
-                  <SelectMenu
-                    ariaLabel="Filter cases"
-                    value={caseStatusFilter}
-                    onChange={setCaseStatusFilter}
-                    options={[
-                      { value: "", label: isVi ? "Mọi trạng thái" : "All statuses" },
-                      { value: "completed", label: formatStatusLabel("completed", locale) },
-                      { value: "running", label: formatStatusLabel("running", locale) },
-                      { value: "error", label: formatStatusLabel("error", locale) },
-                      { value: "blocked", label: formatStatusLabel("blocked", locale) },
-                      { value: "uncertain", label: formatStatusLabel("uncertain", locale) },
-                    ]}
-                  />
+                <div className="flex items-center gap-1.5">
+                  <div className="w-32">
+                    <SelectMenu
+                      ariaLabel="Filter verdicts"
+                      testId="case-verdict-filter"
+                      value={caseVerdictFilter}
+                      onChange={setCaseVerdictFilter}
+                      options={[
+                        { value: "", label: isVi ? "Mọi kết quả" : "All verdicts" },
+                        { value: "PASS", label: "PASS" },
+                        { value: "FAIL", label: "FAIL" },
+                        { value: "NOT_EVALUATED", label: isVi ? "Chưa đánh giá" : "Not evaluated" },
+                        { value: "EVALUATION_ERROR", label: isVi ? "Lỗi chấm điểm" : "Eval error" },
+                        { value: "N/A", label: "N/A" },
+                      ]}
+                    />
+                  </div>
+                  <div className="w-32">
+                    <SelectMenu
+                      ariaLabel="Filter cases"
+                      value={caseStatusFilter}
+                      onChange={setCaseStatusFilter}
+                      options={[
+                        { value: "", label: isVi ? "Mọi trạng thái" : "All statuses" },
+                        { value: "completed", label: formatStatusLabel("completed", locale) },
+                        { value: "running", label: formatStatusLabel("running", locale) },
+                        { value: "error", label: formatStatusLabel("error", locale) },
+                        { value: "blocked", label: formatStatusLabel("blocked", locale) },
+                        { value: "uncertain", label: formatStatusLabel("uncertain", locale) },
+                      ]}
+                    />
+                  </div>
                 </div>
               </div>
               <div className="max-h-[64vh] divide-y divide-[var(--ve-border-subtle)] overflow-y-auto">
-                {(casesQuery.data?.items ?? []).map((ce: CaseExec) => (
+                {(casesQuery.data?.items ?? [])
+                  .filter((ce: CaseExec) => {
+                    if (!caseVerdictFilter) return true;
+                    const v = runEvaluationsQuery.data?.case_results?.[ce.id]?.verdict ?? "NOT_EVALUATED";
+                    return v === caseVerdictFilter;
+                  })
+                  .map((ce: CaseExec) => (
                   <button
                     key={ce.id}
                     type="button"
@@ -1628,7 +1653,7 @@ export function RunsView({
                         {/* 1. Input (Actual sent question/payload — UX04) */}
                         <div className="space-y-1" data-testid={`turn-${trn.turn_index}-input`}>
                           <div className="text-[11px] font-semibold text-[var(--ve-text-secondary)]">
-                            {isVi ? "Đầu vào đã gửi (Input)" : "Input Sent"}
+                            {isVi ? "Đầu vào đã gửi" : "Input sent"}
                           </div>
                           <div className="rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-2 text-xs whitespace-pre-wrap">
                             {inputDisplay.kind === "empty" ? (
@@ -1646,7 +1671,7 @@ export function RunsView({
                         {/* 2. Expected (Strictly from immutable snapshot — NEVER fabricated — UX04) */}
                         <div className="space-y-1" data-testid={`turn-${trn.turn_index}-expected`}>
                           <div className="text-[11px] font-semibold text-[var(--ve-text-secondary)]">
-                            {isVi ? "Kỳ vọng (Expected)" : "Expected"}
+                            {isVi ? "Kỳ vọng" : "Expected"}
                           </div>
                           <div className="rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-2 text-xs whitespace-pre-wrap">
                             {frozenCaseQuery.isLoading ? (
@@ -1702,7 +1727,7 @@ export function RunsView({
                         {/* 3. Actual Output (Response preview — UX04) */}
                         <div className="space-y-1" data-testid={`turn-${trn.turn_index}-actual`}>
                           <div className="text-[11px] font-semibold text-[var(--ve-text-secondary)]">
-                            {isVi ? "Phản hồi thực tế (Actual Output)" : "Actual Output"}
+                            {isVi ? "Phản hồi thực tế" : "Actual output"}
                           </div>
                           <div className="rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-2 text-xs whitespace-pre-wrap">
                             {trn.response_preview ? (

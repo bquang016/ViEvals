@@ -333,7 +333,7 @@ export function TurnEvaluationSection({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ve-text-secondary)]">
           <Scale className="h-3.5 w-3.5" />
-          {isVi ? "Đánh giá tự động (Evaluation Verdict)" : "Evaluation Verdict"}
+          {isVi ? "Đánh giá tự động" : "Evaluation verdict"}
         </div>
         {turnAgg && (
           <div className="flex items-center gap-2">
@@ -607,7 +607,7 @@ export function EvaluationConfigModal({
       open={open}
       onOpenChange={onOpenChange}
       className="max-w-2xl"
-      title={isVi ? "Cấu hình & Chấm điểm lần chạy (Hybrid Evaluation)" : "Configure & Evaluate Run"}
+      title={isVi ? "Cấu hình và chấm điểm lần chạy" : "Configure and evaluate run"}
       description={
         isVi
           ? "Chấm điểm bằng tiêu chí tất định trước, LLM Judge tùy chọn (mặc định tắt). Tuyệt đối không gọi lại chatbot."

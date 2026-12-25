@@ -217,7 +217,7 @@ export function formatTraceStatusLabel(status: string, isVi: boolean): string {
 const DEFAULT_NO_CODE_FIELDS: TraceExtractionFieldSpec[] = [
   {
     field_key: "response_text",
-    label: "Phản hồi quan sát (Observed Response)",
+    label: "Phản hồi quan sát",
     category: "response",
     source_mode: "preset",
     source_path: "$.output.response_text",
@@ -228,7 +228,7 @@ const DEFAULT_NO_CODE_FIELDS: TraceExtractionFieldSpec[] = [
   },
   {
     field_key: "card_items",
-    label: "Danh sách thẻ gợi ý (Card Items)",
+    label: "Danh sách thẻ gợi ý",
     category: "cards",
     source_mode: "preset",
     source_path: "$.output.card_items",
@@ -239,7 +239,7 @@ const DEFAULT_NO_CODE_FIELDS: TraceExtractionFieldSpec[] = [
   },
   {
     field_key: "suggestions",
-    label: "Gợi ý tiếp theo (Suggestions)",
+    label: "Gợi ý tiếp theo",
     category: "suggestions",
     source_mode: "preset",
     source_path: "$.output.suggestions",
@@ -250,7 +250,7 @@ const DEFAULT_NO_CODE_FIELDS: TraceExtractionFieldSpec[] = [
   },
   {
     field_key: "observed_trace_flow",
-    label: "Luồng quan sát từ trace (Observed Flow)",
+    label: "Luồng quan sát từ Trace",
     category: "flow",
     source_mode: "preset",
     source_path: "$.metadata.flow",
@@ -397,7 +397,7 @@ export function TurnTraceEvidenceSection({
 
       {errorMsg && <ErrorBanner message={errorMsg} />}
 
-      {effectiveStatus === "not_configured" && !current && (
+      {(effectiveStatus === "not_configured" || effectiveStatus === "missing") && !current && (
         <div className="text-[11px] text-[var(--ve-text-muted)]">
           {qc.qcTraceMissingDetail}
         </div>
@@ -408,7 +408,11 @@ export function TurnTraceEvidenceSection({
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ve-text-muted)]" />
           <div>
             <span className="font-mono font-semibold">{current.error_code ?? "TRACE_ISSUE"}</span>
-            {current.error_message ? `: ${current.error_message}` : ""}
+            {current.error_code === "LIVE_TRACE_SOURCE_REQUIRED" && isVi
+              ? ": Lần chạy thật cần nguồn Trace từ hệ thống thật (ví dụ Langfuse hoặc API Trace có correlation theo phiên). Connector mock không được dùng làm bằng chứng cho lượt chạy thật."
+              : current.error_message
+                ? `: ${current.error_message}`
+                : ""}
           </div>
         </div>
       )}
