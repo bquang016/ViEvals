@@ -194,6 +194,7 @@ class ExecutionPolicyConfig(BaseModel):
     manual_fixture_acknowledged: bool = False
     judge_enabled: bool = False
     evaluator_profile_refs: list[str] = Field(default_factory=list)
+    auto_evaluate: bool = False
 
     @field_validator("judge_enabled")
     @classmethod

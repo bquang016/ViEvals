@@ -2,10 +2,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Code2, Play, Plus, Scale, ShieldAlert, SlidersHorizontal, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { apiFetch, normalizeApiError } from "../../api/client";
+import { messages } from "../../i18n/messages";
 import { ErrorBanner } from "../shared";
 import {
   Button,
-  Checkbox,
   FormField,
   Input,
   ModalDialog,
@@ -81,6 +81,7 @@ export interface RunEvaluationOverview {
     evaluation_attempt_no: number;
     status: string;
     config_hash: string;
+    error_message?: string | null;
     judge_enabled: boolean;
     judge_mode?: string;
     judge_model_id: string | null;
@@ -135,6 +136,7 @@ export function RunEvaluationSummaryBar({
   locale: "vi" | "en";
 }) {
   const isVi = locale === "vi";
+  const qc = messages[locale];
   if (!overview || !overview.has_evaluation || !overview.latest_job) {
     return null;
   }
@@ -154,7 +156,7 @@ export function RunEvaluationSummaryBar({
           {isVi ? "Kết quả đánh giá" : "Evaluation"} #{job.evaluation_attempt_no}
         </span>
         <SemanticBadge variant="soft" tone={job.status === "completed" ? "pass" : "running"}>
-          {job.status}
+          {({ completed: qc.qcCompleted, failed: qc.qcFailed, queued: qc.qcQueued, running: qc.qcRunning } as Record<string, string>)[job.status] ?? job.status}
         </SemanticBadge>
         <span data-testid="eval-judge-disclosure">
           <SemanticBadge
@@ -187,12 +189,12 @@ export function RunEvaluationSummaryBar({
           >
             {isVi ? "Gọi Judge:" : "Judge calls:"} {s.live_judge_usage.requests_used ?? 0}/
             {s.live_judge_usage.max_requests ?? "?"} ·{" "}
-            {isVi ? "Tokens:" : "Tokens:"} {s.live_judge_usage.total_tokens ?? "unknown"} ·{" "}
+            {isVi ? "Tokens:" : "Tokens:"} {s.live_judge_usage.total_tokens ?? qc.qcUnknown} ·{" "}
             {isVi ? "Chi phí:" : "Cost:"}{" "}
             {s.live_judge_usage.cost_classification === "actual" &&
             s.live_judge_usage.actual_cost_usd != null
               ? `$${s.live_judge_usage.actual_cost_usd.toFixed(6)}`
-              : "unknown"}
+              : qc.qcUnknown}
           </span>
         )}
         {job.same_model_disclosure && (
@@ -208,7 +210,7 @@ export function RunEvaluationSummaryBar({
         <span>N/A: {s.na_count ?? 0}</span>
         <span>ERR: {s.evaluation_error_count ?? 0}</span>
         <strong className="text-[var(--ve-text-primary)]">
-          {isVi ? "Tỷ lệ đạt:" : "Pass Rate:"} {passRatePct}
+          {qc.qcCasePassRate} {passRatePct}
         </strong>
       </div>
     </div>
@@ -404,11 +406,10 @@ export function EvaluationConfigModal({
   const queryClient = useQueryClient();
 
   const [profileName, setProfileName] = useState("Bộ tiêu chí đánh giá Hybrid");
-  const [judgeMode, setJudgeMode] = useState<"off" | "mock" | "live">("off");
+  const [judgeMode, setJudgeMode] = useState<"off" | "live">("off");
   const [judgeProviderId, setJudgeProviderId] = useState("");
   const [judgeModelId, setJudgeModelId] = useState("");
-  const [feeWarningAck, setFeeWarningAck] = useState(false);
-  const [maxJudgeRequests, setMaxJudgeRequests] = useState("3");
+  const [maxJudgeRequests, setMaxJudgeRequests] = useState("");
   const [maxOutputTokens, setMaxOutputTokens] = useState("512");
   const judgeEnabled = judgeMode !== "off";
   const [advancedJsonMode, setAdvancedJsonMode] = useState(false);
@@ -485,7 +486,7 @@ export function EvaluationConfigModal({
             judge_provider_profile_id: judgeProviderId || null,
             judge_model_id: judgeModelId || null,
             judge_budget: {
-              fee_warning_acknowledged: feeWarningAck,
+              fee_warning_acknowledged: true,
               max_judge_requests: maxJudgeRequests ? Number(maxJudgeRequests) : null,
               max_output_tokens: Number(maxOutputTokens || "512"),
             },
@@ -502,7 +503,6 @@ export function EvaluationConfigModal({
     judgeMode,
     judgeProviderId,
     judgeModelId,
-    feeWarningAck,
     maxJudgeRequests,
     maxOutputTokens,
     criteria,
@@ -554,7 +554,7 @@ export function EvaluationConfigModal({
           judge_mode: judgeMode,
           judge_provider_profile_id: judgeProviderId || null,
           judge_model_id: judgeModelId || null,
-          fee_warning_acknowledged: judgeMode === "live" ? feeWarningAck : false,
+          fee_warning_acknowledged: true,
           max_judge_requests: judgeMode === "live" ? parsedMaxReq : null,
           max_output_tokens: Number(maxOutputTokens || "512"),
           force_re_evaluate: true,
@@ -582,7 +582,7 @@ export function EvaluationConfigModal({
     const prof = profilesQuery.data?.evaluators.find((p) => p.id === profId);
     if (!prof) return;
     setProfileName(prof.name);
-    setJudgeMode(prof.config?.judge_enabled ? "mock" : "off");
+    setJudgeMode(prof.config?.judge_enabled ? "live" : "off");
     if (Array.isArray(prof.config?.criteria)) {
       setCriteria(prof.config.criteria);
     }
@@ -651,19 +651,16 @@ export function EvaluationConfigModal({
         <div className="space-y-2.5 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-[260px] flex-1">
-              <FormField label={isVi ? "Chế độ LLM-as-Judge (mặc định TẮT)" : "LLM-as-Judge Mode (OFF by default)"}>
+              <FormField label={isVi ? "Chế độ LLM-as-Judge" : "LLM-as-Judge Mode"}>
                 <SelectMenu
                   ariaLabel="LLM Judge mode"
                   value={judgeMode}
                   onChange={(val) => {
-                    const nextMode = val as "off" | "mock" | "live";
-                    setJudgeMode(nextMode);
-                    if (nextMode !== "live") setFeeWarningAck(false);
+                    setJudgeMode(val as "off" | "live");
                   }}
                   options={[
-                    { value: "off", label: isVi ? "Tắt (mặc định — $0)" : "OFF (default — $0)" },
-                    { value: "mock", label: isVi ? "Mock Offline (0 live calls — $0)" : "Mock Offline (0 live calls — $0)" },
-                    { value: "live", label: isVi ? "Live LLM Judge (Opt-in, có phát sinh chi phí)" : "Live LLM Judge (Opt-in, may incur fees)" },
+                    { value: "off", label: isVi ? "Tắt (chỉ chấm quy tắc)" : "OFF (rules only)" },
+                    { value: "live", label: isVi ? "Bật LLM Judge (Chấm thật)" : "Live LLM Judge" },
                   ]}
                 />
               </FormField>
@@ -731,11 +728,12 @@ export function EvaluationConfigModal({
               className="space-y-2 rounded border border-[var(--ve-warning-border,var(--ve-border-default))] bg-[var(--ve-bg-elevated)] p-2.5 text-xs"
             >
               <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                <FormField label={isVi ? "Giới hạn số lượt gọi Live Judge (bắt buộc)" : "Max Live Judge Requests (required)"}>
+                <FormField label={isVi ? "Giới hạn số lượt gọi Live Judge (tùy chọn)" : "Max Live Judge Requests (optional)"}>
                   <Input
                     type="number"
                     min={1}
                     max={500}
+                    placeholder={messages[locale].qcJudgeAutoLimit}
                     value={maxJudgeRequests}
                     onChange={(e) => setMaxJudgeRequests(e.target.value)}
                   />
@@ -750,15 +748,6 @@ export function EvaluationConfigModal({
                   />
                 </FormField>
               </div>
-              <Checkbox
-                checked={feeWarningAck}
-                onChange={(e) => setFeeWarningAck(e.target.checked)}
-                label={
-                  isVi
-                    ? "Tôi xác nhận bật Live LLM Judge có thể phát sinh chi phí và chấp nhận dừng ngay khi chạm trần giới hạn."
-                    : "I acknowledge Live LLM Judge may incur provider fees and stops when caps are reached."
-                }
-              />
             </div>
           )}
         </div>
@@ -910,7 +899,7 @@ export function EvaluationConfigModal({
               data-testid="submit-evaluate-run-btn"
               disabled={
                 evaluateRunMutation.isPending ||
-                (judgeMode === "live" && (!feeWarningAck || !maxJudgeRequests.trim() || !judgeProviderId || !judgeModelId))
+                (judgeMode === "live" && (!judgeProviderId || !judgeModelId))
               }
               onClick={() => evaluateRunMutation.mutate()}
             >

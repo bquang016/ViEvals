@@ -3667,6 +3667,8 @@ export interface components {
             judge_enabled: boolean;
             /** Evaluator Profile Refs */
             evaluator_profile_refs?: string[];
+            /** Automatically evaluate a terminal run using its saved profile. */
+            auto_evaluate?: boolean;
         };
         /** RunPreflightIssueOut */
         RunPreflightIssueOut: {

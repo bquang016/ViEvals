@@ -16,6 +16,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { apiClient, apiFetch, normalizeApiError } from "../api/client";
 import type { components } from "../api/schema";
+import { messages } from "../i18n/messages";
 import { buildCanonicalTabId, useAppStore } from "../store/useAppStore";
 import {
   CaseEvaluationSection,
@@ -159,7 +160,7 @@ function extractReadableInput(resolvedInput: Record<string, unknown> | null | un
   if (keys.length === 0) {
     return { kind: "empty", content: "{}" };
   }
-  for (const key of ["text", "message", "question", "input_value", "query", "prompt"]) {
+  for (const key of ["input_value", "text", "input", "message", "question", "query", "prompt"]) {
     const val = resolvedInput[key];
     if (typeof val === "string") {
       return { kind: "text", content: val };
@@ -179,6 +180,7 @@ export function RunsView({
 } = {}) {
   const queryClient = useQueryClient();
   const { activeProjectId, locale, openTab, setTabDirty } = useAppStore();
+  const qc = messages[locale];
 
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [modeFilter, setModeFilter] = useState<string>("");
@@ -191,7 +193,7 @@ export function RunsView({
   // Create Run Modal state
   const [createOpen, setCreateOpen] = useState(false);
   const [createMode, setCreateMode] = useState<"nocode" | "json">("nocode");
-  const [runName, setRunName] = useState("Mock Execution Run");
+  const [runName, setRunName] = useState("Lần chạy kiểm thử");
   const [datasetVersionId, setDatasetVersionId] = useState("");
   const [targetVersionId, setTargetVersionId] = useState("");
   const [suiteId, setSuiteId] = useState("");
@@ -200,7 +202,7 @@ export function RunsView({
   const [traceConfigOpen, setTraceConfigOpen] = useState(false);
   const [offlineTraceOpen, setOfflineTraceOpen] = useState(false);
   const [evalModalOpen, setEvalModalOpen] = useState(false);
-  const [runMode, setRunMode] = useState<"mock" | "offline" | "live">("mock");
+  const [runMode, setRunMode] = useState<"mock" | "offline" | "live">("live");
   const [concurrencyLimit, setConcurrencyLimit] = useState("5");
   const [requestTimeoutSec, setRequestTimeoutSec] = useState("30");
   const [maxSafeRetries, setMaxSafeRetries] = useState("2");
@@ -212,7 +214,7 @@ export function RunsView({
   const [selectedCaseIdsText, setSelectedCaseIdsText] = useState("");
   const [evaluatorProfileRefsText, setEvaluatorProfileRefsText] = useState("");
   const [manualFixtureAck, setManualFixtureAck] = useState(false);
-  const [unknownCostOptIn, setUnknownCostOptIn] = useState(false);
+  const [unknownCostOptIn, setUnknownCostOptIn] = useState(true);
   const [advancedJsonText, setAdvancedJsonText] = useState("");
   const [advancedJsonError, setAdvancedJsonError] = useState<string | null>(null);
   const [preflightResult, setPreflightResult] = useState<RunPreflight | null>(null);
@@ -1002,11 +1004,7 @@ export function RunsView({
         <>
           <PageHeader
             title={isVi ? "Chạy kiểm thử (Runs)" : "Execution Runs"}
-            subtitle={
-              isVi
-                ? "Chọn Dataset đã xuất bản và Mock Chatbot để chạy kiểm thử; bấm vào một lần chạy để mở toàn màn hình trong tab riêng."
-                : "Run published datasets against a Mock Chatbot; click any run to inspect it full-height in its own workspace tab."
-            }
+            subtitle={qc.qcRunListSubtitle}
             actions={
               <div className="flex items-center gap-2">
                 <Button
@@ -1243,7 +1241,9 @@ export function RunsView({
                     tone="neutral"
                     data-testid="run-trace-summary-badge"
                   >
-                    {isVi
+                    {runTraceSummaryQuery.data.status_counts.not_configured === runTraceSummaryQuery.data.total_turns
+                      ? qc.qcTraceNotConfigured
+                      : isVi
                       ? `Trace: ${
                           (runTraceSummaryQuery.data.status_counts.collected ?? 0) +
                           (runTraceSummaryQuery.data.status_counts.imported_offline ?? 0)
@@ -1581,7 +1581,7 @@ export function RunsView({
                   {turnsQuery.data.map((trn: TurnExec) => {
                     const inputDisplay = extractReadableInput(trn.resolved_input);
                     const frozenTurn = frozenCaseQuery.data?.turns?.find(
-                      (ft) => ft.id === trn.test_turn_id || ft.turn_index === trn.turn_index,
+                      (ft) => trn.test_turn_id ? ft.id === trn.test_turn_id : ft.turn_index === trn.turn_index,
                     );
                     const hasExpBehavior =
                       frozenTurn != null && frozenTurn.expected_behavior !== null && frozenTurn.expected_behavior !== undefined;
@@ -1676,20 +1676,23 @@ export function RunsView({
                                     )}
                                   </div>
                                 )}
-                                {hasExpOutput && (
-                                  <pre className="rounded bg-[var(--ve-bg-elevated)] p-1.5 font-mono text-[11px]">
-                                    {JSON.stringify(frozenTurn.expected_output, null, 2)}
-                                  </pre>
-                                )}
-                                {caseExpectedObj && (
-                                  <div className="text-[11px] text-[var(--ve-text-muted)]">
-                                    <span>
-                                      {isVi ? "Tiêu chí cấp Case: " : "Case-level expected: "}
-                                    </span>
-                                    <span className="font-mono">
-                                      {JSON.stringify(caseExpectedObj)}
-                                    </span>
-                                  </div>
+                                {(hasExpOutput || caseExpectedObj) && (
+                                  <details className="rounded border border-[var(--ve-border-subtle)] p-2">
+                                    <summary className="cursor-pointer text-[var(--ve-text-muted)]">
+                                      {qc.qcExpectedDetails}
+                                    </summary>
+                                    <div className="mt-2 space-y-2">
+                                      {hasExpOutput && (
+                                        <pre className="whitespace-pre-wrap break-words font-mono text-xs">{JSON.stringify(frozenTurn.expected_output, null, 2)}</pre>
+                                      )}
+                                      {caseExpectedObj && (
+                                        <div>
+                                          <div>{qc.qcExpectedCase}</div>
+                                          <pre className="whitespace-pre-wrap break-words font-mono text-xs">{JSON.stringify(caseExpectedObj, null, 2)}</pre>
+                                        </div>
+                                      )}
+                                    </div>
+                                  </details>
                                 )}
                               </div>
                             )}
@@ -1701,7 +1704,7 @@ export function RunsView({
                           <div className="text-[11px] font-semibold text-[var(--ve-text-secondary)]">
                             {isVi ? "Phản hồi thực tế (Actual Output)" : "Actual Output"}
                           </div>
-                          <div className="rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-2 font-mono text-[11px] whitespace-pre-wrap">
+                          <div className="rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-2 text-xs whitespace-pre-wrap">
                             {trn.response_preview ? (
                               trn.response_preview
                             ) : (
@@ -1713,6 +1716,14 @@ export function RunsView({
                             )}
                           </div>
                         </div>
+
+                        {/* 5. Hybrid Evaluation Result (Phase 5 R12 — strictly separated from Expected & Observed) */}
+                        <TurnEvaluationSection
+                          turnExecutionId={trn.id}
+                          turnIndex={trn.turn_index}
+                          overview={runEvaluationsQuery.data}
+                          locale={locale}
+                        />
 
                         {/* 4. Observed Trace Evidence (Phase 4.2 R11 — strictly separated from Expected & Evaluation) */}
                         <TurnTraceEvidenceSection
@@ -1726,14 +1737,6 @@ export function RunsView({
                               queryKey: ["run-case-turns", runDetail.id, selectedCaseId],
                             });
                           }}
-                        />
-
-                        {/* 5. Hybrid Evaluation Result (Phase 5 R12 — strictly separated from Expected & Observed) */}
-                        <TurnEvaluationSection
-                          turnExecutionId={trn.id}
-                          turnIndex={trn.turn_index}
-                          overview={runEvaluationsQuery.data}
-                          locale={locale}
                         />
 
                         {trn.external_verdict_raw && (
@@ -1856,7 +1859,7 @@ export function RunsView({
               </Button>
             </div>
             <SemanticBadge variant="outline" tone="neutral">
-              {isVi ? "Judge tắt · Chỉ Mock/Offline ($0)" : "Judge OFF · Mock/Offline Only"}
+              {qc.qcRunModeHint}
             </SemanticBadge>
           </div>
 
@@ -1877,13 +1880,11 @@ export function RunsView({
                     options={[
                       {
                         value: "mock",
-                        label: isVi ? "Chạy Mock Chatbot ($0)" : "Mock Target Execution ($0)",
+                        label: qc.qcMockExecution,
                       },
                       {
                         value: "live",
-                        label: isVi
-                          ? "Chạy Live (Đang khóa an toàn)"
-                          : "Live Execution (Locked in P4.1)",
+                        label: qc.qcLiveExecution,
                       },
                     ]}
                   />
@@ -1902,7 +1903,7 @@ export function RunsView({
                     options={datasetsQuery.data ?? []}
                   />
                 </FormField>
-                <FormField label={isVi ? "Chatbot mục tiêu (Mock Target)" : "Target Version"} required>
+                <FormField label={qc.qcTargetVersion} required>
                   <SelectMenu
                     ariaLabel="Target version"
                     placeholder={isVi ? "Chọn phiên bản Chatbot..." : "Select target version..."}
@@ -1939,7 +1940,7 @@ export function RunsView({
                       ]}
                     />
                   </FormField>
-                  <FormField label={isVi ? "Trace Connector (tùy chọn · Mock $0)" : "Trace Connector (optional · Mock $0)"}>
+                  <FormField label={qc.qcTraceConnection}>
                     <SelectMenu
                       ariaLabel="Trace connector"
                       placeholder={isVi ? "Không thu thập trace" : "No trace collection"}

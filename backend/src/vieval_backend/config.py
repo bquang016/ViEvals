@@ -37,12 +37,14 @@ class Settings(BaseSettings):
     artifact_root: str = "./.vieval_data/artifacts"
     artifact_max_bytes: int = 10 * 1024 * 1024  # 10 MiB default cap (F04)
 
-    allowed_mock_endpoints: str = ""  # Fail-closed allowlist for Phase 1 mock HTTP targets (F01)
-    allow_external_cloud: bool = False  # Phase 2 $0 local-first guard (DR04-C, P2-AC33)
-    allowed_local_origins: str = ""  # Explicit authorized local/internal origins (P2.7, DR04-B)
-    # Opt-in fail-closed gate for bounded live target runs (P4.3)
+    allowed_mock_endpoints: str = ""
+    allow_external_cloud: bool = False
+    allowed_local_origins: str = (
+        "http://127.0.0.1:7860,http://127.0.0.1:8000,"
+        "http://localhost:7860,http://localhost:8000,"
+        "http://host.docker.internal:7860,http://host.docker.internal:8000"
+    )
     allow_limited_live_execution: bool = False
-    # Opt-in fail-closed gate for bounded live LLM-as-Judge runs (P5.1, default False)
     allow_limited_live_judge: bool = False
     live_judge_allowed_origins: str = ""
 

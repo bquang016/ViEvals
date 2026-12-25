@@ -25,6 +25,7 @@ from vieval_backend.models import (
     CaseExecution,
     DatasetIntegrationConfig,
     DatasetVersion,
+    EvaluatorProfile,
     Fixture,
     OutboxEvent,
     Persona,
@@ -494,24 +495,25 @@ def run_preflight(
     blocking_issues: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
 
+    if policy.auto_evaluate:
+        refs = policy.evaluator_profile_refs
+        profile = db.get(EvaluatorProfile, refs[0]) if len(refs) == 1 else None
+        if profile is None or profile.project_id != project_id:
+            blocking_issues.append(
+                {
+                    "code": "AUTO_EVALUATOR_PROFILE_REQUIRED",
+                    "message": "Select one saved evaluator profile belonging to this project.",
+                }
+            )
+
     if run_mode == "live" and LIVE_EXECUTION_LOCKED_P41:
         if not get_settings().allow_limited_live_execution:
             blocking_issues.append(
                 {
                     "code": "LIVE_EXECUTION_LOCKED_P41",
                     "message": (
-                        "Live target execution is locked in Phase 4.1 (mock and offline "
-                        "modes only; DR-04 live budget pending)."
-                    ),
-                }
-            )
-        elif policy.max_requests is None:
-            blocking_issues.append(
-                {
-                    "code": "LIVE_MAX_REQUESTS_REQUIRED",
-                    "message": (
-                        "Limited live execution requires an explicit max_requests hard cap "
-                        "to bound outbound calls."
+                        "Live target execution is disabled by "
+                        "VIEVALS_ALLOW_LIMITED_LIVE_EXECUTION=false."
                     ),
                 }
             )
@@ -775,28 +777,32 @@ def run_preflight(
     )
     estimated_cost_usd: str | None = None
     if cost_classification == "unknown":
-        # Unknown monetary cost is NEVER $0 and fails closed without separate opt-in + max_requests
-        if not policy.unknown_cost_opt_in or policy.max_requests is None:
+        if not policy.unknown_cost_opt_in or (run_mode == "mock" and policy.max_requests is None):
             blocking_issues.append(
                 {
                     "code": "UNKNOWN_COST_OPT_IN_REQUIRED",
-                    "message": (
-                        "Target monetary cost is Unknown (not $0). Hard monetary cap cannot be "
-                        "guaranteed; explicit unknown_cost_opt_in=true and max_requests limit "
-                        "are required."
-                    ),
+                    "message": "Target cost is unknown. Confirm the cost warning before running.",
                 }
             )
-        else:
-            warnings.append(
+        if run_mode == "live" and not policy.unknown_cost_opt_in and policy.max_requests is None:
+            blocking_issues.append(
                 {
-                    "code": "UNKNOWN_COST_NO_HARD_MONETARY_CAP",
+                    "code": "LIVE_MAX_REQUESTS_REQUIRED",
                     "message": (
-                        "Monetary cost is Unknown; execution bounded by "
-                        f"max_requests={policy.max_requests}."
+                        "Confirm the cost warning to use the "
+                        "automatically calculated request limit."
                     ),
                 }
             )
+        warnings.append(
+            {
+                "code": "UNKNOWN_COST_NO_HARD_MONETARY_CAP",
+                "message": (
+                    "Target monetary cost is Unknown; execution limit is "
+                    f"{effective_max_requests} requests."
+                ),
+            }
+        )
     elif unit_cost_usd is not None:
         est = unit_cost_usd * Decimal(total_planned_turns)
         estimated_cost_usd = str(est.quantize(Decimal("0.000001")))
@@ -917,13 +923,7 @@ def create_run_from_preflight(
             raise AppError(
                 status_code=400,
                 code="LIVE_EXECUTION_LOCKED_P41",
-                message="Live execution is locked in Phase 4.1.",
-            )
-        if policy.max_requests is None:
-            raise AppError(
-                status_code=400,
-                code="LIVE_MAX_REQUESTS_REQUIRED",
-                message="Limited live execution requires an explicit max_requests hard cap.",
+                message="Live execution is disabled by VIEVALS_ALLOW_LIMITED_LIVE_EXECUTION=false.",
             )
 
     token_row = _lock_row(db, PreflightToken, PreflightToken.id, preflight_token)
@@ -1597,6 +1597,7 @@ def rerun_run(
             "manual_fixture_acknowledged": bool(pol_raw.get("manual_fixture_acknowledged", False)),
             "judge_enabled": False,
             "evaluator_profile_refs": pol_raw.get("evaluator_profile_refs", []),
+            "auto_evaluate": bool(pol_raw.get("auto_evaluate", False)),
         }
     )
 

@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { apiFetch, normalizeApiError } from "../../api/client";
+import { messages } from "../../i18n/messages";
 import { ErrorBanner } from "../shared";
 import {
   Button,
@@ -324,6 +325,7 @@ export function TurnTraceEvidenceSection({
   onRefetched?: () => void;
 }) {
   const isVi = locale === "vi";
+  const qc = messages[locale === "vi" ? "vi" : "en"];
   const queryClient = useQueryClient();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -369,9 +371,7 @@ export function TurnTraceEvidenceSection({
         <div className="flex flex-wrap items-center gap-2">
           <Database className="h-3.5 w-3.5 text-[var(--ve-text-muted)]" />
           <span className="text-[11px] font-semibold text-[var(--ve-text-primary)]">
-            {isVi
-              ? "Bằng chứng Trace (Observed — tách biệt Kỳ vọng & Chấm điểm)"
-              : "Trace Evidence (Observed — separate from Expected & Evaluation)"}
+            {qc.qcTraceTitle}
           </span>
           <SemanticBadge
             tone={traceStatusTone(effectiveStatus)}
@@ -399,9 +399,7 @@ export function TurnTraceEvidenceSection({
 
       {effectiveStatus === "not_configured" && !current && (
         <div className="text-[11px] text-[var(--ve-text-muted)]">
-          {isVi
-            ? "Lần chạy này không gắn Trace Connector (target không cần trace vẫn hoạt động bình thường). Bạn có thể nhập file JSON trace offline ở thanh công cụ phía trên."
-            : "No trace connector configured for this run. Target execution works normally without traces, or you can import offline JSON traces."}
+          {qc.qcTraceMissingDetail}
         </div>
       )}
 

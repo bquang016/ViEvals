@@ -10508,6 +10508,11 @@
             },
             "type": "array",
             "title": "Evaluator Profile Refs"
+          },
+          "auto_evaluate": {
+            "type": "boolean",
+            "title": "Auto Evaluate",
+            "default": false
           }
         },
         "additionalProperties": false,

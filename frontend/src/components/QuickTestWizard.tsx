@@ -11,7 +11,7 @@ import {
   Target,
   Upload,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { apiClient, apiFetch, normalizeApiError } from "../api/client";
 import type { components } from "../api/schema";
 import { messages } from "../i18n/messages";
@@ -80,7 +80,7 @@ function buildWizardEvaluatorConfig(args: {
   providerProfileId: string | null;
   modelId: string | null;
   feeWarningAck: boolean;
-  maxJudgeRequests: number;
+  maxJudgeRequests: number | null;
 }): Record<string, unknown> {
   const judgeEnabled = args.evalMode !== "deterministic";
   const judgeMode = judgeEnabled ? args.judgeRuntimeMode : "off";
@@ -141,7 +141,7 @@ function buildWizardEvaluatorConfig(args: {
     judge_model_id: judgeEnabled ? args.modelId : null,
     judge_budget: {
       fee_warning_acknowledged: judgeMode === "live" ? args.feeWarningAck : false,
-      max_judge_requests: judgeMode === "live" ? Math.max(1, args.maxJudgeRequests) : null,
+      max_judge_requests: judgeMode === "live" ? args.maxJudgeRequests : null,
       max_output_tokens: 512,
     },
     criteria,
@@ -187,26 +187,22 @@ export function QuickTestWizard() {
       ? "Đánh giá phản hồi dựa trên hành vi kỳ vọng (expected_behavior): chính xác, đúng nghiệp vụ, không bịa thông tin và giữ giọng điệu lịch sự."
       : "Evaluate response against expected_behavior: accurate, follows business rules, no hallucination, and polite tone.",
   );
-  const [judgeRuntimeMode, setJudgeRuntimeMode] = useState<"mock" | "live">("mock");
+  const [judgeRuntimeMode] = useState<"live">("live");
   const [selectedProviderId, setSelectedProviderId] = useState("");
   const [selectedModelId, setSelectedModelId] = useState("");
-  const [maxJudgeRequests, setMaxJudgeRequests] = useState(3);
-  const [judgeFeeAck, setJudgeFeeAck] = useState(false);
+  const [maxJudgeRequests, setMaxJudgeRequests] = useState("");
 
   // Step 4: Run config, preflight & live execution/evaluation lifecycle
   const [runName, setRunName] = useState("");
-  const [runMode, setRunMode] = useState<"mock" | "live">("mock");
-  const [maxRunRequests, setMaxRunRequests] = useState(5);
-  const [liveCostAck, setLiveCostAck] = useState(false);
+  const [runMode] = useState<"live">("live");
+  const [maxRunRequests, setMaxRunRequests] = useState("");
   const [manualFixtureAck, setManualFixtureAck] = useState(false);
   const [preflightPreview, setPreflightPreview] = useState<RunPreflightResponse | null>(null);
   const [activeRun, setActiveRun] = useState<ActiveWizardRunSession | null>(null);
   const [evalJobStatus, setEvalJobStatus] = useState<
     "idle" | "waiting_run" | "dispatching" | "queued" | "running" | "completed" | "failed"
   >("idle");
-  const [evalJobId, setEvalJobId] = useState<string | null>(null);
   const [evalErrorMsg, setEvalErrorMsg] = useState<string | null>(null);
-  const evalDispatchedForRunRef = useRef<string | null>(null);
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -410,11 +406,16 @@ export function QuickTestWizard() {
             : "Enter the chatbot endpoint URL.",
         );
       }
+      const endpoint = new URL(newTargetUrl.trim());
+      const flowMatch = endpoint.pathname.match(/^(.*)\/api\/v1\/run\/([^/]+)\/?$/);
+      if (newTargetAdapter === "langflow" && !flowMatch) {
+        throw new Error(t.wizardLangflowEndpointRequired);
+      }
       const initialConfig: Record<string, unknown> =
         newTargetAdapter === "langflow"
           ? {
-              base_url: newTargetUrl.trim(),
-              flow_id: "default-flow",
+              base_url: `${endpoint.origin}${flowMatch![1]}`,
+              flow_id: decodeURIComponent(flowMatch![2]),
               auth_type: "none",
               input_type: "chat",
               output_type: "chat",
@@ -705,6 +706,7 @@ export function QuickTestWizard() {
     const finalName =
       runName.trim() ||
       `${isVi ? "Kiểm thử nhanh" : "Quick test"} · ${new Date().toLocaleTimeString(locale)}`;
+    const parsedMaxRun = maxRunRequests.trim() ? Math.max(1, Number(maxRunRequests)) : null;
     return {
       name: finalName,
       dataset_version_id: effectiveDatasetVersionId,
@@ -717,11 +719,12 @@ export function QuickTestWizard() {
         repeats: 1,
         lease_duration_sec: 90,
         lease_heartbeat_sec: 10,
-        max_requests: runMode === "live" ? Math.max(1, maxRunRequests) : null,
-        unknown_cost_opt_in: runMode === "live" ? liveCostAck : false,
+        max_requests: parsedMaxRun,
+        unknown_cost_opt_in: true,
         manual_fixture_acknowledged: manualFixtureAck,
         judge_enabled: false,
         evaluator_profile_refs: evaluatorProfileRefs,
+        auto_evaluate: evaluatorProfileRefs.length === 1,
       },
     };
   };
@@ -766,22 +769,16 @@ export function QuickTestWizard() {
       }
 
       const judgeEnabled = evalMode !== "deterministic";
-      const effectiveJudgeMode: "off" | "mock" | "live" = judgeEnabled ? judgeRuntimeMode : "off";
-      if (effectiveJudgeMode === "live") {
-        if (!selectedProviderId || !effectiveJudgeModelId) {
-          throw new Error(
-            isVi
-              ? "Live LLM Judge yêu cầu chọn Provider và Model đã khám phá hợp lệ."
-              : "Live LLM Judge requires a selected provider and discovered model.",
-          );
-        }
-        if (!judgeFeeAck || maxJudgeRequests < 1) {
-          throw new Error(
-            isVi
-              ? "Live LLM Judge yêu cầu xác nhận chi phí và nhập giới hạn lượt gọi >= 1."
-              : "Live LLM Judge requires fee acknowledgment and max_judge_requests >= 1.",
-          );
-        }
+      const effectiveJudgeMode: "off" | "live" = judgeEnabled ? "live" : "off";
+      const parsedMaxJudge = maxJudgeRequests.trim()
+        ? Math.max(1, Number(maxJudgeRequests))
+        : null;
+      if (effectiveJudgeMode === "live" && (!selectedProviderId || !effectiveJudgeModelId)) {
+        throw new Error(
+          isVi
+            ? "Hãy chọn Provider và Model đã khám phá để AI chấm điểm."
+            : "Select a provider and discovered model for AI Judge.",
+        );
       }
 
       setErrorMsg(null);
@@ -822,8 +819,8 @@ export function QuickTestWizard() {
         judgeRuntimeMode,
         providerProfileId: selectedProviderId || null,
         modelId: effectiveJudgeModelId || null,
-        feeWarningAck: judgeFeeAck,
-        maxJudgeRequests,
+        feeWarningAck: true,
+        maxJudgeRequests: parsedMaxJudge,
       });
 
       const savedProfile = await apiFetch<{
@@ -907,13 +904,11 @@ export function QuickTestWizard() {
         judgeMode: effectiveJudgeMode,
         judgeProviderProfileId: judgeEnabled ? selectedProviderId || null : null,
         judgeModelId: judgeEnabled ? effectiveJudgeModelId || null : null,
-        feeWarningAck: effectiveJudgeMode === "live" ? judgeFeeAck : false,
-        maxJudgeRequests: effectiveJudgeMode === "live" ? Math.max(1, maxJudgeRequests) : null,
+        feeWarningAck: judgeEnabled,
+        maxJudgeRequests: judgeEnabled ? parsedMaxJudge : null,
       } satisfies ActiveWizardRunSession;
     },
     onSuccess: (session) => {
-      evalDispatchedForRunRef.current = null;
-      setEvalJobId(null);
       setEvalErrorMsg(null);
       setEvalJobStatus("waiting_run");
       setActiveRun(session);
@@ -948,55 +943,10 @@ export function QuickTestWizard() {
     },
   });
 
-  // Coordinate EvaluationJob on actual Dramatiq worker once Run reaches terminal state (H03)
-  useEffect(() => {
-    const runStatus = activeRunDetailQuery.data?.status;
-    if (!activeRun || !runStatus || !TERMINAL_RUN_STATES.has(runStatus)) return;
-    if (evalDispatchedForRunRef.current === activeRun.runId) return;
-    evalDispatchedForRunRef.current = activeRun.runId;
-    setEvalJobStatus("dispatching");
-
-    void (async () => {
-      try {
-        const res = await apiFetch<{
-          evaluation_job_id: string;
-          status: string;
-        }>(`/api/v1/runs/${activeRun.runId}/evaluate`, {
-          method: "POST",
-          body: JSON.stringify({
-            evaluator_profile_id: activeRun.evaluatorProfileId,
-            judge_enabled: activeRun.judgeEnabled,
-            judge_mode: activeRun.judgeMode,
-            judge_provider_profile_id: activeRun.judgeProviderProfileId,
-            judge_model_id: activeRun.judgeModelId,
-            fee_warning_acknowledged: activeRun.feeWarningAck,
-            max_judge_requests: activeRun.maxJudgeRequests,
-            max_output_tokens: 512,
-            force_re_evaluate: false,
-            execute_inline: false,
-          }),
-        });
-        setEvalJobId(res.evaluation_job_id);
-        setEvalJobStatus(
-          res.status === "completed"
-            ? "completed"
-            : res.status === "failed"
-              ? "failed"
-              : "queued",
-        );
-        void queryClient.invalidateQueries({ queryKey: ["run-evaluations", activeRun.runId] });
-      } catch (err) {
-        const norm = normalizeApiError(err);
-        setEvalJobStatus("failed");
-        setEvalErrorMsg(`${norm.code}: ${norm.message}`);
-      }
-    })();
-  }, [activeRun, activeRunDetailQuery.data?.status, queryClient]);
-
   // Poll evaluation overview until worker completes the EvaluationJob
   const activeRunEvalQuery = useQuery<RunEvaluationOverview>({
     queryKey: ["run-evaluations", activeRun?.runId],
-    enabled: Boolean(activeRun?.runId && evalJobId),
+    enabled: Boolean(activeRun?.runId && TERMINAL_RUN_STATES.has(activeRunDetailQuery.data?.status ?? "")),
     refetchInterval: (q) => {
       const st = q.state.data?.latest_job?.status;
       return st === "completed" || st === "failed" ? false : 1500;
@@ -1005,11 +955,15 @@ export function QuickTestWizard() {
   });
 
   useEffect(() => {
-    const st = activeRunEvalQuery.data?.latest_job?.status;
+    const job = activeRunEvalQuery.data?.latest_job;
+    const st = job?.status;
+    if (job) {
+      setEvalErrorMsg(job.error_message ?? null);
+    }
     if (st === "completed" || st === "failed" || st === "running" || st === "queued") {
       setEvalJobStatus(st);
     }
-  }, [activeRunEvalQuery.data?.latest_job?.status]);
+  }, [activeRunEvalQuery.data?.latest_job]);
 
   if (!activeProjectId) {
     return (
@@ -1155,7 +1109,7 @@ export function QuickTestWizard() {
                       setNewTargetAdapter(e.target.value as "rest" | "langflow")
                     }
                   >
-                    <option value="rest">REST API (hỗ trợ chạy Mock $0 & Live)</option>
+                    <option value="rest">REST API</option>
                     <option value="langflow">Langflow</option>
                   </Select>
                 </FormField>
@@ -1166,7 +1120,9 @@ export function QuickTestWizard() {
                     mono
                     value={newTargetUrl}
                     onChange={(e) => setNewTargetUrl(e.target.value)}
-                    placeholder="http://127.0.0.1:7860/api/v1/run/..."
+                    placeholder={newTargetAdapter === "langflow"
+                      ? "http://host.docker.internal:7860/api/v1/run/…"
+                      : "http://host.docker.internal:8000/chat"}
                   />
                 </FormField>
               </div>
@@ -1421,8 +1377,8 @@ export function QuickTestWizard() {
                   id: "deterministic",
                   title: t.evalModeDeterministic,
                   desc: isVi
-                    ? "Chấm theo quy tắc tất định ($0, tắt AI Judge)."
-                    : "Deterministic rules only ($0, AI judge off).",
+                    ? "Chấm theo quy tắc tất định (tắt AI Judge)."
+                    : "Deterministic rules only (AI judge off).",
                 },
                 {
                   id: "ai",
@@ -1547,31 +1503,24 @@ export function QuickTestWizard() {
                 </FormField>
 
                 <FormField
-                  label={isVi ? "Chế độ chạy Judge" : "Judge runtime mode"}
-                  htmlFor="wiz-jmode"
+                  label={
+                    isVi
+                      ? "Giới hạn lượt gọi AI Judge (tùy chọn)"
+                      : "Max AI judge requests (optional)"
+                  }
+                  htmlFor="wiz-jmax"
                 >
-                  <Select
-                    id="wiz-jmode"
-                    data-testid="wiz-judge-mode-select"
-                    className="w-full"
-                    value={judgeRuntimeMode}
-                    onChange={(e) => {
-                      const next = e.target.value as "mock" | "live";
-                      setJudgeRuntimeMode(next);
-                      if (next !== "live") setJudgeFeeAck(false);
-                    }}
-                  >
-                    <option value="mock">
-                      {isVi
-                        ? "Mock Offline (0 live calls — $0)"
-                        : "Mock offline (0 live calls — $0)"}
-                    </option>
-                    <option value="live">
-                      {isVi
-                        ? "Live LLM Judge (opt-in, có giới hạn chi phí)"
-                        : "Live LLM judge (opt-in, bounded budget)"}
-                    </option>
-                  </Select>
+                  <Input
+                    id="wiz-jmax"
+                    data-testid="wiz-max-judge-requests"
+                    type="number"
+                    mono
+                    min={1}
+                    max={500}
+                    placeholder={t.qcJudgeAutoLimit}
+                    value={maxJudgeRequests}
+                    onChange={(e) => setMaxJudgeRequests(e.target.value)}
+                  />
                 </FormField>
               </div>
 
@@ -1579,42 +1528,6 @@ export function QuickTestWizard() {
                 <p className="text-[11px] text-[var(--ve-text-muted)]">
                   {t.providerCatalogStaleHint}
                 </p>
-              )}
-              {!selectedProviderId && (
-                <p className="text-[11px] text-[var(--ve-text-muted)]">
-                  {isVi
-                    ? "Nếu không chọn provider có model đã khám phá, tiêu chí AI Judge sẽ tự động trả NOT_EVALUATED (không báo PASS giả)."
-                    : "Without a discovered provider/model, AI Judge criteria will return NOT_EVALUATED (fail-closed)."}
-                </p>
-              )}
-
-              {judgeRuntimeMode === "live" && (
-                <div className="space-y-2 rounded border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-2.5">
-                  <FormField
-                    label={isVi ? "Giới hạn số lượt gọi Live Judge" : "Max live judge requests"}
-                    htmlFor="wiz-jmax"
-                  >
-                    <Input
-                      id="wiz-jmax"
-                      data-testid="wiz-max-judge-requests"
-                      type="number"
-                      mono
-                      min={1}
-                      max={100}
-                      value={maxJudgeRequests}
-                      onChange={(e) => setMaxJudgeRequests(Number(e.target.value))}
-                    />
-                  </FormField>
-                  <Checkbox
-                    checked={judgeFeeAck}
-                    onChange={(e) => setJudgeFeeAck(e.target.checked)}
-                    label={
-                      isVi
-                        ? "Tôi hiểu Live LLM Judge có thể phát sinh chi phí và đồng ý giới hạn lượt gọi ở trên."
-                        : "I understand Live LLM Judge may incur provider costs and accept the request cap."
-                    }
-                  />
-                </div>
               )}
             </div>
           )}
@@ -1636,6 +1549,7 @@ export function QuickTestWizard() {
           <h2 className="text-sm font-semibold">
             {isVi ? "Bước 4: Rà soát cấu hình và bắt đầu chạy" : "Step 4: Review and start run"}
           </h2>
+          <p className="text-xs text-[var(--ve-text-secondary)]">{t.qcLiveCostNotice}</p>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <FormField label={isVi ? "Tên lần chạy" : "Run name"} htmlFor="wiz-run-name">
               <Input
@@ -1643,61 +1557,29 @@ export function QuickTestWizard() {
                 data-testid="wiz-run-name-input"
                 value={runName}
                 onChange={(e) => setRunName(e.target.value)}
-                placeholder={isVi ? "Ví dụ: FoodGo UAT smoke 3 ca" : "e.g. FoodGo UAT smoke 3 cases"}
+                placeholder={isVi ? "Ví dụ: FoodGo UAT 40 ca" : "e.g. FoodGo UAT 40 cases"}
               />
             </FormField>
             <FormField
-              label={isVi ? "Chế độ chạy Target" : "Target execution mode"}
-              htmlFor="wiz-rmode"
+              label={
+                isVi
+                  ? "Giới hạn số lượt gọi Target (tùy chọn)"
+                  : "Max target requests (optional)"
+              }
+              htmlFor="wiz-max-req"
             >
-              <Select
-                id="wiz-rmode"
-                data-testid="wiz-run-mode-select"
-                className="w-full"
-                value={runMode}
-                onChange={(e) => {
-                  const next = e.target.value as "mock" | "live";
-                  setRunMode(next);
-                  if (next !== "live") setLiveCostAck(false);
-                }}
-              >
-                <option value="mock">
-                  {isVi ? "Mock / Offline mặc định ($0)" : "Mock / Offline default ($0)"}
-                </option>
-                <option value="live">
-                  {isVi ? "Live Target (giới hạn số lượt gọi)" : "Live target (bounded request cap)"}
-                </option>
-              </Select>
+              <Input
+                id="wiz-max-req"
+                type="number"
+                mono
+                min={1}
+                max={10000}
+                placeholder={isVi ? "Mặc định chạy hết bộ test" : "Default: full dataset"}
+                value={maxRunRequests}
+                onChange={(e) => setMaxRunRequests(e.target.value)}
+              />
             </FormField>
           </div>
-
-          {runMode === "live" && (
-            <div className="space-y-2 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-3">
-              <FormField
-                label={isVi ? "Giới hạn số lượt gọi tối đa (Max Requests)" : "Max requests cap"}
-                htmlFor="wiz-max-req"
-              >
-                <Input
-                  id="wiz-max-req"
-                  type="number"
-                  mono
-                  min={1}
-                  max={200}
-                  value={maxRunRequests}
-                  onChange={(e) => setMaxRunRequests(Number(e.target.value))}
-                />
-              </FormField>
-              <Checkbox
-                checked={liveCostAck}
-                onChange={(e) => setLiveCostAck(e.target.checked)}
-                label={
-                  isVi
-                    ? "Tôi xác nhận cho phép chạy Live Target (kể cả khi chi phí là unknown) với giới hạn lượt gọi ở trên."
-                    : "I acknowledge Live Target execution (including unknown cost) under the request cap above."
-                }
-              />
-            </div>
-          )}
 
           {preflightPreview && (
             <div
@@ -1743,8 +1625,8 @@ export function QuickTestWizard() {
           )}
 
           <div className="flex flex-wrap items-center gap-2 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-2.5 text-xs">
-            <SemanticBadge tone={runMode === "mock" ? "pass" : "uncertain"} variant="soft">
-              {runMode === "mock" ? "Mock ($0)" : `Live (cap ${maxRunRequests})`}
+            <SemanticBadge tone="running" variant="soft">
+              {isVi ? "Chạy thật (Live)" : "Live execution"}
             </SemanticBadge>
             <SemanticBadge tone="neutral" variant="outline">
               {evalMode === "deterministic"
@@ -1755,16 +1637,11 @@ export function QuickTestWizard() {
             </SemanticBadge>
             {evalMode === "deterministic" ? (
               <SemanticBadge tone="neutral" variant="soft">
-                {isVi ? "Judge: Tắt (mặc định)" : "Judge: OFF (default)"}
+                {isVi ? "Judge: Tắt" : "Judge: OFF"}
               </SemanticBadge>
             ) : (
-              <SemanticBadge
-                tone={judgeRuntimeMode === "live" ? "uncertain" : "running"}
-                variant="outline"
-              >
-                {judgeRuntimeMode === "live"
-                  ? `Judge: Live (${effectiveJudgeModelId || "—"})`
-                  : `Judge: Mock Offline (${effectiveJudgeModelId || "NOT_EVALUATED"})`}
+              <SemanticBadge tone="running" variant="outline">
+                {`Judge: Live (${effectiveJudgeModelId || "—"})`}
               </SemanticBadge>
             )}
           </div>
@@ -1860,16 +1737,13 @@ export function QuickTestWizard() {
               {activeRunDetail && (
                 <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] tabular-nums text-[var(--ve-text-secondary)]">
                   <span>
-                    Cases: {activeRunDetail.completed_cases}/{activeRunDetail.total_cases}
+                    {t.qcCases} {activeRunDetail.completed_cases}/{activeRunDetail.total_cases}
                   </span>
                   <span>
-                    Turns: {activeRunDetail.completed_turns}/{activeRunDetail.total_turns}
+                    {t.qcTurns} {activeRunDetail.completed_turns}/{activeRunDetail.total_turns}
                   </span>
-                  <span>Errors: {activeRunDetail.error_turns}</span>
-                  <span>
-                    EvaluatorProfile: v{activeRun.evaluatorProfileVersion}
-                  </span>
-                  {evalJobId && <span>EvalJob: {evalJobId.slice(0, 8)}</span>}
+                  <span>{t.qcErrors} {activeRunDetail.error_turns}</span>
+
                 </div>
               )}
 

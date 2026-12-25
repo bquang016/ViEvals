@@ -701,6 +701,47 @@ def test_ia501_04_judge_provider_governance_negative_cases_and_dry_test(tmp_path
     assert dt_data["aggregate"]["verdict"] == "NOT_EVALUATED"
 
 
+def test_auto_evaluation_reconciles_explicit_run_once(tmp_path: Path) -> None:
+    from sqlalchemy import select
+
+    from vieval_backend.evaluation_service import (
+        create_evaluator_profile,
+        reconcile_evaluation_jobs,
+    )
+    from vieval_backend.models import EvaluationJob
+
+    _, _, sf = _build_test_client(tmp_path)
+    with sf() as db:
+        dispatched: list[str] = []
+
+        def dispatch(queue: str, payload: dict[str, str]) -> None:
+            dispatched.append(payload["evaluation_job_id"])
+
+        assert reconcile_evaluation_jobs(db, dispatch_fn=dispatch) == 0
+        profile = create_evaluator_profile(
+            db,
+            project_id="p-p5",
+            user_id="u-p5",
+            name="Automatic test",
+            description="",
+            config={"criteria": []},
+        )
+        run = db.get(Run, "run-p5")
+        snapshot = json.loads(run.config_snapshot_json)
+        snapshot["policy"] = {"auto_evaluate": True}
+        snapshot["evaluator_profile_refs"] = [profile.id]
+        run.config_snapshot_json = json.dumps(snapshot)
+        db.commit()
+        assert reconcile_evaluation_jobs(db, dispatch_fn=dispatch) == 1
+        first_job = db.scalar(select(EvaluationJob).where(EvaluationJob.run_id == run.id))
+        assert first_job is not None and first_job.evaluator_profile_id == profile.id
+        assert dispatched == [first_job.id]
+        reconcile_evaluation_jobs(db, dispatch_fn=dispatch)
+        assert list(db.scalars(select(EvaluationJob.id).where(EvaluationJob.run_id == run.id))) == [
+            first_job.id
+        ]
+
+
 def test_ia501_05_terminal_run_guard_lease_fencing_and_reconciler_retries(tmp_path: Path) -> None:
     """RA05 / IA501-05: non-terminal run rejected, lease epoch fencing, bounded retries."""
     from datetime import UTC, datetime, timedelta
@@ -1118,24 +1159,21 @@ def test_p51_live_judge_opt_in_negative_gates_and_mock_transport_budget_cap(tmp_
         except AppError as exc:
             assert exc.code == "LIVE_JUDGE_FEE_ACK_REQUIRED"
 
-        # Missing max_judge_requests -> LIVE_JUDGE_MAX_REQUESTS_REQUIRED
-        try:
-            create_evaluation_job(
-                db,
-                run_id="run-p5",
-                user_id="u-p5",
-                inline_config=live_cfg,
-                judge_mode="live",
-                judge_provider_profile_id="pp-live",
-                judge_model_id="gemini-3.5-flash",
-                fee_warning_acknowledged=True,
-                max_judge_requests=None,
-                settings=live_settings,
-                secret_store=sec_store,
-            )
-            raise AssertionError("Expected LIVE_JUDGE_MAX_REQUESTS_REQUIRED")
-        except AppError as exc:
-            assert exc.code == "LIVE_JUDGE_MAX_REQUESTS_REQUIRED"
+        # An optional UI limit becomes an internal cap based on the frozen run size.
+        auto_job, _ = create_evaluation_job(
+            db,
+            run_id="run-p5",
+            user_id="u-p5",
+            inline_config=live_cfg,
+            judge_mode="live",
+            judge_provider_profile_id="pp-live",
+            judge_model_id="gemini-3.5-flash",
+            fee_warning_acknowledged=True,
+            max_judge_requests=None,
+            settings=live_settings,
+            secret_store=sec_store,
+        )
+        assert json.loads(auto_job.frozen_config_json)["judge_budget"]["max_judge_requests"] == 3
 
         # Disallowed origin -> LIVE_JUDGE_ORIGIN_NOT_ALLOWED
         bad_origin_settings = Settings(

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
@@ -123,6 +125,8 @@ async def test_rest_and_langflow_target_adapters_with_mock_transport() -> None:
     # 2) Langflow adapter (/api/v1/run/{flow_id}, FoodGo-shaped payload)
     def lf_handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/v1/run/foodgo-flow-01"
+        assert json.loads(request.content)["input_value"] == "đặt phở bò"
+        assert json.loads(request.content)["session_id"] == "s-lf"
         assert request.headers.get("x-api-key") == "syn-lf-key"
         return httpx.Response(
             200,
@@ -150,7 +154,7 @@ async def test_rest_and_langflow_target_adapters_with_mock_transport() -> None:
         secret_value="syn-lf-key",
         client=httpx.AsyncClient(transport=httpx.MockTransport(lf_handler)),
     )
-    lf_res = await lf_adapter.invoke(payload={"input": "đặt phở bò"}, session_id="s-lf")
+    lf_res = await lf_adapter.invoke(payload={"text": "đặt phở bò"}, session_id="s-lf")
     assert lf_res.error_code is None
     assert lf_res.response_text == "Đơn hàng phở bò đã ghi nhận"
     assert lf_res.session_id == "lf-sess-99"

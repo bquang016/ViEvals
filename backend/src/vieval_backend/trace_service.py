@@ -775,6 +775,39 @@ def collect_trace_for_turn(
         frozen_prof_snap.get("config_hash") or compute_extraction_profile_hash(profile_cfg)
     )
 
+    if run.run_mode == "live" and connector_cfg.connector_type in {
+        "langfuse_mock",
+        "generic_json_mock",
+    }:
+        finalize_trace_poll_state(turn, attempts_used=0)
+        return _persist_evidence_snapshot(
+            db,
+            run=run,
+            case_exec=case_exec,
+            turn=turn,
+            status="missing",
+            provenance="none",
+            connector_id=connector_id,
+            profile_id=profile_id,
+            profile_hash=profile_hash,
+            matched_trace_id=None,
+            correlation_proof={},
+            raw_artifact_id=None,
+            raw_sha256=None,
+            parse_status="unavailable",
+            normalized_evidence={},
+            normalized_sha256=None,
+            missing_flags=[f.field_key for f in profile_cfg.fields if f.enabled and f.required],
+            redaction_summary={},
+            poll_attempts=0,
+            error_code="LIVE_TRACE_SOURCE_REQUIRED",
+            error_message=(
+                "A live run needs trace evidence from its real target. "
+                "The configured connector only supplies mock traces."
+            ),
+            event_type="trace_missing",
+        )
+
     # Fetch latest TurnAttempt for strict request_correlation_id & attempt_no
     latest_attempt = db.execute(
         select(TurnAttempt)

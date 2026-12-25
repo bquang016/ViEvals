@@ -230,6 +230,10 @@ def _invoke_target_for_lease(
                 )
 
         try:
+            if use_limited_live:
+                # The worker owns request reservations and retries. Each adapter invocation
+                # must represent a single outbound request in live mode.
+                target_cfg["max_retries"] = 0
             if adapter_type == "langflow":
                 lf_cfg = LangflowTargetConfig.model_validate(target_cfg)
                 adapter: RestTargetAdapter | LangflowTargetAdapter = LangflowTargetAdapter(
@@ -553,6 +557,16 @@ def execute_turn_job(
     caps = AdapterCapabilities.model_validate(target_snap.get("capabilities") or {})
 
     parsed_body, parse_status = parse_raw_response_payload(raw_resp_bytes)
+    if (
+        lease.run_mode == "live"
+        and target_snap.get("adapter_type") == "langflow"
+        and isinstance(parsed_body, dict)
+        and isinstance(parsed_body.get("session_id"), str)
+        and parsed_body["session_id"] != lease.session_id
+    ):
+        inv_res.error_code = "LANGFLOW_SESSION_MISMATCH"
+        inv_res.error_message = "Langflow returned a different session than the requested session."
+        inv_res.response_text = None
     if not raw_resp_bytes and inv_res.error_code is not None:
         # Honest provenance when transport failed with no wire response bytes (H05, H-AC11)
         parse_status = "unavailable"
@@ -595,8 +609,10 @@ def execute_turn_job(
         tc_obs = parsed_body.get("session_turn_count")
         if lease.turn_index == 1 or (isinstance(tc_obs, int) and tc_obs >= lease.turn_index):
             continuity = "verified"
-        else:
+        elif isinstance(tc_obs, int):
             continuity = "broken"
+    elif isinstance(parsed_body, dict) and isinstance(parsed_body.get("session_id"), str):
+        continuity = "broken"
 
     trace_ref: str | None = None
     trace_status = "not_configured"

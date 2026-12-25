@@ -218,6 +218,6 @@ describe("Phase 5 EvaluationPanels UI (R11, R12, P5-AC06)", () => {
     const usageTxt = screen.getByTestId("eval-live-usage-disclosure").textContent || "";
     expect(usageTxt).toContain("2/3");
     expect(usageTxt).toContain("410");
-    expect(usageTxt).toContain("unknown");
+    expect(usageTxt).toContain("Chưa xác định");
   });
 });

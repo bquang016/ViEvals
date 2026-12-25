@@ -105,7 +105,7 @@ describe("QuickTestWizard (H02 & H03 real preflight/create/start/evaluation life
     }) as never);
   });
 
-  it("persists Rule-only EvaluatorProfile (Judge OFF), runs preflight, starts run, and dispatches worker evaluation", async () => {
+  it("persists Rule-only EvaluatorProfile (Judge OFF), runs preflight, starts run, and observes worker evaluation", async () => {
     const postCalls: Array<{ url: string; body?: unknown }> = [];
     vi.mocked(apiClient.POST).mockImplementation((async (url: string, opts?: { body?: unknown }) => {
       postCalls.push({ url, body: opts?.body });
@@ -199,18 +199,12 @@ describe("QuickTestWizard (H02 & H03 real preflight/create/start/evaluation life
     expect((runCreateCall?.body as Record<string, unknown>).preflight_token).toBe("pf-tok-001");
     expect((runCreateCall?.body as Record<string, unknown>).auto_start).toBe(true);
 
-    // Verify post-terminal evaluation dispatched to worker (execute_inline: false)
-    const evaluateCall = fetchCalls.find((c) => c.url.endsWith("/evaluate"));
-    expect(evaluateCall).toBeDefined();
-    expect(evaluateCall?.body).toMatchObject({
-      evaluator_profile_id: "evprof-1",
-      judge_enabled: false,
-      judge_mode: "off",
-      execute_inline: false,
-    });
+    // Terminal evaluation is owned by the durable backend; the wizard only reads it.
+    expect(fetchCalls.some((c) => c.url.endsWith("/evaluate"))).toBe(false);
+    expect(fetchCalls.some((c) => c.url.endsWith("/evaluations"))).toBe(true);
   });
 
-  it("persists Hybrid rubric, provider, discovered model, links allowlist, and dispatches mock worker evaluation", async () => {
+  it("persists Hybrid rubric, provider, discovered model, links allowlist, and observes live worker evaluation", async () => {
     const postCalls: Array<{ url: string; body?: unknown }> = [];
     vi.mocked(apiClient.POST).mockImplementation((async (url: string, opts?: { body?: unknown }) => {
       postCalls.push({ url, body: opts?.body });
@@ -305,7 +299,7 @@ describe("QuickTestWizard (H02 & H03 real preflight/create/start/evaluation life
     const evalCreateCall = fetchCalls.find((c) => c.url.endsWith("/evaluators"));
     const evCfg = (evalCreateCall?.body as Record<string, unknown>).config as Record<string, unknown>;
     expect(evCfg.judge_enabled).toBe(true);
-    expect(evCfg.judge_mode).toBe("mock");
+    expect(evCfg.judge_mode).toBe("live");
     expect(evCfg.judge_provider_profile_id).toBe("prov-1");
     expect(evCfg.judge_model_id).toBe("mock-judge-v1");
     const criteria = evCfg.criteria as Array<Record<string, unknown>>;
@@ -315,16 +309,9 @@ describe("QuickTestWizard (H02 & H03 real preflight/create/start/evaluation life
       "Custom FoodGo rubric for hybrid evaluation",
     );
 
-    // Worker evaluation dispatched with mock judge
-    const evaluateCall = fetchCalls.find((c) => c.url.endsWith("/evaluate"));
-    expect(evaluateCall?.body).toMatchObject({
-      evaluator_profile_id: "evprof-hyb",
-      judge_enabled: true,
-      judge_mode: "mock",
-      judge_provider_profile_id: "prov-1",
-      judge_model_id: "mock-judge-v1",
-      execute_inline: false,
-    });
+    expect(fetchCalls.some((c) => c.url.endsWith("/evaluate"))).toBe(false);
+    const preflightCall = postCalls.find((c) => c.url.endsWith("/runs/preflight"));
+    expect(preflightCall?.body).toMatchObject({ policy: { evaluator_profile_refs: ["evprof-hyb"] } });
   });
 
   it("never creates run or toasts started when preflight blocks creation", async () => {

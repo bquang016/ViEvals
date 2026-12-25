@@ -60,6 +60,7 @@ from vieval_core.provider_adapters import (
     ProviderType,
 )
 from vieval_core.secrets import AesGcmSecretStore, EncryptedSecretRecord, SecretStoreError
+from vieval_core.target_adapters import LangflowTargetAdapter
 
 logger = logging.getLogger("vieval_backend.evaluation")
 
@@ -233,9 +234,7 @@ def _is_lease_active(
     )
 
 
-def _compute_run_evidence_snapshot_hash(
-    db: Session, run: Run, *, lock_turns: bool = False
-) -> str:
+def _compute_run_evidence_snapshot_hash(db: Session, run: Run, *, lock_turns: bool = False) -> str:
     """Compute a fresh deterministic fingerprint of the run's terminal observed & trace evidence."""
     turn_stmt = (
         select(TurnExecution)
@@ -311,6 +310,19 @@ def _resolve_turn_observed_response(
                 expected_sha256=art.sha256,
             )
             full_text = raw_bytes.decode("utf-8")
+            target = json.loads(run.config_snapshot_json or "{}").get("target_version") or {}
+            if run.run_mode == "live" and target.get("adapter_type") == "langflow":
+                body = json.loads(full_text)
+                text, _ = LangflowTargetAdapter._extract_langflow_text(body)
+                if text is None:
+                    return (
+                        None,
+                        "artifact_unavailable",
+                        "Langflow chat output missing.",
+                        "artifact_unavailable",
+                        art.sha256,
+                    )
+                full_text = text
             return full_text, "complete", None, "authorized_raw_artifact", art.sha256
         except Exception as exc:
             return (
@@ -405,7 +417,7 @@ def _validate_live_judge_gates(
         return False, "LIVE_JUDGE_DISABLED_BY_POLICY", 403, None, None
     if not fee_warning_acknowledged:
         return False, "LIVE_JUDGE_FEE_ACK_REQUIRED", 400, None, None
-    if max_judge_requests is None or int(max_judge_requests) < 1:
+    if max_judge_requests is None or max_judge_requests < 1:
         return False, "LIVE_JUDGE_MAX_REQUESTS_REQUIRED", 400, None, None
     if pp is None or not pp.is_enabled:
         return False, "JUDGE_PROVIDER_DISABLED_OR_MISSING", 400, None, None
@@ -420,7 +432,7 @@ def _validate_live_judge_gates(
         origin = _extract_origin(eff_base_url)
         allowed_origins = {_extract_origin(o) for o in settings.live_judge_allowed_origins_list}
         allowed_origins.discard("")
-        if not origin or origin not in allowed_origins:
+        if (allowed_origins or not settings.allow_external_cloud) and origin not in allowed_origins:
             return False, "LIVE_JUDGE_ORIGIN_NOT_ALLOWED", 403, eff_base_url, None
 
     api_key, sec_err = _decrypt_provider_api_key(pp, secret_store)
@@ -507,6 +519,11 @@ def create_evaluation_job(
         if max_judge_requests is not None
         else raw_budget.get("max_judge_requests")
     )
+    if eff_mode == "live" and eff_max_req is None:
+        # Keep an internal bounded request budget even when the operator leaves it blank.
+        criteria = raw_cfg.get("criteria") or []
+        judge_criteria = sum(c.get("evaluator_type") == "llm_judge" for c in criteria)
+        eff_max_req = min(500, max(1, run.total_turns * max(1, judge_criteria)))
     eff_max_cost = (
         max_judge_cost_usd
         if max_judge_cost_usd is not None
@@ -704,6 +721,22 @@ def execute_evaluation_job_sync(
         if _as_utc(job.lease_expires_at) > now:
             return {"status": "already_leased", "evaluation_job_id": job.id}
 
+    if (
+        job.status == "running"
+        and json.loads(job.frozen_config_json or "{}").get("judge_mode") == "live"
+    ):
+        job.status = "failed"
+        job.lease_epoch += 1
+        job.lease_owner = None
+        job.lease_expires_at = None
+        job.error_code = "LIVE_JUDGE_OUTCOME_UNCERTAIN"
+        job.error_message = (
+            "Live Judge worker stopped before committing results. Review usage before retrying."
+        )
+        job.completed_at = now
+        db.commit()
+        return {"status": "failed", "evaluation_job_id": job.id}
+
     if job.attempt_count >= max_attempts:
         job.status = "failed"
         job.lease_epoch += 1
@@ -822,8 +855,9 @@ def execute_evaluation_job_sync(
                                 max_cost_usd=profile.judge_budget.max_judge_cost_usd,
                             )
                             net_policy = NetworkPolicy(
-                                allow_external_cloud=True,
-                                allowed_origins=list(app_settings.allowed_local_origins_list),
+                                allow_external_cloud=app_settings.allow_external_cloud,
+                                allowed_origins=list(app_settings.allowed_local_origins_list)
+                                + list(app_settings.live_judge_allowed_origins_list),
                             )
                             p_type_rt: ProviderType = pp_rt.provider_type  # type: ignore[assignment]
                             d_client = DynamicProviderClient(
@@ -1361,9 +1395,12 @@ def execute_evaluation_job_sync(
         # Re-lock job, verify CAS + expiry, then lock Run/Turns for commit snapshot (IA502-03)
         job_commit = _lock_row(db, EvaluationJob, EvaluationJob.id, evaluation_job_id)
         commit_now = _utcnow()
-        if not _is_lease_active(
-            job_commit, worker_id=worker_id, claimed_epoch=claimed_epoch, now=commit_now
-        ) or job_commit is None:
+        if (
+            not _is_lease_active(
+                job_commit, worker_id=worker_id, claimed_epoch=claimed_epoch, now=commit_now
+            )
+            or job_commit is None
+        ):
             db.rollback()
             return {
                 "status": "stale_lease_ignored",
@@ -1567,6 +1604,63 @@ def reconcile_evaluation_jobs(
     """Row-locked CAS reconciler: fences stale leases via lease_epoch and bounds retries."""
     now = _utcnow()
     reconciled = 0
+    # Runs carry the requested evaluator profile in their immutable execution snapshot.
+    # Reconcile terminal runs independently of the browser and Redis delivery.
+    ready_ids = list(
+        db.scalars(
+            select(Run.id).where(
+                Run.status.in_(TERMINAL_RUN_STATUSES - {"cancelled"}),
+                ~select(EvaluationJob.id).where(EvaluationJob.run_id == Run.id).exists(),
+            )
+        )
+    )
+    for run_id in ready_ids:
+        run = _lock_row(db, Run, Run.id, run_id)
+        if run is None or db.scalar(
+            select(EvaluationJob.id).where(EvaluationJob.run_id == run_id).limit(1)
+        ):
+            db.rollback()
+            continue
+        snapshot = json.loads(run.config_snapshot_json or "{}")
+        refs = snapshot.get("evaluator_profile_refs", [])
+        if not snapshot.get("policy", {}).get("auto_evaluate") or len(refs) != 1:
+            db.rollback()
+            continue
+        if db.scalar(
+            select(TurnExecution.id)
+            .where(
+                TurnExecution.run_id == run_id,
+                TurnExecution.trace_status.in_(["pending", "polling"]),
+            )
+            .limit(1)
+        ):
+            db.rollback()
+            continue
+        try:
+            create_evaluation_job(
+                db, run_id=run.id, user_id=run.created_by, evaluator_profile_id=refs[0]
+            )
+        except AppError as exc:
+            # Persist a visible failure instead of repeatedly attempting a denied request.
+            db.rollback()
+            run = _lock_row(db, Run, Run.id, run_id)
+            if run is not None and not db.scalar(
+                select(EvaluationJob.id).where(EvaluationJob.run_id == run_id).limit(1)
+            ):
+                db.add(
+                    EvaluationJob(
+                        project_id=run.project_id,
+                        run_id=run.id,
+                        status="failed",
+                        error_code=exc.code,
+                        error_message=exc.message,
+                        created_by=run.created_by,
+                        completed_at=now,
+                    )
+                )
+                db.commit()
+            else:
+                db.rollback()
     candidate_ids = list(
         db.execute(select(EvaluationJob.id).where(EvaluationJob.status.in_(["queued", "running"])))
         .scalars()
@@ -1589,6 +1683,19 @@ def reconcile_evaluation_jobs(
             j.lease_epoch += 1
             j.lease_owner = None
             j.lease_expires_at = None
+            frozen = json.loads(j.frozen_config_json or "{}")
+            if frozen.get("judge_mode") == "live":
+                # Requests may already have been billed. The in-memory budget cannot
+                # safely be reconstructed after the worker died.
+                j.status = "failed"
+                j.error_code = "LIVE_JUDGE_OUTCOME_UNCERTAIN"
+                j.error_message = (
+                    "Live Judge worker stopped before committing results. "
+                    "Review usage before retrying."
+                )
+                j.completed_at = now
+                db.commit()
+                continue
             if j.attempt_count >= max_attempts:
                 j.status = "failed"
                 j.error_code = "EVALUATION_MAX_RETRIES_EXHAUSTED"
