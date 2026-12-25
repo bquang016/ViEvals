@@ -1,8 +1,18 @@
 # Hướng dẫn UAT Thực tế — Kiểm thử FoodGo bằng ViEvals (Tiếng Việt)
 
-> **Phiên bản:** Phase 5.1 (`VIEVALS-P05.1-LIVE-JUDGE-FOODGO-UAT`)  
-> **Đối tượng:** QA/QC thực hiện kiểm thử tự động chatbot **FoodGo** (LLM thật + Mock Tools) trên môi trường cục bộ bằng giao diện No-code của **ViEvals**.  
-> **Workbook UAT 40 ca đi kèm:** `C:\Users\buida\VinsmartFuture\FoodGo_UAT_40_TestCases.xlsx` (40 ca tiếng Việt độc lập, 3 sheets: `PRECONDITIONS`, `Test data`, `Traceability`).
+> **Phiên bản:** Phase 5.2 Closeout (`VIEVALS-P05.2-UAT-CLOSEOUT`)  
+> **Đối tượng:** QA/QC thực hiện kiểm thử tự động chatbot **FoodGo** (Mock `$0` mặc định hoặc LLM thật có opt-in + Mock Tools) trên môi trường cục bộ bằng giao diện No-code tiếng Việt của **ViEvals**.  
+> **Workbook UAT 40 ca đi kèm:** `C:\Users\buida\VinsmartFuture\FoodGo_UAT_40_TestCases.xlsx` (SHA-256 `b2d5c4017cdd64e2fb1eccb8475fd3eaf6aa4f9910013acb002a93becdcf6ab6`; 40 hội thoại / 52 lượt / 0 blocking / 52 hợp lệ, 3 sheets: `PRECONDITIONS`, `Test data`, `Traceability`).
+
+---
+
+## 0. Luồng nhanh 5 bước cho QC trên giao diện tiếng Việt (`Kiểm thử mới`)
+
+1. **Mở ViEvals:** truy cập `http://127.0.0.1:5178` và đăng nhập tài khoản nội bộ.
+2. **Mở mục `Kiểm thử mới`:** chọn dự án hiện có (hoặc tạo nhanh ngay trên màn hình) và chọn chatbot (Target) — có thể tạo nhanh Target Mock/REST/Langflow ngay tại Bước 1.
+3. **Chọn hoặc tải Workbook Excel:** chọn dataset đã Publish hoặc tải trực tiếp tệp gốc `FoodGo_UAT_40_TestCases.xlsx` ngay tại Bước 2 (hệ thống tự nhận diện 40 hội thoại / 52 lượt / 0 blocking, ẩn cấu hình nâng cao) → nhấn **Lưu & Xuất bản Snapshot**.
+4. **Chọn cách chấm điểm:** chọn **Theo quy tắc** (mặc định `$0`, tắt AI Judge), **AI chấm điểm**, hoặc **Kết hợp quy tắc và AI** (chọn Provider & Model đã khám phá từ danh sách động — không nhập tay ID; Mock Offline `$0` mặc định, Live Judge yêu cầu opt-in & xác nhận giới hạn chi phí).
+5. **Rà soát & Chạy:** nhấn **Kiểm tra Preflight** (tùy chọn) → **Tạo và bắt đầu kiểm thử**. Hệ thống thực hiện Preflight thật, chạy Run trên Dramatiq worker, tự động kích hoạt chấm điểm ngay khi Run hoàn tất, và hiển thị nút **Xem chi tiết kết quả & Trace** (Input / Expected / Actual / Verdict / Reason / Trace).
 
 ---
 

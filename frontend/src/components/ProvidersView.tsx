@@ -702,7 +702,7 @@ export function ProvidersView() {
           }}
           className="space-y-3"
         >
-          <FormField label="Profile Name" htmlFor="prov-name" required>
+          <FormField label={t.providerProfileName} htmlFor="prov-name" required>
             <Input
               id="prov-name"
               name="provider_name"
@@ -736,9 +736,9 @@ export function ProvidersView() {
                   setSecretSource(e.target.value as "none" | "encrypted_db" | "env_ref")
                 }
               >
-                <option value="none">No Key (Local / Judge OFF)</option>
-                <option value="encrypted_db">Encrypted DB (AES-256-GCM)</option>
-                <option value="env_ref">Env Ref (Allowlist)</option>
+                <option value="none">{t.providerSecretNone}</option>
+                <option value="encrypted_db">{t.providerSecretEncrypted}</option>
+                <option value="env_ref">{t.providerSecretEnv}</option>
               </Select>
             </FormField>
           </div>
@@ -748,7 +748,7 @@ export function ProvidersView() {
               mono
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
-              placeholder="Optional override (required for openai_compatible)"
+              placeholder={t.providerBaseUrlPlaceholder}
             />
           </FormField>
           {secretSource === "encrypted_db" && (
@@ -788,8 +788,8 @@ export function ProvidersView() {
       <ModalDialog
         open={editOpen}
         onOpenChange={setEditOpen}
-        title="Edit Provider Profile"
-        description="Changing endpoint or credentials invalidates the cached model catalog."
+        title={t.providerEditTitle}
+        description={t.providerEditDesc}
       >
         <form
           onSubmit={(e) => {
@@ -811,7 +811,7 @@ export function ProvidersView() {
           }}
           className="space-y-3"
         >
-          <FormField label="Profile Name" htmlFor="edit-prov-name" required>
+          <FormField label={t.providerProfileName} htmlFor="edit-prov-name" required>
             <Input
               id="edit-prov-name"
               name="edit_provider_name"
@@ -845,7 +845,7 @@ export function ProvidersView() {
                 <option value="external_restricted">external_restricted</option>
               </Select>
             </FormField>
-            <FormField label="Credentials" htmlFor="edit-prov-src">
+            <FormField label={t.providerCredentialsLabel} htmlFor="edit-prov-src">
               <Select
                 id="edit-prov-src"
                 className="w-full"
@@ -856,10 +856,10 @@ export function ProvidersView() {
                   )
                 }
               >
-                <option value="unchanged">Keep existing</option>
-                <option value="none">Remove key (none)</option>
-                <option value="encrypted_db">Replace Encrypted DB key</option>
-                <option value="env_ref">Switch to Env Ref</option>
+                <option value="unchanged">{t.providerKeepExistingKey}</option>
+                <option value="none">{t.providerRemoveKey}</option>
+                <option value="encrypted_db">{t.providerReplaceEncryptedKey}</option>
+                <option value="env_ref">{t.providerSwitchToEnvRef}</option>
               </Select>
             </FormField>
           </div>
@@ -900,12 +900,8 @@ export function ProvidersView() {
       <ModalDialog
         open={disableConfirmOpen}
         onOpenChange={setDisableConfirmOpen}
-        title="Disable Provider Profile"
-        description={
-          selectedProvider
-            ? `Disable "${selectedProvider.name}"? Its cached model catalog will be invalidated and health checks will be blocked until re-enabled.`
-            : undefined
-        }
+        title={t.providerDisableTitle}
+        description={selectedProvider ? t.providerDisableConfirm : undefined}
       >
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" size="sm" onClick={() => setDisableConfirmOpen(false)}>
@@ -917,7 +913,7 @@ export function ProvidersView() {
             loading={updateProviderMutation.isPending}
             onClick={() => updateProviderMutation.mutate({ is_enabled: false })}
           >
-            Disable Provider
+            {t.providerDisableAction}
           </Button>
         </div>
       </ModalDialog>

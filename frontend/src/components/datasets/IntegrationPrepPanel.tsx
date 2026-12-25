@@ -109,6 +109,27 @@ function emptyMetadataField(name: string): MetadataFieldSpec {
   };
 }
 
+function formatWorkbookIssueHint(code: string, message: string, isVi: boolean): string {
+  if (!isVi) return message;
+  const upper = code.toUpperCase();
+  if (upper.includes("MISSING_INITIAL_BOUNDARY")) {
+    return `${message} — Cách sửa: thêm $RESET ở dòng đầu hoặc bật chính sách mở hội thoại mới trong Cấu hình nâng cao.`;
+  }
+  if (upper.includes("UNRESOLVED_PRECONDITION")) {
+    return `${message} — Cách sửa: kiểm tra lại khóa precondition trong sheet PRECONDITIONS hoặc khai báo thêm trong Cấu hình nâng cao.`;
+  }
+  if (upper.includes("MISSING_REQUIRED")) {
+    return `${message} — Cách sửa: bổ sung dữ liệu cho cột bắt buộc (input_payload) hoặc kiểm tra ánh xạ cột.`;
+  }
+  if (upper.includes("DUPLICATE")) {
+    return `${message} — Cách sửa: đảm bảo mỗi case_key/conversation_key không bị trùng lặp bất hợp lệ.`;
+  }
+  if (upper.includes("JSON")) {
+    return `${message} — Cách sửa: kiểm tra lại cú pháp JSON hợp lệ trong ô dữ liệu hoặc sheet PRECONDITIONS.`;
+  }
+  return message;
+}
+
 /**
  * Phase 4.0 No-code First QA/QC Workbook & Integration Preparation Workspace (CP01-CP10, GUX01-GUX08).
  * Remediated for IA400-02 (full No-code parity) and IA400-03 (zero overflow/clipping/overlap).
@@ -148,6 +169,7 @@ export function IntegrationPrepPanel({
   >("marker_in_column");
   const [useMetadataSchema, setUseMetadataSchema] = useState(true);
   const [autoDetectedFormat, setAutoDetectedFormat] = useState<string | null>(null);
+  const [showAdvancedConfig, setShowAdvancedConfig] = useState(false);
   const [columnMappings, setColumnMappings] = useState<Record<string, string[]>>({
     raw_row_key: ["id"],
     section_name: ["section_name"],
@@ -591,11 +613,11 @@ export function IntegrationPrepPanel({
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["dataset-cases"] });
       void queryClient.invalidateQueries({ queryKey: ["dataset-versions"] });
-      void queryClient.invalidateQueries({
-        queryKey: ["integration-prep", "version-config", activeVersion?.id],
-      });
+      void queryClient.invalidateQueries({ queryKey: ["integration-prep", "version-config"] });
       pushToast({
-        title: isVi ? "Đã lưu Draft workbook (lossless)" : "Saved lossless workbook draft",
+        title: isVi
+          ? "Đã lưu bản nháp workbook — sẵn sàng Xuất bản (Publish)"
+          : "Saved lossless workbook draft — ready to publish",
         tone: "success",
       });
     },
@@ -645,6 +667,7 @@ export function IntegrationPrepPanel({
     setBoundaryMode(prof.session_boundary_policy?.mode ?? "marker_in_column");
     setUseMetadataSchema(true);
     setAutoDetectedFormat(null);
+    setShowAdvancedConfig(true);
 
     setSelectedSchemaId("");
     setSchemaDirty(false);
@@ -756,21 +779,42 @@ export function IntegrationPrepPanel({
         </div>
 
         {autoDetectedFormat && (
-          <div className="flex flex-wrap items-center gap-2 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-2.5 py-1.5">
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-2.5 py-2">
             <SemanticBadge tone="pass" variant="soft">
               {autoDetectedFormat}
             </SemanticBadge>
             <Button
               size="sm"
-              variant="accent"
+              variant="secondary"
               data-testid="p40-quick-preview-btn"
               loading={compilePreviewMutation.isPending}
               disabled={!contentB64 || !selectedSheet}
               onClick={() => compilePreviewMutation.mutate()}
             >
               <UiIcon icon={Play} size="xs" />
-              {isVi ? "Xem trước ngay" : "Preview now"}
+              {isVi ? "1. Xem trước" : "1. Preview"}
             </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              data-testid="p40-quick-commit-btn"
+              loading={commitDraftMutation.isPending}
+              disabled={isImmutable || !contentB64 || !selectedSheet}
+              onClick={() => commitDraftMutation.mutate()}
+            >
+              {isVi ? "2. Lưu bản nháp" : "2. Save draft"}
+            </Button>
+            {!isImmutable && versionCfg?.can_publish && (
+              <Button
+                size="sm"
+                variant="accent"
+                data-testid="p40-quick-publish-btn"
+                onClick={onRequestPublish}
+              >
+                <UiIcon icon={CheckCircle2} size="xs" />
+                {isVi ? "3. Xuất bản Snapshot" : "3. Publish snapshot"}
+              </Button>
+            )}
           </div>
         )}
 
@@ -833,7 +877,27 @@ export function IntegrationPrepPanel({
         </div>
       </Card>
 
+      {/* Advanced configuration toggle (collapsed by default for normal QC workflow — H01) */}
+      <div className="flex items-center justify-between">
+        <Button
+          size="sm"
+          variant="ghost"
+          data-testid="p40-toggle-advanced"
+          onClick={() => setShowAdvancedConfig((v) => !v)}
+        >
+          <UiIcon icon={SlidersHorizontal} size="sm" />
+          {showAdvancedConfig
+            ? isVi
+              ? "Ẩn cấu hình nâng cao (Profile, Metadata Schema)"
+              : "Hide advanced config (Profile, Metadata Schema)"
+            : isVi
+              ? "Hiện cấu hình nâng cao (Profile, Metadata Schema)"
+              : "Show advanced config (Profile, Metadata Schema)"}
+        </Button>
+      </div>
+
       {/* Step 2 & 3: Import Profile & No-code Metadata Schema (Responsive, zero overflow/clipping) */}
+      {showAdvancedConfig && (
       <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-2">
         <Card className="min-w-0 space-y-3 overflow-visible p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1556,6 +1620,7 @@ export function IntegrationPrepPanel({
           )}
         </Card>
       </div>
+      )}
 
       {/* Step 4 & 5: Compilation Preview, Traceability, Payload Mapping & Zero-Network Dry Preview */}
       <Card className="min-w-0 space-y-3 overflow-visible p-4">
@@ -1799,7 +1864,8 @@ export function IntegrationPrepPanel({
                 <ul className="space-y-1 font-mono text-[11px]">
                   {(compilation.row_issues ?? []).slice(0, 10).map((iss, i) => (
                     <li key={i}>
-                      [{iss.severity}] Row {iss.row_number} ({iss.code}): {iss.message}
+                      [{iss.severity}] {isVi ? "Dòng" : "Row"} {iss.row_number} ({iss.code}):{" "}
+                      {formatWorkbookIssueHint(iss.code, iss.message, isVi)}
                     </li>
                   ))}
                 </ul>
@@ -1830,10 +1896,15 @@ export function IntegrationPrepPanel({
                     {(conv.turns ?? []).map((trn) => (
                       <div key={trn.turn_index} className="space-y-0.5">
                         <div className="truncate">
-                          <span className="font-mono font-semibold">T{trn.turn_index}</span> (row{" "}
-                          {trn.source_row_number}):{" "}
+                          <span className="font-mono font-semibold">T{trn.turn_index}</span> (
+                          {isVi ? "dòng" : "row"} {trn.source_row_number}):{" "}
                           {String((trn.input_payload as Record<string, unknown>)?.text ?? "")}
                         </div>
+                        {trn.expected_behavior && (
+                          <div className="truncate pl-3 text-[11px] text-[var(--ve-text-muted)]">
+                            {isVi ? "Kỳ vọng:" : "Expected:"} {trn.expected_behavior}
+                          </div>
+                        )}
                         {(trn.traceability_links?.length ?? 0) > 0 && (
                           <div
                             className="flex flex-wrap items-center gap-1 pl-3 text-[10px] text-[var(--ve-text-muted)]"
