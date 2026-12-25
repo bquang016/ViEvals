@@ -18,9 +18,11 @@ import { apiClient, apiFetch, normalizeApiError } from "../api/client";
 import type { components } from "../api/schema";
 import { buildCanonicalTabId, useAppStore } from "../store/useAppStore";
 import {
+  CaseEvaluationSection,
   EvaluationConfigModal,
   RunEvaluationSummaryBar,
   TurnEvaluationSection,
+  verdictTone,
   type RunEvaluationOverview,
 } from "./evaluations/EvaluationPanels";
 import {
@@ -1534,9 +1536,19 @@ export function RunsView({
                         </div>
                       )}
                     </div>
-                    <SemanticBadge variant="soft" tone={statusTone(ce.status)}>
-                      {formatStatusLabel(ce.status, locale)}
-                    </SemanticBadge>
+                    <div className="flex items-center gap-1.5">
+                      {runEvaluationsQuery.data?.case_results?.[ce.id] && (
+                        <SemanticBadge
+                          variant="soft"
+                          tone={verdictTone(runEvaluationsQuery.data.case_results[ce.id].verdict)}
+                        >
+                          {runEvaluationsQuery.data.case_results[ce.id].verdict}
+                        </SemanticBadge>
+                      )}
+                      <SemanticBadge variant="soft" tone={statusTone(ce.status)}>
+                        {formatStatusLabel(ce.status, locale)}
+                      </SemanticBadge>
+                    </div>
                   </button>
                 ))}
               </div>
@@ -1557,6 +1569,11 @@ export function RunsView({
               </div>
               {selectedCaseId && turnsQuery.data ? (
                 <div className="max-h-[64vh] space-y-3 overflow-y-auto pr-1">
+                  <CaseEvaluationSection
+                    caseExecutionId={selectedCaseId}
+                    overview={runEvaluationsQuery.data}
+                    locale={locale}
+                  />
                   {turnsQuery.data.map((trn: TurnExec) => {
                     const inputDisplay = extractReadableInput(trn.resolved_input);
                     const frozenTurn = frozenCaseQuery.data?.turns?.find(

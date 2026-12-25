@@ -418,3 +418,383 @@ def test_phase5_evaluators_evaluate_run_idempotency_history_and_zero_replay(tmp_
     # 5. Verify ZERO chatbot replay: TurnAttempt count unchanged (still 3 total)
     with sf() as db:
         assert db.query(TurnAttempt).count() == 3
+
+
+def test_ia501_03_case_scope_conv_judge_full_artifact_and_truncated_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """RA03 / IA501-03: case scope, conv judge frozen config, full artifact vs truncated."""
+    from vieval_backend.models import ArtifactRef
+    from vieval_core.artifacts import LocalFilesystemArtifactStore
+
+    client, hdrs, sf = _build_test_client(tmp_path)
+
+    # 1. Required case-scope criterion with wrong output MUST FAIL (never skipped for PASS)
+    #    AND conversation-scope llm_judge MUST receive frozen judge config & evidence!
+    cfg_scopes = {
+        "profile_version": "2.1.0",
+        "judge_enabled": True,
+        "criteria": [
+            {
+                "criterion_code": "case_req_exact",
+                "evaluator_type": "exact_match",
+                "evaluator_version": "1.2.0",
+                "scope": "case",
+                "requirement_level": "required",
+                "config": {"expected_value": "IMPOSSIBLE_EXACT_MATCH"},
+            },
+            {
+                "criterion_code": "conv_llm_judge",
+                "evaluator_type": "llm_judge",
+                "evaluator_version": "1.3.0",
+                "scope": "conversation",
+                "requirement_level": "required",
+                "config": {"rubric": "Must mention Hà Nội", "rubric_keywords": ["Hà Nội"]},
+            },
+        ],
+    }
+    res = client.post(
+        "/api/v1/runs/run-p5/evaluate",
+        headers=hdrs,
+        json={
+            "inline_config": cfg_scopes,
+            "judge_enabled": True,
+            "judge_provider_profile_id": "pp-p5",
+            "judge_model_id": "gemini-2.5-flash",
+            "execute_inline": True,
+        },
+    )
+    assert res.status_code == 202, res.text
+    ov = client.get("/api/v1/runs/run-p5/evaluations").json()
+    # Both cases fail because required case_req_exact failed!
+    assert ov["case_results"]["ce-1"]["verdict"] == "FAIL"
+    assert ov["case_results"]["ce-2"]["verdict"] == "FAIL"
+    assert ov["case_criteria_by_case"]["ce-1"][0]["criterion_code"] == "case_req_exact"
+    assert ov["case_criteria_by_case"]["ce-1"][0]["verdict"] == "FAIL"
+    assert ov["case_criteria_by_case"]["ce-1"][0]["evaluator_version"] == "1.2.0"
+    # Conversation judge got frozen config & passed for ce-1 ("Hà Nội")!
+    conv_ce1 = ov["conversation_criteria_by_case"]["ce-1"][0]
+    assert conv_ce1["criterion_code"] == "conv_llm_judge"
+    assert conv_ce1["verdict"] == "PASS"
+    assert conv_ce1["evaluator_version"] == "1.3.0"
+    assert conv_ce1["provenance"]["judge_model_id"] == "gemini-2.5-flash"
+
+    # 2. Full authorized artifact overrides truncated preview: artifact has "forbidden" past preview
+    art_store = LocalFilesystemArtifactStore(tmp_path / "artifacts")
+    full_body = ("A" * 6000) + " SECRET_FORBIDDEN_TAIL"
+    art_meta = art_store.write_bytes(
+        project_id="p-p5",
+        run_id="run-p5",
+        artifact_id="art-full-te1",
+        data=full_body.encode("utf-8"),
+        content_type="text/plain",
+    )
+    with sf() as db:
+        db.add(
+            ArtifactRef(
+                id="art-full-te1",
+                project_id="p-p5",
+                artifact_uri=art_meta.relative_uri,
+                content_type=art_meta.content_type,
+                byte_size=art_meta.byte_size,
+                sha256=art_meta.sha256,
+                created_by="u-p5",
+            )
+        )
+        te1 = db.get(TurnExecution, "te-1")
+        assert te1 is not None
+        te1.response_preview = "A" * 200  # truncated preview without forbidden tail!
+        te1.response_size_bytes = art_meta.byte_size
+        te1.raw_response_artifact_id = "art-full-te1"
+        # Also make te-2-1 truncated WITHOUT artifact -> must fail closed (NOT_EVALUATED)!
+        te21 = db.get(TurnExecution, "te-2-1")
+        assert te21 is not None
+        te21.response_preview = "Short preview...[truncated]"
+        te21.response_size_bytes = 5000
+        te21.raw_response_artifact_id = None
+        db.commit()
+
+    neg_cfg = {
+        "criteria": [
+            {
+                "criterion_code": "no_forbidden_tail",
+                "evaluator_type": "contains",
+                "scope": "turn",
+                "requirement_level": "required",
+                "config": {"keywords": ["SECRET_FORBIDDEN_TAIL"], "negate": True},
+            }
+        ]
+    }
+    res2 = client.post(
+        "/api/v1/runs/run-p5/evaluate",
+        headers=hdrs,
+        json={"inline_config": neg_cfg, "force_re_evaluate": True, "execute_inline": True},
+    )
+    assert res2.status_code == 202, res2.text
+    ov2 = client.get("/api/v1/runs/run-p5/evaluations").json()
+    # te-1 read full artifact -> found SECRET_FORBIDDEN_TAIL -> FAIL!
+    assert ov2["turn_results"]["te-1"]["verdict"] == "FAIL"
+    assert (
+        ov2["criteria_by_turn"]["te-1"][0]["provenance"]["response_source"]
+        == "authorized_raw_artifact"
+    )
+    # te-2-1 truncated without artifact -> NOT_EVALUATED (never false PASS!)
+    assert ov2["turn_results"]["te-2-1"]["verdict"] == "NOT_EVALUATED"
+    assert ov2["criteria_by_turn"]["te-2-1"][0]["reason_code"] == "RESPONSE_EVIDENCE_TRUNCATED"
+
+
+def test_ia501_04_judge_provider_governance_negative_cases_and_dry_test(tmp_path: Path) -> None:
+    """RA04 / IA501-04: ineligible, empty catalog, selected_model_id bypass, unallowlisted."""
+    from vieval_backend.evaluation_service import _resolve_judge_provider_status
+
+    client, hdrs, sf = _build_test_client(tmp_path)
+
+    with sf() as db:
+        # Provider 1: empty catalog + selected_model_id set (must NOT bypass!)
+        pp_empty = ProviderProfile(
+            id="pp-empty",
+            owner_id="u-p5",
+            name="Empty Catalog Provider",
+            provider_type="openai",
+            is_enabled=True,
+            selected_model_id="gpt-bypass",
+            discovered_catalog_json="[]",
+        )
+        # Provider 2: model in catalog but judge_eligible=False + selected_model_id set
+        pp_inelig = ProviderProfile(
+            id="pp-inelig",
+            owner_id="u-p5",
+            name="Ineligible Model Provider",
+            provider_type="openai",
+            is_enabled=True,
+            selected_model_id="text-embedding-3",
+            discovered_catalog_json=json.dumps(
+                [{"id": "text-embedding-3", "judge_eligible": False}]
+            ),
+        )
+        # Provider 3: disabled provider with valid catalog
+        pp_dis = ProviderProfile(
+            id="pp-dis",
+            owner_id="u-p5",
+            name="Disabled Provider",
+            provider_type="gemini",
+            is_enabled=False,
+            selected_model_id="gemini-2.5-flash",
+            discovered_catalog_json=json.dumps(
+                [{"id": "gemini-2.5-flash", "judge_eligible": True}]
+            ),
+        )
+        # Provider 4: enabled + eligible, NOT in project allowlist
+        pp_noallow = ProviderProfile(
+            id="pp-noallow",
+            owner_id="u-p5",
+            name="Not Allowlisted Provider",
+            provider_type="gemini",
+            is_enabled=True,
+            selected_model_id="gemini-2.5-flash",
+            discovered_catalog_json=json.dumps(
+                [{"id": "gemini-2.5-flash", "judge_eligible": True}]
+            ),
+        )
+        db.add_all([pp_empty, pp_inelig, pp_dis, pp_noallow])
+        db.add_all(
+            [
+                ProjectProviderAllowlist(
+                    id="ppa-empty",
+                    project_id="p-p5",
+                    provider_profile_id="pp-empty",
+                    allowed_model_ids_json="[]",
+                    created_by="u-p5",
+                ),
+                ProjectProviderAllowlist(
+                    id="ppa-inelig",
+                    project_id="p-p5",
+                    provider_profile_id="pp-inelig",
+                    allowed_model_ids_json="[]",
+                    created_by="u-p5",
+                ),
+                ProjectProviderAllowlist(
+                    id="ppa-dis",
+                    project_id="p-p5",
+                    provider_profile_id="pp-dis",
+                    allowed_model_ids_json="[]",
+                    created_by="u-p5",
+                ),
+            ]
+        )
+        db.commit()
+
+        # Negative checks
+        ok1, m1, e1 = _resolve_judge_provider_status(
+            db, project_id="p-p5", provider_profile_id="pp-empty", requested_model_id="gpt-bypass"
+        )
+        assert not ok1 and m1 is None and e1 == "JUDGE_CATALOG_EMPTY_OR_NO_ELIGIBLE_MODELS"
+
+        ok2, m2, e2 = _resolve_judge_provider_status(
+            db,
+            project_id="p-p5",
+            provider_profile_id="pp-inelig",
+            requested_model_id="text-embedding-3",
+        )
+        assert not ok2 and m2 is None and e2 == "JUDGE_CATALOG_EMPTY_OR_NO_ELIGIBLE_MODELS"
+
+        ok3, m3, e3 = _resolve_judge_provider_status(
+            db,
+            project_id="p-p5",
+            provider_profile_id="pp-dis",
+            requested_model_id="gemini-2.5-flash",
+        )
+        assert not ok3 and m3 is None and e3 == "JUDGE_PROVIDER_DISABLED_OR_MISSING"
+
+        ok4, m4, e4 = _resolve_judge_provider_status(
+            db,
+            project_id="p-p5",
+            provider_profile_id="pp-noallow",
+            requested_model_id="gemini-2.5-flash",
+        )
+        assert not ok4 and m4 is None and e4 == "JUDGE_PROVIDER_NOT_ALLOWLISTED"
+
+        # Unallowlisted model on allowlisted provider pp-p5
+        pp5 = db.get(ProviderProfile, "pp-p5")
+        assert pp5 is not None
+        pp5.discovered_catalog_json = json.dumps(
+            [
+                {"id": "gemini-2.5-flash", "judge_eligible": True},
+                {"id": "gemini-2.5-pro", "judge_eligible": True},
+            ]
+        )
+        db.commit()
+        ok5, m5, e5 = _resolve_judge_provider_status(
+            db,
+            project_id="p-p5",
+            provider_profile_id="pp-p5",
+            requested_model_id="gemini-2.5-pro",
+        )
+        assert not ok5 and m5 is None and e5 == "JUDGE_MODEL_NOT_ALLOWLISTED"
+
+    # Dry-test MUST NOT assume provider available when provider is unallowlisted/empty!
+    dt_bad = client.post(
+        "/api/v1/projects/p-p5/evaluators/dry-test",
+        headers=hdrs,
+        json={
+            "config": {
+                "judge_enabled": True,
+                "judge_provider_profile_id": "pp-empty",
+                "judge_model_id": "gpt-bypass",
+                "criteria": [
+                    {
+                        "criterion_code": "j1",
+                        "evaluator_type": "llm_judge",
+                        "scope": "turn",
+                        "requirement_level": "required",
+                        "config": {"rubric": "helpful"},
+                    }
+                ],
+            },
+            "bot_response": "Great answer here",
+        },
+    )
+    assert dt_bad.status_code == 200, dt_bad.text
+    dt_data = dt_bad.json()
+    assert dt_data["judge_provider_available"] is False
+    assert dt_data["judge_status_reason"] == "JUDGE_CATALOG_EMPTY_OR_NO_ELIGIBLE_MODELS"
+    assert dt_data["aggregate"]["verdict"] == "NOT_EVALUATED"
+
+
+def test_ia501_05_terminal_run_guard_lease_fencing_and_reconciler_retries(tmp_path: Path) -> None:
+    """RA05 / IA501-05: non-terminal run rejected, lease epoch fencing, bounded retries."""
+    from datetime import UTC, datetime, timedelta
+
+    from vieval_backend.evaluation_service import (
+        create_evaluation_job,
+        execute_evaluation_job_sync,
+        reconcile_evaluation_jobs,
+    )
+    from vieval_backend.models import EvaluationJob
+
+    client, hdrs, sf = _build_test_client(tmp_path)
+
+    # 1. Non-terminal run cannot be evaluated (409 RUN_NOT_TERMINAL)
+    with sf() as db:
+        run_live = Run(
+            id="run-running",
+            project_id="p-p5",
+            dataset_version_id="dv-p5",
+            target_version_id="tv-p5",
+            name="Still Running",
+            run_mode="mock",
+            status="running",
+            config_snapshot_json="{}",
+            snapshot_hash="sh-run",
+            created_by="u-p5",
+        )
+        db.add(run_live)
+        db.commit()
+
+    r_nonterm = client.post(
+        "/api/v1/runs/run-running/evaluate",
+        headers=hdrs,
+        json={"inline_config": {"criteria": []}},
+    )
+    assert r_nonterm.status_code == 409
+    assert r_nonterm.json()["error"]["code"] == "RUN_NOT_TERMINAL"
+
+    # 2. Reconciler increments lease_epoch on stale lease reclaim & bounds retries
+    with sf() as db:
+        job, _ = create_evaluation_job(
+            db,
+            run_id="run-p5",
+            user_id="u-p5",
+            inline_config={
+                "criteria": [
+                    {
+                        "criterion_code": "c1",
+                        "evaluator_type": "regex",
+                        "config": {"pattern": ".+"},
+                    }
+                ]
+            },
+        )
+        # Simulate worker 1 holding an expired lease at epoch=1, attempt=1
+        job.status = "running"
+        job.lease_owner = "stale-worker-1"
+        job.lease_epoch = 1
+        job.attempt_count = 1
+        job.lease_expires_at = datetime.now(UTC) - timedelta(seconds=30)
+        db.commit()
+
+        dispatched: list[str] = []
+        rec_cnt = reconcile_evaluation_jobs(
+            db,
+            dispatch_fn=lambda q, p: dispatched.append(p["evaluation_job_id"]),
+            max_attempts=3,
+        )
+        assert rec_cnt == 1 and dispatched == [job.id]
+        db.refresh(job)
+        # Lease epoch MUST have incremented from 1 -> 2 to fence stale-worker-1!
+        assert job.status == "queued"
+        assert job.lease_epoch == 2
+        assert job.lease_owner is None
+
+        # Simulate retry exhaustion: attempt_count == max_attempts with expired lease -> failed!
+        job.status = "running"
+        job.lease_owner = "stale-worker-3"
+        job.attempt_count = 3
+        job.lease_expires_at = datetime.now(UTC) - timedelta(seconds=30)
+        db.commit()
+
+        rec_cnt2 = reconcile_evaluation_jobs(
+            db,
+            dispatch_fn=lambda q, p: dispatched.append(p["evaluation_job_id"]),
+            max_attempts=3,
+        )
+        assert rec_cnt2 == 0
+        db.refresh(job)
+        assert job.status == "failed"
+        assert job.error_code == "EVALUATION_MAX_RETRIES_EXHAUSTED"
+        assert job.lease_epoch == 3
+
+        # Subsequent execute_evaluation_job_sync sees already_terminal
+        res_term = execute_evaluation_job_sync(db, evaluation_job_id=job.id, worker_id="w4")
+        assert res_term["status"] == "already_terminal"
+        assert db.get(EvaluationJob, job.id).status == "failed"  # type: ignore[union-attr]

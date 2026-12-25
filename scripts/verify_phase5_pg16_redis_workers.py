@@ -12,8 +12,9 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -139,7 +140,7 @@ def main() -> None:
 
     procs: list[tuple[str, subprocess.Popen[Any]]] = []
     evidence: dict[str, Any] = {
-        "task_id": "VIEVALS-P05-HYBRID-EVALUATION-ENGINE",
+        "task_id": "VIEVALS-P05-AUDIT-REMEDIATION",
         "timestamp_utc": datetime.now(UTC).isoformat(),
         "live_cloud_calls": 0,
         "usd_spent": "0.00",
@@ -148,6 +149,7 @@ def main() -> None:
         "foodgo_offline_evaluation": {},
         "synthetic_independent_evaluation": {},
         "redis_flushall_recovery": {},
+        "pg16_fault_injection": {},
         "stress_100": {},
         "stress_1000": {},
         "playwright_ui": {},
@@ -495,6 +497,160 @@ def main() -> None:
         evidence["synthetic_independent_evaluation"] = res_syn["summary"]
         print("SYNTHETIC_INDEPENDENT_PASSED:", json.dumps(res_syn["summary"]))
 
+        # 5b. PG16 + Redis + Dramatiq Fault Injection (IA501-05 / RA05)
+        from vieval_backend.evaluation_service import (
+            execute_evaluation_job_sync,
+            reconcile_evaluation_jobs,
+        )
+        from vieval_backend.models import EvaluationJob, EvaluationResult
+
+        fi_cfg = {
+            "profile_name": "Fault Injection Det",
+            "judge_enabled": False,
+            "criteria": [
+                {
+                    "criterion_code": "fi_non_empty",
+                    "evaluator_type": "regex",
+                    "scope": "turn",
+                    "requirement_level": "required",
+                    "config": {"pattern": ".{3,}"},
+                }
+            ],
+        }
+
+        # Fault 1: Concurrent Barrier(2) claim race on PG16
+        with sf_pop() as db:
+            j_race, _ = create_evaluation_job(
+                db,
+                run_id="run-syn-it",
+                user_id="u-p5-pop",
+                inline_config=fi_cfg,
+                judge_enabled=False,
+                force_re_evaluate=True,
+            )
+            race_job_id = j_race.id
+
+        barrier = threading.Barrier(2)
+        race_outcomes: list[dict[str, Any]] = []
+        race_lock = threading.Lock()
+
+        def _race_worker(wid: str) -> None:
+            barrier.wait(timeout=10.0)
+            with sf_pop() as wdb:
+                r = execute_evaluation_job_sync(wdb, evaluation_job_id=race_job_id, worker_id=wid)
+            with race_lock:
+                race_outcomes.append(r)
+
+        t1 = threading.Thread(target=_race_worker, args=("pg16-race-w1",))
+        t2 = threading.Thread(target=_race_worker, args=("pg16-race-w2",))
+        t1.start()
+        t2.start()
+        t1.join(timeout=30.0)
+        t2.join(timeout=30.0)
+        race_statuses = sorted(o["status"] for o in race_outcomes)
+        assert "completed" in race_statuses and len([s for s in race_statuses if s == "completed"]) == 1, race_outcomes
+        with sf_pop() as db:
+            race_case_res = (
+                db.query(EvaluationResult)
+                .filter(EvaluationResult.evaluation_job_id == race_job_id, EvaluationResult.scope == "case")
+                .count()
+            )
+        assert race_case_res == 4, f"Expected exact 4 case results, got {race_case_res}"
+
+        # Fault 2: Stale lease reclaim + epoch fencing (old worker fenced out)
+        with sf_pop() as db:
+            j_stale, _ = create_evaluation_job(
+                db,
+                run_id="run-syn-it",
+                user_id="u-p5-pop",
+                inline_config=fi_cfg,
+                judge_enabled=False,
+                force_re_evaluate=True,
+            )
+            stale_job_id = j_stale.id
+            j_stale.status = "running"
+            j_stale.lease_owner = "stale-worker-pg16"
+            j_stale.lease_epoch = 1
+            j_stale.attempt_count = 1
+            j_stale.lease_expires_at = datetime.now(UTC) - timedelta(seconds=60)
+            db.commit()
+
+            reclaimed_dispatches: list[str] = []
+            reclaimed_cnt = reconcile_evaluation_jobs(
+                db,
+                dispatch_fn=lambda _q, p: reclaimed_dispatches.append(str(p["evaluation_job_id"])),
+                max_attempts=3,
+            )
+            db.refresh(j_stale)
+            assert reclaimed_cnt >= 1 and stale_job_id in reclaimed_dispatches
+            assert j_stale.lease_epoch == 2 and j_stale.status == "queued"
+
+        # Now real worker / fresh worker completes stale_job_id
+        with sf_pop() as db:
+            fresh_res = execute_evaluation_job_sync(
+                db, evaluation_job_id=stale_job_id, worker_id="fresh-worker-pg16"
+            )
+            assert fresh_res["status"] == "completed", fresh_res
+            # Duplicate execution / stale replay sees already_terminal
+            dup_res = execute_evaluation_job_sync(
+                db, evaluation_job_id=stale_job_id, worker_id="stale-worker-pg16"
+            )
+            assert dup_res["status"] == "already_terminal", dup_res
+
+        # Fault 3: Duplicate Dramatiq dispatch on real Redis + worker -> exact 1 logical result set
+        with sf_pop() as db:
+            j_dup, _ = create_evaluation_job(
+                db,
+                run_id="run-syn-it",
+                user_id="u-p5-pop",
+                inline_config=fi_cfg,
+                judge_enabled=False,
+                force_re_evaluate=True,
+            )
+            dup_job_id = j_dup.id
+        dispatch_outbox_to_dramatiq("evaluation_jobs", {"kind": "evaluate_run", "evaluation_job_id": dup_job_id, "run_id": "run-syn-it"})
+        dispatch_outbox_to_dramatiq("evaluation_jobs", {"kind": "evaluate_run", "evaluation_job_id": dup_job_id, "run_id": "run-syn-it"})
+        res_dup_job = _poll_eval_job(sf_pop, dup_job_id, timeout_s=30.0)
+        assert res_dup_job["status"] == "completed", res_dup_job
+        with sf_pop() as db:
+            dup_case_res = (
+                db.query(EvaluationResult)
+                .filter(EvaluationResult.evaluation_job_id == dup_job_id, EvaluationResult.scope == "case")
+                .count()
+            )
+        assert dup_case_res == 4, f"Duplicate dispatch caused {dup_case_res} case rows"
+
+        # Fault 4: Retry exhaustion after max_attempts=3
+        with sf_pop() as db:
+            j_exh, _ = create_evaluation_job(
+                db,
+                run_id="run-syn-it",
+                user_id="u-p5-pop",
+                inline_config=fi_cfg,
+                judge_enabled=False,
+                force_re_evaluate=True,
+            )
+            exh_job_id = j_exh.id
+            j_exh.status = "running"
+            j_exh.lease_owner = "crashed-worker"
+            j_exh.lease_epoch = 3
+            j_exh.attempt_count = 3
+            j_exh.lease_expires_at = datetime.now(UTC) - timedelta(seconds=60)
+            db.commit()
+            reconcile_evaluation_jobs(db, dispatch_fn=lambda _q, _p: None, max_attempts=3)
+            j_exh_after = db.get(EvaluationJob, exh_job_id)
+            assert j_exh_after is not None and j_exh_after.status == "failed"
+            assert j_exh_after.error_code == "EVALUATION_MAX_RETRIES_EXHAUSTED"
+
+        evidence["pg16_fault_injection"] = {
+            "concurrent_barrier_race_statuses": race_statuses,
+            "concurrent_race_exact_case_rows": race_case_res,
+            "stale_lease_fenced_epoch_incremented": True,
+            "duplicate_dramatiq_dispatch_exact_case_rows": dup_case_res,
+            "retry_exhaustion_terminal_code": "EVALUATION_MAX_RETRIES_EXHAUSTED",
+        }
+        print("PG16_FAULT_INJECTION_PASSED:", json.dumps(evidence["pg16_fault_injection"]))
+
         # 6. Offline Evaluation Stress: 100 cases & 1,000 cases via Real Dramatiq Worker
         for scale in (100, 1000):
             run_id_s = f"run-stress-{scale}"
@@ -603,49 +759,59 @@ if (await uIn.isVisible({{ timeout: 5000 }}).catch(() => false)) {{
   await page.waitForTimeout(1200);
 }}
 const runsBtn = page.getByRole('button', {{ name: /Lần chạy|Runs/i }}).first();
-if (await runsBtn.isVisible({{ timeout: 5000 }}).catch(() => false)) {{
-  await runsBtn.click();
-  await page.waitForTimeout(1200);
-}}
+await runsBtn.waitFor({{ state: 'visible', timeout: 10000 }});
+await runsBtn.click();
+await page.waitForTimeout(1200);
 const fgRow = page.getByText('FoodGo Live E2E (12 cases / 15 turns — Observed Offline)').first();
-if (await fgRow.isVisible({{ timeout: 5000 }}).catch(() => false)) {{
-  await fgRow.click();
-  await page.waitForTimeout(1500);
-}}
-const fg01 = page.getByText('FG-01').first();
-if (await fg01.isVisible({{ timeout: 4000 }}).catch(() => false)) {{
-  await fg01.click();
-  await page.waitForTimeout(1200);
-}}
+await fgRow.waitFor({{ state: 'visible', timeout: 10000 }});
+await fgRow.click();
+await page.getByTestId('run-evaluation-summary').waitFor({{ state: 'visible', timeout: 10000 }});
+const fg11Row = page.getByTestId('case-exec-row-FG-11');
+await fg11Row.waitFor({{ state: 'visible', timeout: 10000 }});
+await fg11Row.click();
+await page.getByTestId('case-evaluation-section').waitFor({{ state: 'visible', timeout: 10000 }});
+await page.getByTestId('turn-1-evaluation').waitFor({{ state: 'visible', timeout: 10000 }});
+await page.waitForTimeout(500);
 await page.screenshot({{ path: {json.dumps(str(out_dir / "p5_ui_01_eval_summary_and_turn.png"))}, fullPage: true }});
-const evalBtn = page.getByTestId('open-evaluate-run-btn');
-let modalOpened = false;
-if (await evalBtn.isVisible({{ timeout: 4000 }}).catch(() => false)) {{
-  await evalBtn.click();
-  await page.waitForTimeout(800);
-  modalOpened = true;
-  await page.screenshot({{ path: {json.dumps(str(out_dir / "p5_ui_02_eval_config_modal.png"))}, fullPage: true }});
-}}
+const judgeDisclosureTxt = await page.getByTestId('eval-judge-disclosure').innerText();
+const caseEvalTxt = await page.getByTestId('case-evaluation-section').innerText();
+const turnEvalTxt = await page.getByTestId('turn-1-evaluation').innerText();
 const bodyTxt = await page.locator('body').innerText();
-console.log(JSON.stringify({{
+const evalBtn = page.getByTestId('open-evaluate-run-btn');
+await evalBtn.waitFor({{ state: 'visible', timeout: 5000 }});
+await evalBtn.click();
+await page.getByTestId('submit-evaluate-run-btn').waitFor({{ state: 'visible', timeout: 5000 }});
+await page.waitForTimeout(400);
+await page.screenshot({{ path: {json.dumps(str(out_dir / "p5_ui_02_eval_config_modal.png"))}, fullPage: true }});
+const result = {{
   has_eval_summary: bodyTxt.includes('PASS: 12'),
   has_pass_rate: bodyTxt.includes('100.0%'),
-  has_turn_eval: bodyTxt.includes('resp_non_empty'),
-  modal_opened: modalOpened,
-}}));
+  has_mock_or_off_disclosure: judgeDisclosureTxt.includes('Mock Offline') || judgeDisclosureTxt.includes('Tắt'),
+  has_case_eval: caseEvalTxt.includes('PASS') && caseEvalTxt.includes('reset_isolation'),
+  has_turn_eval: turnEvalTxt.includes('resp_non_empty') && turnEvalTxt.includes('PASS'),
+  modal_opened: true,
+}};
+console.log(JSON.stringify(result));
 await browser.close();
+if (!Object.values(result).every(Boolean)) {{
+  console.error('PLAYWRIGHT_ASSERTION_FAILED', JSON.stringify(result));
+  process.exit(1);
+}}
 """,
             encoding="utf-8",
         )
         pw_res = subprocess.run(["node", str(pw_script)], cwd=str(REPO_ROOT / "frontend"), capture_output=True, text=True, timeout=90)  # noqa: S603
+        pw_parsed = json.loads(pw_res.stdout.strip().splitlines()[-1]) if pw_res.returncode == 0 and pw_res.stdout.strip() else {}
         evidence["playwright_ui"] = {
             "returncode": pw_res.returncode,
+            "assertions": pw_parsed,
             "stdout": pw_res.stdout.strip(),
-            "stderr": pw_res.stderr.strip()[:300],
+            "stderr": pw_res.stderr.strip()[:500],
             "screenshots": ["p5_ui_01_eval_summary_and_turn.png", "p5_ui_02_eval_config_modal.png"],
         }
         print("PLAYWRIGHT_P5_UI:", pw_res.returncode, pw_res.stdout.strip())
         assert pw_res.returncode == 0, pw_res.stderr
+        assert all(pw_parsed.get(k) is True for k in ("has_eval_summary", "has_pass_rate", "has_mock_or_off_disclosure", "has_case_eval", "has_turn_eval", "modal_opened")), pw_parsed
 
         ev_path = out_dir / "phase5_hybrid_eval_evidence.json"
         ev_path.write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

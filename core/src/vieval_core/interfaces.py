@@ -45,10 +45,13 @@ class EvaluationContext(BaseModel):
     bot_response: Any = None
     expected_behavior: str | None = None
     expected_output: Any = None
+    case_expected: dict[str, Any] | None = None
     rule_texts: list[str] = Field(default_factory=list)
     retrieved_contexts: list[str] | None = None
     normalized_trace: dict[str, Any] | None = None
     capabilities: AdapterCapabilities = Field(default_factory=AdapterCapabilities)
+    response_evidence_status: Literal["complete", "truncated", "artifact_unavailable"] = "complete"
+    response_evidence_error: str | None = None
 
 
 class CriterionResult(BaseModel):

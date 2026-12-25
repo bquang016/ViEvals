@@ -82,6 +82,7 @@ export interface RunEvaluationOverview {
     status: string;
     config_hash: string;
     judge_enabled: boolean;
+    judge_mode?: string;
     judge_model_id: string | null;
     same_model_disclosure: boolean;
     summary: {
@@ -92,6 +93,7 @@ export interface RunEvaluationOverview {
       na_count?: number;
       evaluation_error_count?: number;
       pass_rate?: number | null;
+      judge_mode?: string;
       chatbot_replayed?: boolean;
     };
   } | null;
@@ -99,6 +101,7 @@ export interface RunEvaluationOverview {
   case_results: Record<string, EvaluationResultItem>;
   turn_results: Record<string, EvaluationResultItem>;
   criteria_by_turn: Record<string, EvaluationResultItem[]>;
+  case_criteria_by_case?: Record<string, EvaluationResultItem[]>;
   conversation_criteria_by_case: Record<string, EvaluationResultItem[]>;
 }
 
@@ -139,21 +142,23 @@ export function RunEvaluationSummaryBar({
     >
       <div className="flex flex-wrap items-center gap-2">
         <span className="inline-flex items-center gap-1 font-semibold text-[var(--ve-text-primary)]">
-          <Scale className="h-3.5 w-3.5" />
+          <Scale className="h-3.5 w-3.5" aria-hidden="true" />
           {isVi ? "Kết quả đánh giá" : "Evaluation"} #{job.evaluation_attempt_no}
         </span>
         <SemanticBadge variant="soft" tone={job.status === "completed" ? "pass" : "running"}>
           {job.status}
         </SemanticBadge>
-        <SemanticBadge variant="outline" tone={job.judge_enabled ? "running" : "neutral"}>
-          {job.judge_enabled
-            ? isVi
-              ? `Judge: Mock (${job.judge_model_id || "chưa chọn"})`
-              : `Judge: Mock (${job.judge_model_id || "none"})`
-            : isVi
-              ? "Judge: Tắt (mặc định)"
-              : "Judge: OFF (default)"}
-        </SemanticBadge>
+        <span data-testid="eval-judge-disclosure">
+          <SemanticBadge variant="outline" tone={job.judge_enabled ? "running" : "neutral"}>
+            {job.judge_enabled
+              ? isVi
+                ? `Judge: Mock Offline (${job.judge_model_id || "không khả dụng"}) — 0 live calls`
+                : `Judge: Mock Offline (${job.judge_model_id || "unavailable"}) — 0 live calls`
+              : isVi
+                ? "Judge: Tắt (mặc định)"
+                : "Judge: OFF (default)"}
+          </SemanticBadge>
+        </span>
         {job.same_model_disclosure && (
           <SemanticBadge variant="soft" tone="uncertain">
             {isVi ? "Cùng model với target" : "Same model as target"}
@@ -170,6 +175,93 @@ export function RunEvaluationSummaryBar({
           {isVi ? "Tỷ lệ đạt:" : "Pass Rate:"} {passRatePct}
         </strong>
       </div>
+    </div>
+  );
+}
+
+export function CaseEvaluationSection({
+  caseExecutionId,
+  overview,
+  locale,
+}: {
+  caseExecutionId: string;
+  overview: RunEvaluationOverview | undefined;
+  locale: "vi" | "en";
+}) {
+  const isVi = locale === "vi";
+  if (!overview || !overview.has_evaluation) {
+    return null;
+  }
+  const caseAgg = overview.case_results[caseExecutionId];
+  const caseCriteria = overview.case_criteria_by_case?.[caseExecutionId] ?? [];
+  const convCriteria = overview.conversation_criteria_by_case[caseExecutionId] ?? [];
+  if (!caseAgg && caseCriteria.length === 0 && convCriteria.length === 0) {
+    return null;
+  }
+
+  const scopedItems = [
+    ...caseCriteria.map((c) => ({ ...c, scopeBadge: "case" })),
+    ...convCriteria.map((c) => ({ ...c, scopeBadge: "conversation" })),
+  ];
+
+  return (
+    <div
+      data-testid="case-evaluation-section"
+      className="space-y-1.5 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-2.5 text-xs"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ve-text-secondary)]">
+          <Scale className="h-3.5 w-3.5" aria-hidden="true" />
+          {isVi ? "Tổng hợp đánh giá Case & Hội thoại" : "Case & Conversation Evaluation Summary"}
+        </div>
+        {caseAgg && (
+          <div className="flex items-center gap-2">
+            <SemanticBadge variant="soft" tone={verdictTone(caseAgg.verdict)}>
+              {caseAgg.verdict}
+            </SemanticBadge>
+            {caseAgg.numeric_score !== null && (
+              <span className="font-mono text-[11px] tabular-nums text-[var(--ve-text-muted)]">
+                {isVi ? "Điểm:" : "Score:"} {caseAgg.numeric_score}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+      {caseAgg?.reason && (
+        <div className="text-[11px] text-[var(--ve-text-secondary)]">{caseAgg.reason}</div>
+      )}
+      {scopedItems.length > 0 && (
+        <div className="space-y-1 pt-1">
+          {scopedItems.map((c) => (
+            <div
+              key={c.id}
+              data-testid={`scoped-criterion-${c.criterion_code}`}
+              className="flex flex-wrap items-start justify-between gap-2 rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-elevated)] px-2 py-1.5 text-[11px]"
+            >
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-mono font-medium text-[var(--ve-text-primary)]">
+                    {c.criterion_code}
+                  </span>
+                  <SemanticBadge variant="outline" tone="neutral">
+                    {c.scopeBadge}
+                  </SemanticBadge>
+                  <SemanticBadge variant="outline" tone="neutral">
+                    {c.requirement_level}
+                  </SemanticBadge>
+                  <SemanticBadge variant="outline" tone="neutral">
+                    {c.evaluator_kind}
+                  </SemanticBadge>
+                </div>
+                <div className="text-[var(--ve-text-secondary)]">{c.reason}</div>
+              </div>
+              <SemanticBadge variant="soft" tone={verdictTone(c.verdict)}>
+                {c.verdict}
+              </SemanticBadge>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -511,7 +603,7 @@ export function EvaluationConfigModal({
                   key={`${c.criterion_code}-${idx}`}
                   className="grid grid-cols-1 gap-2 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-elevated)] p-2 md:grid-cols-12"
                 >
-                  <div className="md:col-span-4">
+                  <div className="md:col-span-3">
                     <Input
                       value={c.criterion_code}
                       onChange={(e) => {
@@ -522,7 +614,7 @@ export function EvaluationConfigModal({
                       }}
                     />
                   </div>
-                  <div className="md:col-span-4">
+                  <div className="md:col-span-3">
                     <SelectMenu
                       ariaLabel="Evaluator type"
                       value={c.evaluator_type}
@@ -544,6 +636,26 @@ export function EvaluationConfigModal({
                         { value: "tool_trace", label: "Tool & Trace (P4.2)" },
                         { value: "conversation_scope", label: "Conversation / $RESET" },
                         { value: "llm_judge", label: "LLM Judge (Optional)" },
+                      ]}
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <SelectMenu
+                      ariaLabel="Criterion scope"
+                      value={c.scope}
+                      onChange={(val) =>
+                        setCriteria((prev) =>
+                          prev.map((item, i) =>
+                            i === idx
+                              ? { ...item, scope: val as CriterionSpecItem["scope"] }
+                              : item
+                          )
+                        )
+                      }
+                      options={[
+                        { value: "turn", label: "Turn" },
+                        { value: "case", label: "Case" },
+                        { value: "conversation", label: "Conversation" },
                       ]}
                     />
                   </div>

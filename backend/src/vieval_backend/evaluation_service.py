@@ -1,6 +1,9 @@
 """Phase 5 Hybrid Evaluation Service: profiles, durable jobs, idempotency, workers (R01-R10).
 
 Strictly separated from target execution — zero chatbot replay ever.
+Remediated for IA501-03 (full artifact/scope/provenance), IA501-04 (fail-closed provider
+governance & frozen config), and IA501-05 (row-locked CAS, lease fencing, rollback-safe error
+handling, bounded retries, terminal run & evidence snapshot consistency).
 """
 
 from __future__ import annotations
@@ -9,13 +12,15 @@ import json
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from vieval_backend.config import get_settings
 from vieval_backend.errors import AppError
 from vieval_backend.models import (
+    ArtifactRef,
     CaseExecution,
     EvaluationJob,
     EvaluationResult,
@@ -25,27 +30,38 @@ from vieval_backend.models import (
     ProjectProviderAllowlist,
     ProviderProfile,
     Run,
+    TestCase,
     TestTurn,
     TurnAttempt,
     TurnExecution,
     TurnTraceEvidence,
 )
+from vieval_core.artifacts import LocalFilesystemArtifactStore
 from vieval_core.capabilities import AdapterCapabilities
 from vieval_core.evaluation_engine import (
-    DEFAULT_EVALUATOR_REGISTRY,
+    LIVE_JUDGE_LOCKED_P5,
     EvaluatorProfileConfig,
     aggregate_case_verdict,
     aggregate_run_summary,
     canonical_eval_hash,
+    evaluate_scoped_criteria,
     evaluate_turn_criteria,
 )
-from vieval_core.interfaces import CriterionResult, EvaluationContext
+from vieval_core.interfaces import EvaluationContext
 
 logger = logging.getLogger("vieval_backend.evaluation")
+
+TERMINAL_RUN_STATUSES: frozenset[str] = frozenset(
+    {"completed", "completed_with_errors", "failed", "cancelled"}
+)
 
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def _as_utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
 
 
 def _is_postgres(db: Session) -> bool:
@@ -122,7 +138,7 @@ def _resolve_judge_provider_status(
     provider_profile_id: str | None,
     requested_model_id: str | None,
 ) -> tuple[bool, str | None, str | None]:
-    """Verify provider profile via allowlist & discovered catalog (R04: no manual arbitrary IDs)."""
+    """Fail-closed provider governance (R04 / IA501-04): discovered + judge_eligible + allowlist."""
     if not provider_profile_id:
         return False, None, "JUDGE_PROVIDER_NOT_SELECTED"
 
@@ -139,42 +155,148 @@ def _resolve_judge_provider_status(
     if pp is None or not pp.is_enabled:
         return False, None, "JUDGE_PROVIDER_DISABLED_OR_MISSING"
 
-    # Discover judge_eligible models from catalog (never accept arbitrary unverified model IDs!)
-    catalog_raw = json.loads(pp.discovered_catalog_json or "[]")
-    discovered_ids: set[str] = set()
+    # Parse discovered catalog strictly: ONLY judge_eligible is True, never bypass selected_model_id
+    try:
+        catalog_raw = json.loads(pp.discovered_catalog_json or "[]")
+    except (json.JSONDecodeError, ValueError):
+        return False, None, "JUDGE_CATALOG_MALFORMED"
+
+    items: list[Any] = []
     if isinstance(catalog_raw, list):
-        for item in catalog_raw:
-            if isinstance(item, dict):
-                mid = str(item.get("id") or item.get("model_id") or "").strip()
-                eligible = item.get("judge_eligible", True)
-                if mid and eligible:
-                    discovered_ids.add(mid)
+        items = catalog_raw
     elif isinstance(catalog_raw, dict) and isinstance(catalog_raw.get("models"), list):
-        for item in catalog_raw["models"]:
-            if isinstance(item, dict):
-                mid = str(item.get("id") or item.get("model_id") or "").strip()
-                eligible = item.get("judge_eligible", True)
-                if mid and eligible:
-                    discovered_ids.add(mid)
+        items = catalog_raw["models"]
 
-    if pp.selected_model_id:
-        discovered_ids.add(pp.selected_model_id)
+    discovered_eligible_ids: set[str] = set()
+    for item in items:
+        if isinstance(item, dict):
+            mid = str(item.get("id") or item.get("model_id") or "").strip()
+            if mid and item.get("judge_eligible") is True:
+                discovered_eligible_ids.add(mid)
 
-    chosen = requested_model_id or pp.selected_model_id
+    if not discovered_eligible_ids:
+        return False, None, "JUDGE_CATALOG_EMPTY_OR_NO_ELIGIBLE_MODELS"
+
+    chosen = (requested_model_id or pp.selected_model_id or "").strip() or None
     if not chosen:
-        return False, None, "JUDGE_MODEL_NOT_DISCOVERED"
-    if discovered_ids and chosen not in discovered_ids:
-        return False, None, "JUDGE_MODEL_NOT_IN_DISCOVERED_CATALOG"
+        return False, None, "JUDGE_MODEL_NOT_SELECTED"
+    if chosen not in discovered_eligible_ids:
+        return False, None, "JUDGE_MODEL_NOT_DISCOVERED_OR_INELIGIBLE"
 
-    allowed_models_raw = json.loads(allow.allowed_model_ids_json or "[]")
+    try:
+        allowed_models_raw = json.loads(allow.allowed_model_ids_json or "[]")
+    except (json.JSONDecodeError, ValueError):
+        return False, None, "JUDGE_ALLOWLIST_MALFORMED"
+
     if (
         isinstance(allowed_models_raw, list)
-        and allowed_models_raw
+        and len(allowed_models_raw) > 0
         and chosen not in allowed_models_raw
     ):
         return False, None, "JUDGE_MODEL_NOT_ALLOWLISTED"
 
     return True, chosen, None
+
+
+def _compute_run_evidence_snapshot_hash(db: Session, run: Run) -> str:
+    """Compute a deterministic fingerprint of the run's terminal observed & trace evidence."""
+    turns = list(
+        db.execute(
+            select(TurnExecution)
+            .where(TurnExecution.run_id == run.id)
+            .order_by(TurnExecution.case_execution_id.asc(), TurnExecution.turn_index.asc())
+        )
+        .scalars()
+        .all()
+    )
+    traces = {
+        tr.turn_execution_id: (tr.id, tr.status, tr.normalized_sha256)
+        for tr in db.execute(
+            select(TurnTraceEvidence).where(
+                TurnTraceEvidence.run_id == run.id,
+                TurnTraceEvidence.is_current.is_(True),
+            )
+        )
+        .scalars()
+        .all()
+    }
+    payload = {
+        "run_id": run.id,
+        "run_status": run.status,
+        "run_snapshot_hash": run.snapshot_hash,
+        "last_event_seq": run.last_event_seq,
+        "turns": [
+            {
+                "id": t.id,
+                "status": t.status,
+                "attempt_count": t.attempt_count,
+                "raw_response_artifact_id": t.raw_response_artifact_id,
+                "response_size_bytes": t.response_size_bytes,
+                "response_preview_sha": canonical_eval_hash(t.response_preview or "")[:16],
+                "trace": traces.get(t.id),
+            }
+            for t in turns
+        ],
+    }
+    return canonical_eval_hash(payload)
+
+
+def _resolve_turn_observed_response(
+    db: Session,
+    *,
+    run: Run,
+    te: TurnExecution,
+    artifact_store: LocalFilesystemArtifactStore,
+) -> tuple[
+    str | None,
+    Literal["complete", "truncated", "artifact_unavailable"],
+    str | None,
+    str,
+    str | None,
+]:
+    """Load full authorized response artifact when attached; fail-closed on truncated preview."""
+    if te.raw_response_artifact_id:
+        art = db.get(ArtifactRef, te.raw_response_artifact_id)
+        if art is None or art.project_id != run.project_id:
+            return (
+                None,
+                "artifact_unavailable",
+                f"Authorized response artifact '{te.raw_response_artifact_id}' not in project.",
+                "artifact_unavailable",
+                None,
+            )
+        try:
+            raw_bytes = artifact_store.read_bytes(
+                relative_uri=art.artifact_uri,
+                expected_sha256=art.sha256,
+            )
+            full_text = raw_bytes.decode("utf-8")
+            return full_text, "complete", None, "authorized_raw_artifact", art.sha256
+        except Exception as exc:
+            return (
+                None,
+                "artifact_unavailable",
+                f"Failed to read verified full response artifact '{art.id}': {type(exc).__name__}",
+                "artifact_unavailable",
+                art.sha256,
+            )
+
+    preview = te.response_preview or ""
+    preview_bytes = len(preview.encode("utf-8"))
+    if (
+        te.response_size_bytes is not None and te.response_size_bytes > preview_bytes
+    ) or preview.endswith("...[truncated]"):
+        return (
+            preview,
+            "truncated",
+            (
+                f"Response preview ({preview_bytes} bytes) is truncated relative to full "
+                f"response ({te.response_size_bytes} bytes) and no full artifact is attached."
+            ),
+            "truncated_preview_only",
+            None,
+        )
+    return preview, "complete", None, "response_preview_complete", None
 
 
 def create_evaluation_job(
@@ -189,10 +311,20 @@ def create_evaluation_job(
     judge_model_id: str | None = None,
     force_re_evaluate: bool = False,
 ) -> tuple[EvaluationJob, bool]:
-    """Create & enqueue a durable EvaluationJob via Outbox (idempotent, zero target replay)."""
+    """Create & enqueue a durable EvaluationJob via Outbox (terminal runs only, zero replay)."""
     run = _lock_row(db, Run, Run.id, run_id)
     if run is None:
         raise AppError(status_code=404, code="RUN_NOT_FOUND", message="Run not found.")
+
+    if run.status not in TERMINAL_RUN_STATUSES:
+        raise AppError(
+            status_code=409,
+            code="RUN_NOT_TERMINAL",
+            message=(
+                f"Run '{run.id}' must be in a terminal state before evaluation "
+                f"(current status: '{run.status}')."
+            ),
+        )
 
     profile_row: EvaluatorProfile | None = None
     if evaluator_profile_id:
@@ -224,10 +356,54 @@ def create_evaluation_job(
             "judge_model_id": eff_model,
         }
     )
-    frozen_dict = merged_cfg.model_dump(mode="json")
-    cfg_hash = canonical_eval_hash(frozen_dict)
 
-    # DB-authoritative idempotency: reuse existing job for same (run_id, config_hash) unless forced
+    # Freeze provider/model governance snapshot at job creation time (IA501-04)
+    init_provider_ok = False
+    init_resolved_model: str | None = None
+    init_authz_err: str | None = None
+    provider_type: str | None = None
+    provider_state_gen: int | None = None
+    if eff_judge:
+        init_provider_ok, init_resolved_model, init_authz_err = _resolve_judge_provider_status(
+            db,
+            project_id=run.project_id,
+            provider_profile_id=str(eff_provider) if eff_provider else None,
+            requested_model_id=str(eff_model) if eff_model else None,
+        )
+        if eff_provider:
+            pp_snap = db.get(ProviderProfile, str(eff_provider))
+            if pp_snap is not None:
+                provider_type = pp_snap.provider_type
+                provider_state_gen = pp_snap.state_generation
+
+    evidence_snapshot_hash = _compute_run_evidence_snapshot_hash(db, run)
+    frozen_dict = merged_cfg.model_dump(mode="json")
+    frozen_dict["_frozen_metadata"] = {
+        "evidence_snapshot_hash": evidence_snapshot_hash,
+        "evaluator_profile_id": profile_row.id if profile_row else None,
+        "evaluator_profile_version": (
+            profile_row.version_number if profile_row else merged_cfg.profile_version
+        ),
+        "judge_mode": "offline_mock" if eff_judge else "disabled",
+        "live_judge_locked": LIVE_JUDGE_LOCKED_P5,
+        "judge_provider_snapshot": {
+            "provider_profile_id": str(eff_provider) if eff_provider else None,
+            "provider_type": provider_type,
+            "provider_state_generation": provider_state_gen,
+            "requested_model_id": str(eff_model) if eff_model else None,
+            "resolved_model_id": init_resolved_model,
+            "creation_authz_ok": init_provider_ok,
+            "creation_authz_error": init_authz_err,
+        },
+    }
+    cfg_hash = canonical_eval_hash(
+        {
+            "config": merged_cfg.model_dump(mode="json"),
+            "evidence_snapshot_hash": evidence_snapshot_hash,
+        }
+    )
+
+    # DB-authoritative idempotency keyed on (run_id, config + evidence snapshot hash)
     existing_jobs = list(
         db.execute(
             select(EvaluationJob)
@@ -260,7 +436,7 @@ def create_evaluation_job(
         config_hash=cfg_hash,
         judge_enabled=eff_judge,
         judge_provider_profile_id=str(eff_provider) if eff_provider else None,
-        judge_model_id=str(eff_model) if eff_model else None,
+        judge_model_id=init_resolved_model if eff_judge else None,
         same_model_disclosure=False,
         created_by=user_id,
     )
@@ -288,8 +464,10 @@ def execute_evaluation_job_sync(
     evaluation_job_id: str,
     worker_id: str = "eval-worker-local",
     lease_duration_sec: int = 90,
+    max_attempts: int = 3,
+    artifact_root: str | None = None,
 ) -> dict[str, Any]:
-    """Claim lease, evaluate turns/cases/conversations offline (0 replay), persist evidence."""
+    """Claim lease with CAS fencing, evaluate offline (0 replay), persist immutable evidence."""
     job = _lock_row(db, EvaluationJob, EvaluationJob.id, evaluation_job_id)
     if job is None:
         return {"status": "not_found", "evaluation_job_id": evaluation_job_id}
@@ -298,15 +476,20 @@ def execute_evaluation_job_sync(
 
     now = _utcnow()
     if job.status == "running" and job.lease_expires_at is not None:
-        exp = (
-            job.lease_expires_at
-            if job.lease_expires_at.tzinfo
-            else job.lease_expires_at.replace(tzinfo=UTC)
-        )
-        if exp > now:
+        if _as_utc(job.lease_expires_at) > now:
             return {"status": "already_leased", "evaluation_job_id": job.id}
 
-    # Claim monotonic lease
+    if job.attempt_count >= max_attempts:
+        job.status = "failed"
+        job.lease_epoch += 1
+        job.error_code = "EVALUATION_MAX_RETRIES_EXHAUSTED"
+        job.error_message = f"Exceeded bounded retries ({max_attempts})."
+        job.lease_owner = None
+        job.lease_expires_at = None
+        db.commit()
+        return {"status": "max_retries_exhausted", "evaluation_job_id": job.id}
+
+    # Claim monotonic lease (invalidates any prior worker epoch)
     job.status = "running"
     job.lease_owner = worker_id
     job.lease_epoch += 1
@@ -319,31 +502,52 @@ def execute_evaluation_job_sync(
         run = db.get(Run, job.run_id)
         if run is None:
             raise ValueError("Run not found for evaluation job.")
+        if run.status not in TERMINAL_RUN_STATUSES:
+            raise ValueError(f"Run is not in terminal state (status={run.status}).")
 
-        profile = EvaluatorProfileConfig.model_validate(json.loads(job.frozen_config_json or "{}"))
+        frozen_raw = json.loads(job.frozen_config_json or "{}")
+        frozen_meta = (
+            frozen_raw.get("_frozen_metadata")
+            if isinstance(frozen_raw.get("_frozen_metadata"), dict)
+            else {}
+        )
+        expected_ev_hash = frozen_meta.get("evidence_snapshot_hash")
+        current_ev_hash = _compute_run_evidence_snapshot_hash(db, run)
+        if expected_ev_hash and current_ev_hash != expected_ev_hash:
+            raise ValueError(
+                "Run evidence snapshot drifted between job creation and execution; "
+                "refusing inconsistent evaluation."
+            )
+
+        profile = EvaluatorProfileConfig.model_validate(frozen_raw)
         run_snap = json.loads(run.config_snapshot_json or "{}")
         target_snap = run_snap.get("target_version") or {}
         target_caps = AdapterCapabilities.model_validate(target_snap.get("capabilities") or {})
         target_model_id = str(target_snap.get("config_non_secret", {}).get("model") or "") or None
 
-        # Resolve provider profile for optional mock judge (R04)
+        # Fail-closed runtime provider authorization check (IA501-04)
         provider_ok = False
-        resolved_model = profile.judge_model_id
+        resolved_model: str | None = None
+        judge_authz_error: str | None = None
         if profile.judge_enabled:
-            provider_ok, resolved_model, _err = _resolve_judge_provider_status(
+            provider_ok, resolved_model, judge_authz_error = _resolve_judge_provider_status(
                 db,
                 project_id=job.project_id,
                 provider_profile_id=profile.judge_provider_profile_id,
                 requested_model_id=profile.judge_model_id,
             )
-            profile.judge_model_id = resolved_model
+            profile.judge_model_id = resolved_model if provider_ok else None
 
         same_model = bool(
             profile.judge_enabled
+            and provider_ok
             and resolved_model
             and target_model_id
             and resolved_model.casefold() == target_model_id.casefold()
         )
+
+        art_root = artifact_root or get_settings().artifact_root
+        artifact_store = LocalFilesystemArtifactStore(art_root)
 
         cases = list(
             db.execute(
@@ -367,7 +571,13 @@ def execute_evaluation_job_sync(
         for t in turns:
             turns_by_case.setdefault(t.case_execution_id, []).append(t)
 
-        # Load test turns for expected_behavior / expected_output / preconditions
+        # Load frozen TestCase & TestTurn expected data
+        tc_ids = [c.test_case_id for c in cases if c.test_case_id]
+        tc_map: dict[str, TestCase] = {}
+        if tc_ids:
+            for tc in db.execute(select(TestCase).where(TestCase.id.in_(tc_ids))).scalars().all():
+                tc_map[tc.id] = tc
+
         tt_ids = [t.test_turn_id for t in turns if t.test_turn_id]
         tt_map: dict[str, TestTurn] = {}
         if tt_ids:
@@ -404,14 +614,33 @@ def execute_evaluation_job_sync(
             ):
                 trace_map[te_ev.turn_execution_id] = te_ev
 
-        conv_specs = [c for c in profile.criteria if c.enabled and c.scope == "conversation"]
+        spec_by_code = {c.criterion_code: c for c in profile.criteria if c.enabled}
+        has_case_specs = any(c.enabled and c.scope == "case" for c in profile.criteria)
+        has_conv_specs = any(c.enabled and c.scope == "conversation" for c in profile.criteria)
+
         result_rows: list[EvaluationResult] = []
         case_verdicts_for_run: list[dict[str, Any]] = []
 
         for ce in cases:
             ce_turns = turns_by_case.get(ce.id, [])
+            tc_row = tc_map.get(ce.test_case_id) if ce.test_case_id else None
+            case_expected = (
+                json.loads(tc_row.case_expected_json)
+                if (tc_row and tc_row.case_expected_json)
+                else None
+            )
+
             turn_aggs: list[dict[str, Any]] = []
             conv_turn_records: list[dict[str, Any]] = []
+            case_tools_called: list[Any] = []
+            case_worst_ev_status: Literal["complete", "truncated", "artifact_unavailable"] = (
+                "complete"
+            )
+            case_worst_ev_error: str | None = None
+            last_completed_response: str | None = None
+            last_completed_expected_behavior: str | None = None
+            last_completed_expected_output: Any = None
+            has_any_trace = False
 
             for te in ce_turns:
                 tt_row: TestTurn | None = tt_map.get(te.test_turn_id) if te.test_turn_id else None
@@ -425,13 +654,29 @@ def execute_evaluation_job_sync(
                     )
                 )
                 turn_sess = attempt_session_map.get(te.id, ce.session_id)
+                resolved_resp, ev_status, ev_err, resp_source, art_sha = (
+                    _resolve_turn_observed_response(
+                        db, run=run, te=te, artifact_store=artifact_store
+                    )
+                )
+                if ev_status == "artifact_unavailable":
+                    case_worst_ev_status = "artifact_unavailable"
+                    case_worst_ev_error = ev_err
+                elif ev_status == "truncated" and case_worst_ev_status == "complete":
+                    case_worst_ev_status = "truncated"
+                    case_worst_ev_error = ev_err
+
+                user_input_obj = json.loads(te.resolved_input_json or "{}")
                 conv_turn_records.append(
                     {
                         "turn_index": te.turn_index,
                         "session_id": turn_sess,
                         "has_reset_marker": has_reset,
                         "execution_status": te.status,
-                        "response_text": te.response_preview,
+                        "user_input": user_input_obj,
+                        "response_text": resolved_resp,
+                        "response_source": resp_source,
+                        "response_evidence_status": ev_status,
                     }
                 )
 
@@ -445,6 +690,15 @@ def execute_evaluation_job_sync(
                     parsed_ev = json.loads(trace_row.normalized_evidence_json or "{}")
                     if isinstance(parsed_ev, dict):
                         norm_trace = {**parsed_ev, "_trace_status": trace_row.status}
+                        has_any_trace = True
+                        t_tools = (
+                            parsed_ev.get("last_turn_tools")
+                            or parsed_ev.get("tools_called")
+                            or parsed_ev.get("tool_calls")
+                            or []
+                        )
+                        if isinstance(t_tools, list):
+                            case_tools_called.extend(t_tools)
                 elif trace_row is not None:
                     norm_trace = {"_trace_status": trace_row.status}
 
@@ -453,15 +707,27 @@ def execute_evaluation_job_sync(
                     if (tt_row and tt_row.expected_output_json)
                     else None
                 )
+                exp_beh = tt_row.expected_behavior if tt_row else None
+                if te.status == "completed":
+                    last_completed_response = resolved_resp
+                    last_completed_expected_behavior = exp_beh
+                    last_completed_expected_output = exp_out
+
+                expected_sha = canonical_eval_hash(
+                    {"expected_behavior": exp_beh, "expected_output": exp_out}
+                )
                 ctx = EvaluationContext(
                     case_id=ce.external_case_key,
                     turn_index=te.turn_index,
-                    user_input=json.loads(te.resolved_input_json or "{}"),
-                    bot_response=te.response_preview,
-                    expected_behavior=tt_row.expected_behavior if tt_row else None,
+                    user_input=user_input_obj,
+                    bot_response=resolved_resp,
+                    expected_behavior=exp_beh,
                     expected_output=exp_out,
+                    case_expected=case_expected,
                     normalized_trace=norm_trace,
                     capabilities=target_caps,
+                    response_evidence_status=ev_status,
+                    response_evidence_error=ev_err,
                 )
                 crit_results, turn_agg = evaluate_turn_criteria(
                     context=ctx,
@@ -474,20 +740,37 @@ def execute_evaluation_job_sync(
 
                 provenance_base = {
                     "run_id": run.id,
+                    "dataset_version_id": run.dataset_version_id,
                     "case_execution_id": ce.id,
+                    "test_case_id": ce.test_case_id,
                     "turn_execution_id": te.id,
+                    "test_turn_id": te.test_turn_id,
                     "session_id": turn_sess,
                     "execution_status": te.status,
+                    "response_source": resp_source,
+                    "response_evidence_status": ev_status,
+                    "raw_response_artifact_id": te.raw_response_artifact_id,
+                    "raw_response_sha256": art_sha,
+                    "expected_sha256": expected_sha,
                     "trace_evidence_id": trace_row.id if trace_row else None,
                     "trace_status": trace_row.status if trace_row else te.trace_status,
                     "config_hash": job.config_hash,
+                    "evidence_snapshot_hash": current_ev_hash,
+                    "profile_version": profile.profile_version,
                     "judge_enabled": profile.judge_enabled,
-                    "judge_model_id": resolved_model if profile.judge_enabled else None,
+                    "judge_mode": "offline_mock" if profile.judge_enabled else "disabled",
+                    "judge_model_id": resolved_model
+                    if (profile.judge_enabled and provider_ok)
+                    else None,
+                    "judge_authz_error": judge_authz_error,
                     "same_model_disclosure": same_model,
                     "separated_from_expected_and_observed": True,
                 }
 
                 for cr in crit_results:
+                    spec_obj = spec_by_code.get(cr.criterion_code)
+                    ev_ver = spec_obj.evaluator_version if spec_obj else "1.0.0"
+                    ev_type = spec_obj.evaluator_type if spec_obj else cr.evaluator_kind
                     result_rows.append(
                         EvaluationResult(
                             id=str(uuid.uuid4()),
@@ -498,7 +781,7 @@ def execute_evaluation_job_sync(
                             scope="criterion",
                             criterion_code=cr.criterion_code,
                             evaluator_kind=cr.evaluator_kind,
-                            evaluator_version="1.0.0",
+                            evaluator_version=ev_ver,
                             requirement_level=cr.requirement_level,
                             verdict=cr.verdict,
                             numeric_score=cr.numeric_score,
@@ -506,7 +789,14 @@ def execute_evaluation_job_sync(
                             reason=cr.reason,
                             reason_code=cr.reason_code,
                             evidence_json=json.dumps(cr.evidence, ensure_ascii=False),
-                            provenance_json=json.dumps(provenance_base, ensure_ascii=False),
+                            provenance_json=json.dumps(
+                                {
+                                    **provenance_base,
+                                    "evaluator_type": ev_type,
+                                    "evaluator_version": ev_ver,
+                                },
+                                ensure_ascii=False,
+                            ),
                         )
                     )
 
@@ -520,7 +810,7 @@ def execute_evaluation_job_sync(
                         scope="turn",
                         criterion_code="__turn_aggregate__",
                         evaluator_kind="deterministic",
-                        evaluator_version="1.0.0",
+                        evaluator_version=profile.profile_version,
                         requirement_level="required",
                         verdict=str(turn_agg["verdict"]),
                         numeric_score=turn_agg.get("numeric_score"),
@@ -532,19 +822,136 @@ def execute_evaluation_job_sync(
                     )
                 )
 
-            # Conversation-scope criteria (R08: $RESET isolation & multi-turn completion)
-            conv_results: list[CriterionResult] = []
-            if conv_specs:
+            case_provenance_base = {
+                "run_id": run.id,
+                "dataset_version_id": run.dataset_version_id,
+                "case_execution_id": ce.id,
+                "test_case_id": ce.test_case_id,
+                "session_ids": sorted({str(r["session_id"]) for r in conv_turn_records}),
+                "config_hash": job.config_hash,
+                "evidence_snapshot_hash": current_ev_hash,
+                "profile_version": profile.profile_version,
+                "judge_enabled": profile.judge_enabled,
+                "judge_mode": "offline_mock" if profile.judge_enabled else "disabled",
+                "judge_model_id": resolved_model
+                if (profile.judge_enabled and provider_ok)
+                else None,
+                "judge_authz_error": judge_authz_error,
+                "same_model_disclosure": same_model,
+            }
+
+            # Case-scope criteria (R03 / IA501-03: never silently skipped!)
+            case_results = []
+            if has_case_specs:
+                case_trace: dict[str, Any] | None = (
+                    {
+                        "_trace_status": "collected",
+                        "tools_called": case_tools_called,
+                        "_conversation_turns": conv_turn_records,
+                    }
+                    if has_any_trace
+                    else {"_trace_status": "missing", "_conversation_turns": conv_turn_records}
+                )
+                case_exp_beh = (
+                    case_expected.get("expected_behavior")
+                    if isinstance(case_expected, dict) and case_expected.get("expected_behavior")
+                    else last_completed_expected_behavior
+                )
+                case_exp_out = (
+                    case_expected.get("expected_output")
+                    if isinstance(case_expected, dict) and "expected_output" in case_expected
+                    else (
+                        case_expected
+                        if case_expected is not None
+                        else last_completed_expected_output
+                    )
+                )
+                case_ctx = EvaluationContext(
+                    case_id=ce.external_case_key,
+                    turn_index=None,
+                    user_input=[r["user_input"] for r in conv_turn_records],
+                    bot_response=last_completed_response,
+                    expected_behavior=str(case_exp_beh) if case_exp_beh is not None else None,
+                    expected_output=case_exp_out,
+                    case_expected=case_expected,
+                    normalized_trace=case_trace,
+                    capabilities=target_caps,
+                    response_evidence_status=case_worst_ev_status,
+                    response_evidence_error=case_worst_ev_error,
+                )
+                case_results = evaluate_scoped_criteria(
+                    scope="case",
+                    context=case_ctx,
+                    profile=profile,
+                    provider_available=provider_ok,
+                    target_model_id=target_model_id,
+                )
+                for cr in case_results:
+                    spec_obj = spec_by_code.get(cr.criterion_code)
+                    ev_ver = spec_obj.evaluator_version if spec_obj else "1.0.0"
+                    ev_type = spec_obj.evaluator_type if spec_obj else cr.evaluator_kind
+                    result_rows.append(
+                        EvaluationResult(
+                            id=str(uuid.uuid4()),
+                            evaluation_job_id=job.id,
+                            run_id=run.id,
+                            case_execution_id=ce.id,
+                            turn_execution_id=None,
+                            scope="case_criterion",
+                            criterion_code=cr.criterion_code,
+                            evaluator_kind=cr.evaluator_kind,
+                            evaluator_version=ev_ver,
+                            requirement_level=cr.requirement_level,
+                            verdict=cr.verdict,
+                            numeric_score=cr.numeric_score,
+                            categorical_label=cr.categorical_label,
+                            reason=cr.reason,
+                            reason_code=cr.reason_code,
+                            evidence_json=json.dumps(cr.evidence, ensure_ascii=False),
+                            provenance_json=json.dumps(
+                                {
+                                    **case_provenance_base,
+                                    "evaluator_type": ev_type,
+                                    "evaluator_version": ev_ver,
+                                },
+                                ensure_ascii=False,
+                            ),
+                        )
+                    )
+
+            # Conversation-scope criteria (IA501-03: frozen judge config & strict case isolation)
+            conv_results = []
+            if has_conv_specs:
+                transcript_lines: list[str] = []
+                for rec in conv_turn_records:
+                    reset_tag = " [$RESET]" if rec.get("has_reset_marker") else ""
+                    transcript_lines.append(
+                        f"Turn {rec['turn_index']} (session={rec['session_id']}{reset_tag}): "
+                        f"{rec.get('response_text') or ''}"
+                    )
+                conv_transcript = "\n".join(transcript_lines) if transcript_lines else None
                 conv_ctx = EvaluationContext(
                     case_id=ce.external_case_key,
-                    user_input="conversation",
+                    turn_index=None,
+                    user_input=[r["user_input"] for r in conv_turn_records],
+                    bot_response=conv_transcript,
+                    case_expected=case_expected,
                     normalized_trace={"_conversation_turns": conv_turn_records},
                     capabilities=target_caps,
+                    response_evidence_status=case_worst_ev_status,
+                    response_evidence_error=case_worst_ev_error,
                 )
-                for cs in conv_specs:
-                    ev = DEFAULT_EVALUATOR_REGISTRY.build(cs)
-                    cr = ev.evaluate(conv_ctx)
-                    conv_results.append(cr)
+                conv_results = evaluate_scoped_criteria(
+                    scope="conversation",
+                    context=conv_ctx,
+                    profile=profile,
+                    provider_available=provider_ok,
+                    target_model_id=target_model_id,
+                )
+                for cr in conv_results:
+                    spec_obj = spec_by_code.get(cr.criterion_code)
+                    ev_ver = spec_obj.evaluator_version if spec_obj else "1.0.0"
+                    ev_type = spec_obj.evaluator_type if spec_obj else cr.evaluator_kind
                     result_rows.append(
                         EvaluationResult(
                             id=str(uuid.uuid4()),
@@ -555,7 +962,7 @@ def execute_evaluation_job_sync(
                             scope="conversation",
                             criterion_code=cr.criterion_code,
                             evaluator_kind=cr.evaluator_kind,
-                            evaluator_version=cs.evaluator_version,
+                            evaluator_version=ev_ver,
                             requirement_level=cr.requirement_level,
                             verdict=cr.verdict,
                             numeric_score=cr.numeric_score,
@@ -565,16 +972,20 @@ def execute_evaluation_job_sync(
                             evidence_json=json.dumps(cr.evidence, ensure_ascii=False),
                             provenance_json=json.dumps(
                                 {
-                                    "run_id": run.id,
-                                    "case_execution_id": ce.id,
-                                    "config_hash": job.config_hash,
+                                    **case_provenance_base,
+                                    "evaluator_type": ev_type,
+                                    "evaluator_version": ev_ver,
                                 },
                                 ensure_ascii=False,
                             ),
                         )
                     )
 
-            case_agg = aggregate_case_verdict(turn_aggs, conv_results)
+            case_agg = aggregate_case_verdict(
+                turn_aggs,
+                conversation_results=conv_results,
+                case_results=case_results,
+            )
             case_verdicts_for_run.append(case_agg)
             result_rows.append(
                 EvaluationResult(
@@ -586,7 +997,7 @@ def execute_evaluation_job_sync(
                     scope="case",
                     criterion_code="__case_aggregate__",
                     evaluator_kind="deterministic",
-                    evaluator_version="1.0.0",
+                    evaluator_version=profile.profile_version,
                     requirement_level="required",
                     verdict=str(case_agg["verdict"]),
                     numeric_score=case_agg.get("numeric_score"),
@@ -594,34 +1005,59 @@ def execute_evaluation_job_sync(
                     reason=str(case_agg.get("reason", "")),
                     reason_code=case_agg.get("reason_code"),
                     evidence_json="[]",
-                    provenance_json=json.dumps(
-                        {
-                            "run_id": run.id,
-                            "case_execution_id": ce.id,
-                            "config_hash": job.config_hash,
-                        },
-                        ensure_ascii=False,
-                    ),
+                    provenance_json=json.dumps(case_provenance_base, ensure_ascii=False),
                 )
             )
 
         run_summary = aggregate_run_summary(case_verdicts_for_run)
         run_summary["judge_enabled"] = profile.judge_enabled
-        run_summary["judge_model_id"] = resolved_model if profile.judge_enabled else None
+        run_summary["judge_mode"] = "offline_mock" if profile.judge_enabled else "disabled"
+        run_summary["live_judge_locked"] = LIVE_JUDGE_LOCKED_P5
+        run_summary["judge_model_id"] = (
+            resolved_model if (profile.judge_enabled and provider_ok) else None
+        )
+        run_summary["judge_authz_error"] = judge_authz_error
         run_summary["same_model_disclosure"] = same_model
+        run_summary["evidence_snapshot_hash"] = current_ev_hash
         run_summary["chatbot_replayed"] = False
 
-        # Re-lock job and verify monotonic lease epoch before committing immutable results
+        # Re-lock job and verify CAS lease epoch + owner + non-expired before commit (IA501-05)
         job_commit = _lock_row(db, EvaluationJob, EvaluationJob.id, evaluation_job_id)
-        if job_commit is None or job_commit.lease_epoch != claimed_epoch:
-            return {"status": "stale_lease_ignored", "evaluation_job_id": evaluation_job_id}
+        commit_now = _utcnow()
+        lease_valid = (
+            job_commit is not None
+            and job_commit.status == "running"
+            and job_commit.lease_epoch == claimed_epoch
+            and job_commit.lease_owner == worker_id
+            and (
+                job_commit.lease_expires_at is None
+                or _as_utc(job_commit.lease_expires_at) >= commit_now
+            )
+        )
+        if not lease_valid or job_commit is None:
+            db.rollback()
+            return {
+                "status": "stale_lease_ignored",
+                "evaluation_job_id": evaluation_job_id,
+                "claimed_epoch": claimed_epoch,
+            }
 
-        db.add_all(result_rows)
+        # Idempotent guard: never duplicate EvaluationResult rows for the same job
+        existing_res_cnt = db.execute(
+            select(func.count(EvaluationResult.id)).where(
+                EvaluationResult.evaluation_job_id == job_commit.id
+            )
+        ).scalar_one()
+        if int(existing_res_cnt or 0) == 0:
+            db.add_all(result_rows)
+
         job_commit.status = "completed"
-        job_commit.judge_model_id = resolved_model
+        job_commit.judge_model_id = (
+            resolved_model if (profile.judge_enabled and provider_ok) else None
+        )
         job_commit.same_model_disclosure = same_model
         job_commit.summary_json = json.dumps(run_summary, ensure_ascii=False)
-        job_commit.completed_at = _utcnow()
+        job_commit.completed_at = commit_now
         job_commit.lease_owner = None
         job_commit.lease_expires_at = None
         db.commit()
@@ -633,19 +1069,34 @@ def execute_evaluation_job_sync(
             "results_count": len(result_rows),
         }
     except Exception as exc:
+        # Rollback failed transaction BEFORE re-locking and recording error (IA501-05)
+        db.rollback()
         job_err = _lock_row(db, EvaluationJob, EvaluationJob.id, evaluation_job_id)
-        if job_err is not None and job_err.lease_epoch == claimed_epoch:
+        if (
+            job_err is not None
+            and job_err.status == "running"
+            and job_err.lease_epoch == claimed_epoch
+            and job_err.lease_owner == worker_id
+        ):
             job_err.status = "failed"
+            job_err.lease_epoch += 1
             job_err.error_code = "EVALUATION_JOB_FAILED"
             job_err.error_message = f"{type(exc).__name__}: {exc}"[:1000]
             job_err.lease_owner = None
             job_err.lease_expires_at = None
             db.commit()
-        return {"status": "failed", "evaluation_job_id": evaluation_job_id, "error": str(exc)}
+            return {"status": "failed", "evaluation_job_id": evaluation_job_id, "error": str(exc)}
+        db.rollback()
+        return {
+            "status": "stale_lease_error_ignored",
+            "evaluation_job_id": evaluation_job_id,
+            "claimed_epoch": claimed_epoch,
+            "error": str(exc),
+        }
 
 
 def get_run_evaluation_overview(db: Session, *, run_id: str) -> dict[str, Any]:
-    """Return latest + historical evaluation jobs and case/turn/criterion results for UI."""
+    """Return latest + historical evaluation jobs and case/turn/criterion/conv results for UI."""
     jobs = list(
         db.execute(
             select(EvaluationJob)
@@ -664,6 +1115,7 @@ def get_run_evaluation_overview(db: Session, *, run_id: str) -> dict[str, Any]:
             "case_results": {},
             "turn_results": {},
             "criteria_by_turn": {},
+            "case_criteria_by_case": {},
             "conversation_criteria_by_case": {},
         }
 
@@ -681,6 +1133,7 @@ def get_run_evaluation_overview(db: Session, *, run_id: str) -> dict[str, Any]:
     case_results: dict[str, dict[str, Any]] = {}
     turn_results: dict[str, dict[str, Any]] = {}
     criteria_by_turn: dict[str, list[dict[str, Any]]] = {}
+    case_criteria_by_case: dict[str, list[dict[str, Any]]] = {}
     conv_by_case: dict[str, list[dict[str, Any]]] = {}
 
     for r in res_rows:
@@ -705,6 +1158,8 @@ def get_run_evaluation_overview(db: Session, *, run_id: str) -> dict[str, Any]:
             turn_results[r.turn_execution_id] = item
         elif r.scope == "criterion" and r.turn_execution_id:
             criteria_by_turn.setdefault(r.turn_execution_id, []).append(item)
+        elif r.scope == "case_criterion" and r.case_execution_id:
+            case_criteria_by_case.setdefault(r.case_execution_id, []).append(item)
         elif r.scope == "conversation" and r.case_execution_id:
             conv_by_case.setdefault(r.case_execution_id, []).append(item)
 
@@ -718,10 +1173,12 @@ def get_run_evaluation_overview(db: Session, *, run_id: str) -> dict[str, Any]:
             "status": j.status,
             "config_hash": j.config_hash,
             "judge_enabled": j.judge_enabled,
+            "judge_mode": "offline_mock" if j.judge_enabled else "disabled",
             "judge_provider_profile_id": j.judge_provider_profile_id,
             "judge_model_id": j.judge_model_id,
             "same_model_disclosure": j.same_model_disclosure,
             "attempt_count": j.attempt_count,
+            "lease_epoch": j.lease_epoch,
             "summary": json.loads(j.summary_json or "{}"),
             "error_code": j.error_code,
             "error_message": j.error_message,
@@ -737,6 +1194,7 @@ def get_run_evaluation_overview(db: Session, *, run_id: str) -> dict[str, Any]:
         "case_results": case_results,
         "turn_results": turn_results,
         "criteria_by_turn": criteria_by_turn,
+        "case_criteria_by_case": case_criteria_by_case,
         "conversation_criteria_by_case": conv_by_case,
     }
 
@@ -747,40 +1205,61 @@ def reconcile_evaluation_jobs(
     dispatch_fn: Any,
     max_attempts: int = 3,
 ) -> int:
-    """Re-dispatch queued or stale-leased EvaluationJobs after Redis loss/worker crash (R09)."""
+    """Row-locked CAS reconciler: fences stale leases via lease_epoch and bounds retries."""
     now = _utcnow()
     reconciled = 0
-    jobs = list(
-        db.execute(select(EvaluationJob).where(EvaluationJob.status.in_(["queued", "running"])))
+    candidate_ids = list(
+        db.execute(select(EvaluationJob.id).where(EvaluationJob.status.in_(["queued", "running"])))
         .scalars()
         .all()
     )
-    for j in jobs:
+    for job_id in candidate_ids:
+        j = _lock_row(db, EvaluationJob, EvaluationJob.id, job_id)
+        if j is None or j.status not in {"queued", "running"}:
+            db.rollback()
+            continue
+
+        should_dispatch = False
+        run_id = j.run_id
+
         if j.status == "running":
-            exp = j.lease_expires_at
-            if exp is not None:
-                exp_utc = exp if exp.tzinfo else exp.replace(tzinfo=UTC)
-                if exp_utc > now:
-                    continue
+            if j.lease_expires_at is not None and _as_utc(j.lease_expires_at) > now:
+                db.rollback()
+                continue
+            # Always fence out the expired worker by incrementing lease_epoch!
+            j.lease_epoch += 1
+            j.lease_owner = None
+            j.lease_expires_at = None
             if j.attempt_count >= max_attempts:
                 j.status = "failed"
                 j.error_code = "EVALUATION_MAX_RETRIES_EXHAUSTED"
                 j.error_message = f"Exceeded bounded retries ({max_attempts}) after stale lease."
-                j.lease_owner = None
-                j.lease_expires_at = None
                 db.commit()
                 continue
             j.status = "queued"
-            j.lease_owner = None
-            j.lease_expires_at = None
             db.commit()
-        try:
-            dispatch_fn(
-                "evaluation_jobs",
-                {"kind": "evaluate_run", "evaluation_job_id": j.id, "run_id": j.run_id},
-            )
-            reconciled += 1
-        except Exception as exc:
-            logger.warning("Deferred evaluation job %s dispatch: %s", j.id, type(exc).__name__)
-            continue
+            should_dispatch = True
+        elif j.status == "queued":
+            if j.attempt_count >= max_attempts:
+                j.status = "failed"
+                j.lease_epoch += 1
+                j.error_code = "EVALUATION_MAX_RETRIES_EXHAUSTED"
+                j.error_message = f"Exceeded bounded retries ({max_attempts}) while queued."
+                db.commit()
+                continue
+            db.commit()
+            should_dispatch = True
+
+        if should_dispatch:
+            try:
+                dispatch_fn(
+                    "evaluation_jobs",
+                    {"kind": "evaluate_run", "evaluation_job_id": job_id, "run_id": run_id},
+                )
+                reconciled += 1
+            except Exception as exc:
+                logger.warning(
+                    "Deferred evaluation job %s dispatch: %s", job_id, type(exc).__name__
+                )
+                continue
     return reconciled

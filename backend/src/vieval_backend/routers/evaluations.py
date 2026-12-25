@@ -10,9 +10,11 @@ from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from vieval_backend.deps import get_current_auth, get_db, require_session_csrf
+from vieval_backend.config import Settings
+from vieval_backend.deps import get_app_settings, get_current_auth, get_db, require_session_csrf
 from vieval_backend.errors import AppError
 from vieval_backend.evaluation_service import (
+    _resolve_judge_provider_status,
     create_evaluation_job,
     create_evaluator_profile,
     execute_evaluation_job_sync,
@@ -22,7 +24,9 @@ from vieval_backend.evaluation_service import (
 from vieval_backend.models import EvaluationJob, EvaluatorProfile, Project, Run, User, UserSession
 from vieval_core.evaluation_engine import (
     EvaluatorProfileConfig,
+    aggregate_case_verdict,
     build_builtin_evaluator_templates,
+    evaluate_scoped_criteria,
     evaluate_turn_criteria,
 )
 from vieval_core.interfaces import EvaluationContext
@@ -153,6 +157,20 @@ def post_evaluator_dry_test(
     user, _ = auth
     _ensure_project_owner(db, project_id, user.id)
     profile = EvaluatorProfileConfig.model_validate(body.config)
+
+    # Fail-closed provider check (IA501-04): never assume available without allowlist & catalog!
+    provider_ok = False
+    resolved_model: str | None = None
+    judge_status_reason: str | None = None
+    if profile.judge_enabled:
+        provider_ok, resolved_model, judge_status_reason = _resolve_judge_provider_status(
+            db,
+            project_id=project_id,
+            provider_profile_id=profile.judge_provider_profile_id,
+            requested_model_id=profile.judge_model_id,
+        )
+        profile.judge_model_id = resolved_model if provider_ok else None
+
     ctx = EvaluationContext(
         case_id="dry-test-case",
         turn_index=1,
@@ -166,12 +184,46 @@ def post_evaluator_dry_test(
         context=ctx,
         profile=profile,
         execution_status=body.execution_status,
-        provider_available=bool(profile.judge_enabled and profile.judge_model_id),
+        provider_available=provider_ok,
     )
+    case_res = evaluate_scoped_criteria(
+        scope="case",
+        context=ctx,
+        profile=profile,
+        provider_available=provider_ok,
+    )
+    conv_trace = dict(body.normalized_trace) if isinstance(body.normalized_trace, dict) else {}
+    if "_conversation_turns" not in conv_trace:
+        conv_trace["_conversation_turns"] = [
+            {
+                "turn_index": 1,
+                "session_id": "dry-test-session",
+                "has_reset_marker": False,
+                "execution_status": body.execution_status,
+                "response_text": body.bot_response,
+            }
+        ]
+    conv_ctx = ctx.model_copy(update={"normalized_trace": conv_trace})
+    conv_res = evaluate_scoped_criteria(
+        scope="conversation",
+        context=conv_ctx,
+        profile=profile,
+        provider_available=provider_ok,
+    )
+    all_results = results + case_res + conv_res
+    if case_res or conv_res:
+        agg = aggregate_case_verdict(
+            [agg] if results else [],
+            conversation_results=conv_res,
+            case_results=case_res,
+        )
     return {
         "zero_network_verified": True,
+        "judge_mode": "offline_mock" if profile.judge_enabled else "disabled",
+        "judge_provider_available": provider_ok,
+        "judge_status_reason": judge_status_reason,
         "aggregate": agg,
-        "criteria_results": [r.model_dump(mode="json") for r in results],
+        "criteria_results": [r.model_dump(mode="json") for r in all_results],
     }
 
 
@@ -185,6 +237,7 @@ def post_evaluate_run(
     body: RunEvaluateIn,
     auth: Annotated[tuple[User, UserSession], Depends(get_current_auth)],
     db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> dict[str, Any]:
     user, _ = auth
     _ensure_run_owner(db, run_id, user.id)
@@ -200,7 +253,12 @@ def post_evaluate_run(
         force_re_evaluate=body.force_re_evaluate,
     )
     if body.execute_inline and job.status == "queued":
-        execute_evaluation_job_sync(db, evaluation_job_id=job.id, worker_id="api-inline-eval")
+        execute_evaluation_job_sync(
+            db,
+            evaluation_job_id=job.id,
+            worker_id="api-inline-eval",
+            artifact_root=settings.artifact_root,
+        )
         db.refresh(job)
     else:
         # Best-effort immediate Dramatiq relay; Outbox reconciler guarantees durability

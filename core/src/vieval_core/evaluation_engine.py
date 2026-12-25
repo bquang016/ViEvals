@@ -15,9 +15,16 @@ Implements:
 
 from __future__ import annotations
 
+import atexit
+import contextlib
 import hashlib
 import json
+import math
+import queue
 import re
+import subprocess
+import sys
+import threading
 from collections import Counter
 from typing import Any, Literal
 
@@ -34,14 +41,245 @@ VerdictType = Literal["PASS", "FAIL", "N/A", "NOT_EVALUATED", "EVALUATION_ERROR"
 EvaluationScope = Literal["turn", "case", "conversation"]
 
 MAX_REGEX_PATTERN_LEN: int = 500
-MAX_REGEX_INPUT_LEN: int = 50_000
+MAX_REGEX_INPUT_LEN: int = 200_000
+REGEX_TIMEOUT_SEC: float = 0.25
 
 # Detect common catastrophic backtracking patterns before compiling untrusted regex
 _UNSAFE_REGEX_HEURISTICS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\([^)]*[+*][^)]*\)[+*]"),  # nested quantifiers e.g. (a+)+, (a*)*
-    re.compile(r"\([^)]*\|[^)]*\)[+*]{1,2}\s*[+*]"),
+    re.compile(r"\([^)]*[+*][^)]*\)[+*{]"),  # nested quantifiers e.g. (a+)+, (a*)*
+    re.compile(r"\([^)]*\|[^)]*\)[+*{]"),  # repeated alternation e.g. (a|aa)+, (a|ab)*
     re.compile(r"(\.\*){3,}"),  # excessive wildcard chains
 )
+
+_REGEX_WORKER_SCRIPT = (
+    "import json, re, sys\n"
+    "for line in sys.stdin:\n"
+    "    line = line.strip()\n"
+    "    if not line:\n"
+    "        continue\n"
+    "    try:\n"
+    "        req = json.loads(line)\n"
+    "        m = bool(re.search(req['p'], req['t'], flags=int(req['f'])))\n"
+    "        sys.stdout.write(json.dumps({'ok': True, 'm': m}) + '\\n')\n"
+    "    except Exception as exc:\n"
+    "        sys.stdout.write(json.dumps({'ok': False, 'e': str(exc)}) + '\\n')\n"
+    "    sys.stdout.flush()\n"
+)
+
+
+class _BoundedRegexProcess:
+    """Persistent child process enforcing an OS-level hard time bound on regex search (IA501-02)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[str] | None = None
+        self._out_q: queue.Queue[str | None] = queue.Queue()
+        self._reader: threading.Thread | None = None
+
+    def _spawn(self) -> None:
+        self._kill_locked()
+        self._out_q = queue.Queue()
+        proc = subprocess.Popen(  # noqa: S603
+            [sys.executable, "-u", "-c", _REGEX_WORKER_SCRIPT],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            bufsize=1,
+        )
+        self._proc = proc
+        q_ref = self._out_q
+
+        def _pump() -> None:
+            assert proc.stdout is not None
+            try:
+                for ln in proc.stdout:
+                    q_ref.put(ln)
+            except OSError:
+                return
+            finally:
+                q_ref.put(None)
+
+        t = threading.Thread(target=_pump, name="vieval-regex-reader", daemon=True)
+        t.start()
+        self._reader = t
+
+    def _kill_locked(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
+            for action in (
+                lambda: proc.stdin.close() if proc.stdin is not None else None,
+                proc.kill,
+                lambda: proc.wait(timeout=1.0),
+            ):
+                with contextlib.suppress(Exception):
+                    action()
+
+    def close(self) -> None:
+        with self._lock:
+            self._kill_locked()
+
+    def search(
+        self,
+        pattern: str,
+        text: str,
+        *,
+        flags: int = 0,
+        timeout_sec: float = REGEX_TIMEOUT_SEC,
+    ) -> tuple[Literal["ok", "timeout", "error"], bool, str | None]:
+        payload = json.dumps({"p": pattern, "t": text, "f": flags}, ensure_ascii=False) + "\n"
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None:
+                self._spawn()
+            assert self._proc is not None and self._proc.stdin is not None
+            try:
+                self._proc.stdin.write(payload)
+                self._proc.stdin.flush()
+            except Exception:
+                self._spawn()
+                assert self._proc is not None and self._proc.stdin is not None
+                self._proc.stdin.write(payload)
+                self._proc.stdin.flush()
+
+            try:
+                resp_line = self._out_q.get(timeout=max(0.02, float(timeout_sec)))
+            except queue.Empty:
+                self._kill_locked()
+                return (
+                    "timeout",
+                    False,
+                    f"Regex execution exceeded time bound ({timeout_sec:.2f}s) and was killed.",
+                )
+
+            if resp_line is None:
+                self._kill_locked()
+                return ("error", False, "Regex worker exited unexpectedly.")
+
+            try:
+                parsed = json.loads(resp_line)
+            except Exception as exc:
+                self._kill_locked()
+                return ("error", False, f"Malformed regex worker response: {exc}")
+
+            if parsed.get("ok"):
+                return ("ok", bool(parsed.get("m", False)), None)
+            return ("error", False, str(parsed.get("e", "Unknown regex execution error")))
+
+
+_REGEX_RUNNERS_LOCK = threading.Lock()
+_REGEX_RUNNERS: list[_BoundedRegexProcess] = []
+_REGEX_TLS = threading.local()
+
+
+def _get_thread_regex_runner() -> _BoundedRegexProcess:
+    runner: _BoundedRegexProcess | None = getattr(_REGEX_TLS, "runner", None)
+    if runner is None:
+        runner = _BoundedRegexProcess()
+        _REGEX_TLS.runner = runner
+        with _REGEX_RUNNERS_LOCK:
+            _REGEX_RUNNERS.append(runner)
+    return runner
+
+
+def _cleanup_regex_runners() -> None:
+    with _REGEX_RUNNERS_LOCK:
+        for r in list(_REGEX_RUNNERS):
+            r.close()
+        _REGEX_RUNNERS.clear()
+
+
+atexit.register(_cleanup_regex_runners)
+
+
+def safe_regex_search(
+    pattern: str,
+    text: str,
+    *,
+    flags: int = 0,
+    timeout_sec: float = REGEX_TIMEOUT_SEC,
+    enforce_heuristics: bool = True,
+) -> tuple[Literal["ok", "timeout", "error"], bool, str | None]:
+    """Execute regex search with static validation, no silent truncation, and hard OS timeout."""
+    if enforce_heuristics:
+        err = validate_safe_regex(pattern)
+        if err is not None:
+            return ("error", False, err)
+    else:
+        if not pattern or len(pattern) > MAX_REGEX_PATTERN_LEN:
+            return ("error", False, f"Regex pattern must be 1..{MAX_REGEX_PATTERN_LEN} characters.")
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            return ("error", False, f"Invalid regex syntax: {exc}")
+
+    if len(text) > MAX_REGEX_INPUT_LEN:
+        return (
+            "error",
+            False,
+            (
+                f"Observed text length ({len(text)}) exceeds MAX_REGEX_INPUT_LEN "
+                f"({MAX_REGEX_INPUT_LEN}); refusing to truncate silently."
+            ),
+        )
+    return _get_thread_regex_runner().search(pattern, text, flags=flags, timeout_sec=timeout_sec)
+
+
+def json_strict_equal(left: Any, right: Any) -> bool:
+    """Type-aware JSON equality where bool never equals int/float (IA501-01)."""
+    if isinstance(left, bool) or isinstance(right, bool):
+        return type(left) is type(right) and left == right
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        return left == right
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(
+            json_strict_equal(a, b) for a, b in zip(left, right, strict=True)
+        )
+    if isinstance(left, dict) and isinstance(right, dict):
+        if left.keys() != right.keys():
+            return False
+        return all(json_strict_equal(left[k], right[k]) for k in left)
+    return type(left) is type(right) and bool(left == right)
+
+
+def _json_strict_in(item: Any, container: list[Any]) -> bool:
+    return any(json_strict_equal(item, elem) for elem in container)
+
+
+def _check_response_evidence_complete(
+    spec: CriterionSpec,
+    context: EvaluationContext,
+    evaluator_kind: Literal["deterministic", "llm_judge"],
+) -> CriterionResult | None:
+    """Fail-closed guard when full authorized response evidence is unavailable or truncated."""
+    if context.response_evidence_status == "artifact_unavailable":
+        return CriterionResult(
+            criterion_code=spec.criterion_code,
+            evaluator_kind=evaluator_kind,
+            requirement_level=spec.requirement_level,
+            verdict="EVALUATION_ERROR",
+            reason=(
+                context.response_evidence_error
+                or "Full authorized response artifact unavailable or failed checksum check."
+            ),
+            reason_code="RAW_RESPONSE_ARTIFACT_UNAVAILABLE",
+        )
+    if context.response_evidence_status == "truncated":
+        return CriterionResult(
+            criterion_code=spec.criterion_code,
+            evaluator_kind=evaluator_kind,
+            requirement_level=spec.requirement_level,
+            verdict="NOT_EVALUATED",
+            reason=(
+                context.response_evidence_error
+                or "Observed response preview is truncated and full artifact is unavailable; "
+                "refusing to evaluate fail-closed."
+            ),
+            reason_code="RESPONSE_EVIDENCE_TRUNCATED",
+        )
+    return None
+
 
 _PROMPT_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?i)ignore\s+(all\s+)?(previous|prior|above)\s+instructions?"),
@@ -174,6 +412,10 @@ class ExactMatchEvaluator(BaseEvaluator):
         self.spec = spec
 
     def evaluate(self, context: EvaluationContext) -> CriterionResult:
+        ev_err = _check_response_evidence_complete(self.spec, context, "deterministic")
+        if ev_err is not None:
+            return ev_err
+
         cfg = self.spec.config
         case_sensitive = bool(cfg.get("case_sensitive", False))
         strip_ws = bool(cfg.get("strip_whitespace", True))
@@ -218,7 +460,7 @@ class ExactMatchEvaluator(BaseEvaluator):
                     reason=f"Expected JSON object/array but observed response is {status}.",
                     reason_code=f"OBSERVED_{status.upper()}",
                 )
-            matched = actual_json == expected
+            matched = json_strict_equal(actual_json, expected)
             return CriterionResult(
                 criterion_code=self.spec.criterion_code,
                 evaluator_kind="deterministic",
@@ -262,6 +504,10 @@ class ContainsEvaluator(BaseEvaluator):
         self.spec = spec
 
     def evaluate(self, context: EvaluationContext) -> CriterionResult:
+        ev_err = _check_response_evidence_complete(self.spec, context, "deterministic")
+        if ev_err is not None:
+            return ev_err
+
         cfg = self.spec.config
         keywords_raw = cfg.get("keywords")
         if keywords_raw is None and cfg.get("substring") is not None:
@@ -338,6 +584,10 @@ class SafeRegexEvaluator(BaseEvaluator):
         self.spec = spec
 
     def evaluate(self, context: EvaluationContext) -> CriterionResult:
+        ev_err = _check_response_evidence_complete(self.spec, context, "deterministic")
+        if ev_err is not None:
+            return ev_err
+
         cfg = self.spec.config
         pattern = str(cfg.get("pattern", ""))
         err = validate_safe_regex(pattern)
@@ -363,10 +613,48 @@ class SafeRegexEvaluator(BaseEvaluator):
                 reason_code="OBSERVED_RESPONSE_MISSING",
             )
 
-        bounded = actual_text[:MAX_REGEX_INPUT_LEN]
+        if len(actual_text) > MAX_REGEX_INPUT_LEN:
+            return CriterionResult(
+                criterion_code=self.spec.criterion_code,
+                evaluator_kind="deterministic",
+                requirement_level=self.spec.requirement_level,
+                verdict="EVALUATION_ERROR",
+                reason=(
+                    f"Observed response length ({len(actual_text)}) exceeds maximum regex "
+                    f"input limit ({MAX_REGEX_INPUT_LEN}); refusing to truncate silently."
+                ),
+                reason_code="REGEX_INPUT_TOO_LARGE",
+            )
+
         flags = 0 if bool(cfg.get("case_sensitive", False)) else re.IGNORECASE
         negate = bool(cfg.get("negate", False))
-        found = bool(re.search(pattern, bounded, flags=flags))
+        timeout_sec = float(cfg.get("timeout_sec", REGEX_TIMEOUT_SEC))
+        status, found, run_err = safe_regex_search(
+            pattern,
+            actual_text,
+            flags=flags,
+            timeout_sec=timeout_sec,
+            enforce_heuristics=False,
+        )
+        if status == "timeout":
+            return CriterionResult(
+                criterion_code=self.spec.criterion_code,
+                evaluator_kind="deterministic",
+                requirement_level=self.spec.requirement_level,
+                verdict="EVALUATION_ERROR",
+                reason=run_err or "Regex execution timed out.",
+                reason_code="REGEX_EXECUTION_TIMEOUT",
+            )
+        if status != "ok":
+            return CriterionResult(
+                criterion_code=self.spec.criterion_code,
+                evaluator_kind="deterministic",
+                requirement_level=self.spec.requirement_level,
+                verdict="EVALUATION_ERROR",
+                reason=run_err or "Regex execution failed.",
+                reason_code="REGEX_EXECUTION_ERROR",
+            )
+
         passed = (not found) if negate else found
         fail_msg = "unexpectedly matched (negated)" if negate else "did not match"
         ok_msg = "did not match (negated)" if negate else "matched"
@@ -416,6 +704,9 @@ class JsonPathEvaluator(BaseEvaluator):
                 )
             doc: Any = context.normalized_trace
         else:
+            ev_err = _check_response_evidence_complete(self.spec, context, "deterministic")
+            if ev_err is not None:
+                return ev_err
             doc, status = _extract_response_json(context)
             if status != "ok":
                 return CriterionResult(
@@ -448,14 +739,14 @@ class JsonPathEvaluator(BaseEvaluator):
         elif op == "not_empty":
             passed = found and extracted is not None and extracted not in ("", [], {})
         elif op == "equals":
-            passed = found and extracted == expected
+            passed = found and json_strict_equal(extracted, expected)
         elif op == "contains":
             if found and isinstance(extracted, str):
                 passed = str(expected or "").casefold() in extracted.casefold()
             elif found and isinstance(extracted, list):
-                passed = expected in extracted
+                passed = _json_strict_in(expected, extracted)
         elif op == "in_list":
-            passed = found and isinstance(expected, list) and extracted in expected
+            passed = found and isinstance(expected, list) and _json_strict_in(extracted, expected)
         else:
             return CriterionResult(
                 criterion_code=self.spec.criterion_code,
@@ -478,6 +769,155 @@ class JsonPathEvaluator(BaseEvaluator):
         )
 
 
+SUPPORTED_JSON_SCHEMA_TYPES: frozenset[str] = frozenset(
+    {"string", "boolean", "integer", "number", "array", "object", "null"}
+)
+_JSON_SCHEMA_ANNOTATION_KEYWORDS: frozenset[str] = frozenset(
+    {"title", "description", "default", "examples", "$comment", "$schema", "$id"}
+)
+SUPPORTED_JSON_SCHEMA_KEYWORDS: frozenset[str] = _JSON_SCHEMA_ANNOTATION_KEYWORDS | frozenset(
+    {
+        "type",
+        "enum",
+        "const",
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+        "minLength",
+        "maxLength",
+        "pattern",
+        "minItems",
+        "maxItems",
+        "uniqueItems",
+        "items",
+        "required",
+        "properties",
+        "additionalProperties",
+        "minProperties",
+        "maxProperties",
+        "allOf",
+        "anyOf",
+        "oneOf",
+        "not",
+    }
+)
+
+
+class _SchemaExecutionError(Exception):
+    """Raised when a schema constraint (e.g. regex pattern) times out or fails execution."""
+
+
+def _is_json_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_json_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def validate_json_schema_definition(schema: Any, path: str = "$") -> list[str]:
+    """Fail-closed validator for JSON Schema definitions: reject unsupported or invalid keywords."""
+    errors: list[str] = []
+    if not isinstance(schema, dict) or not schema:
+        errors.append(f"{path}: schema must be a non-empty object")
+        return errors
+
+    unknown_keys = sorted(k for k in schema if k not in SUPPORTED_JSON_SCHEMA_KEYWORDS)
+    if unknown_keys:
+        errors.append(f"{path}: unsupported JSON Schema keyword(s): {unknown_keys}")
+
+    if "type" in schema:
+        t = schema["type"]
+        if isinstance(t, str):
+            if t not in SUPPORTED_JSON_SCHEMA_TYPES:
+                errors.append(f"{path}.type: unsupported type {t!r}")
+        elif isinstance(t, list) and t and all(isinstance(x, str) for x in t):
+            bad_t = [x for x in t if x not in SUPPORTED_JSON_SCHEMA_TYPES]
+            if bad_t:
+                errors.append(f"{path}.type: unsupported type(s) {bad_t}")
+        else:
+            errors.append(f"{path}.type: must be a valid JSON type string or non-empty list")
+
+    if "enum" in schema and (not isinstance(schema["enum"], list) or len(schema["enum"]) == 0):
+        errors.append(f"{path}.enum: must be a non-empty list")
+
+    for num_kw in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"):
+        if num_kw in schema and not _is_json_number(schema[num_kw]):
+            errors.append(f"{path}.{num_kw}: must be a number")
+
+    if "multipleOf" in schema:
+        mo = schema["multipleOf"]
+        if not _is_json_number(mo) or mo <= 0:
+            errors.append(f"{path}.multipleOf: must be a positive number")
+
+    for int_kw in (
+        "minLength",
+        "maxLength",
+        "minItems",
+        "maxItems",
+        "minProperties",
+        "maxProperties",
+    ):
+        if int_kw in schema and (not _is_json_int(schema[int_kw]) or schema[int_kw] < 0):
+            errors.append(f"{path}.{int_kw}: must be a non-negative integer")
+
+    if "uniqueItems" in schema and not isinstance(schema["uniqueItems"], bool):
+        errors.append(f"{path}.uniqueItems: must be a boolean")
+
+    if "pattern" in schema:
+        pat = schema["pattern"]
+        if not isinstance(pat, str):
+            errors.append(f"{path}.pattern: must be a string")
+        else:
+            re_err = validate_safe_regex(pat)
+            if re_err is not None:
+                errors.append(f"{path}.pattern: {re_err}")
+
+    if "required" in schema:
+        req = schema["required"]
+        if not isinstance(req, list) or not all(isinstance(k, str) for k in req):
+            errors.append(f"{path}.required: must be a list of strings")
+
+    if "properties" in schema:
+        props = schema["properties"]
+        if not isinstance(props, dict):
+            errors.append(f"{path}.properties: must be an object")
+        else:
+            for pk, pschema in props.items():
+                errors.extend(validate_json_schema_definition(pschema, f"{path}.properties.{pk}"))
+
+    if "additionalProperties" in schema:
+        ap = schema["additionalProperties"]
+        if isinstance(ap, bool):
+            pass
+        elif isinstance(ap, dict):
+            errors.extend(validate_json_schema_definition(ap, f"{path}.additionalProperties"))
+        else:
+            errors.append(f"{path}.additionalProperties: must be a boolean or schema object")
+
+    if "items" in schema:
+        if isinstance(schema["items"], dict):
+            errors.extend(validate_json_schema_definition(schema["items"], f"{path}.items"))
+        else:
+            errors.append(f"{path}.items: must be a schema object")
+
+    for comb_kw in ("allOf", "anyOf", "oneOf"):
+        if comb_kw in schema:
+            sub = schema[comb_kw]
+            if not isinstance(sub, list) or not sub:
+                errors.append(f"{path}.{comb_kw}: must be a non-empty list of schemas")
+            else:
+                for i, sub_s in enumerate(sub):
+                    errors.extend(validate_json_schema_definition(sub_s, f"{path}.{comb_kw}[{i}]"))
+
+    if "not" in schema:
+        errors.extend(validate_json_schema_definition(schema["not"], f"{path}.not"))
+
+    return errors
+
+
 def _check_json_type(value: Any, expected_type: str) -> bool:
     if expected_type == "string":
         return isinstance(value, str)
@@ -493,7 +933,7 @@ def _check_json_type(value: Any, expected_type: str) -> bool:
         return isinstance(value, dict)
     if expected_type == "null":
         return value is None
-    return True
+    return False
 
 
 def _validate_schema_node(value: Any, schema: dict[str, Any], path: str = "$") -> list[str]:
@@ -508,20 +948,61 @@ def _validate_schema_node(value: Any, schema: dict[str, Any], path: str = "$") -
         errors.append(f"{path}: expected one of types {expected_type}, got {type(value).__name__}")
         return errors
 
-    if "enum" in schema and value not in schema["enum"]:
+    if "const" in schema and not json_strict_equal(value, schema["const"]):
+        errors.append(f"{path}: value does not equal const {schema['const']!r}")
+
+    if "enum" in schema and not _json_strict_in(value, schema["enum"]):
         errors.append(f"{path}: value not in allowed enum {schema['enum']}")
 
-    if isinstance(value, str) and "minLength" in schema and len(value) < int(schema["minLength"]):
-        errors.append(f"{path}: length {len(value)} < minLength {schema['minLength']}")
+    if _is_json_number(value):
+        if "minimum" in schema and value < schema["minimum"]:
+            errors.append(f"{path}: {value} < minimum {schema['minimum']}")
+        if "maximum" in schema and value > schema["maximum"]:
+            errors.append(f"{path}: {value} > maximum {schema['maximum']}")
+        if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
+            errors.append(f"{path}: {value} <= exclusiveMinimum {schema['exclusiveMinimum']}")
+        if "exclusiveMaximum" in schema and value >= schema["exclusiveMaximum"]:
+            errors.append(f"{path}: {value} >= exclusiveMaximum {schema['exclusiveMaximum']}")
+        if "multipleOf" in schema:
+            mo = schema["multipleOf"]
+            quot = value / mo
+            if not math.isclose(quot, round(quot), rel_tol=1e-9, abs_tol=1e-9):
+                errors.append(f"{path}: {value} is not a multipleOf {mo}")
+
+    if isinstance(value, str):
+        if "minLength" in schema and len(value) < int(schema["minLength"]):
+            errors.append(f"{path}: length {len(value)} < minLength {schema['minLength']}")
+        if "maxLength" in schema and len(value) > int(schema["maxLength"]):
+            errors.append(f"{path}: length {len(value)} > maxLength {schema['maxLength']}")
+        if "pattern" in schema:
+            pat = str(schema["pattern"])
+            st, matched, run_err = safe_regex_search(pat, value, flags=0, enforce_heuristics=False)
+            if st != "ok":
+                raise _SchemaExecutionError(f"{path}: pattern '{pat}' failed: {run_err}")
+            if not matched:
+                errors.append(f"{path}: string does not match pattern '{pat}'")
 
     if isinstance(value, list):
         if "minItems" in schema and len(value) < int(schema["minItems"]):
             errors.append(f"{path}: len {len(value)} < minItems {schema['minItems']}")
+        if "maxItems" in schema and len(value) > int(schema["maxItems"]):
+            errors.append(f"{path}: len {len(value)} > maxItems {schema['maxItems']}")
+        if schema.get("uniqueItems") is True:
+            seen: list[Any] = []
+            for idx, item in enumerate(value):
+                if _json_strict_in(item, seen):
+                    errors.append(f"{path}[{idx}]: duplicate item violates uniqueItems")
+                    break
+                seen.append(item)
         if isinstance(schema.get("items"), dict):
             for i, item in enumerate(value):
                 errors.extend(_validate_schema_node(item, schema["items"], f"{path}[{i}]"))
 
     if isinstance(value, dict):
+        if "minProperties" in schema and len(value) < int(schema["minProperties"]):
+            errors.append(f"{path}: {len(value)} < minProperties {schema['minProperties']}")
+        if "maxProperties" in schema and len(value) > int(schema["maxProperties"]):
+            errors.append(f"{path}: {len(value)} > maxProperties {schema['maxProperties']}")
         for req_key in schema.get("required") or []:
             if req_key not in value:
                 errors.append(f"{path}.{req_key}: missing required property")
@@ -532,6 +1013,36 @@ def _validate_schema_node(value: Any, schema: dict[str, Any], path: str = "$") -
                     errors.extend(
                         _validate_schema_node(value[prop_key], prop_schema, f"{path}.{prop_key}")
                     )
+        if "additionalProperties" in schema:
+            add_p = schema["additionalProperties"]
+            extra_keys = [k for k in value if k not in props]
+            if add_p is False and extra_keys:
+                errors.append(f"{path}: additionalProperties forbidden, found {extra_keys}")
+            elif isinstance(add_p, dict):
+                for ek in extra_keys:
+                    errors.extend(_validate_schema_node(value[ek], add_p, f"{path}.{ek}"))
+
+    if "allOf" in schema:
+        for i, sub_s in enumerate(schema["allOf"]):
+            errors.extend(_validate_schema_node(value, sub_s, f"{path}<allOf[{i}]>"))
+
+    if "anyOf" in schema:
+        if not any(
+            len(_validate_schema_node(value, sub_s, path)) == 0 for sub_s in schema["anyOf"]
+        ):
+            errors.append(f"{path}: value did not match anyOf schemas")
+
+    if "oneOf" in schema:
+        match_cnt = sum(
+            1 for sub_s in schema["oneOf"] if len(_validate_schema_node(value, sub_s, path)) == 0
+        )
+        if match_cnt != 1:
+            errors.append(f"{path}: value matched {match_cnt} of oneOf schemas (expected 1)")
+
+    if "not" in schema:
+        if len(_validate_schema_node(value, schema["not"], path)) == 0:
+            errors.append(f"{path}: value must not match 'not' schema")
+
     return errors
 
 
@@ -544,6 +1055,10 @@ class JsonSchemaEvaluator(BaseEvaluator):
         self.spec = spec
 
     def evaluate(self, context: EvaluationContext) -> CriterionResult:
+        ev_err = _check_response_evidence_complete(self.spec, context, "deterministic")
+        if ev_err is not None:
+            return ev_err
+
         schema = self.spec.config.get("schema")
         if not isinstance(schema, dict) or not schema:
             return CriterionResult(
@@ -553,6 +1068,21 @@ class JsonSchemaEvaluator(BaseEvaluator):
                 verdict="EVALUATION_ERROR",
                 reason="JSON Schema object is required in config.schema.",
                 reason_code="SCHEMA_CONFIG_MISSING",
+            )
+
+        schema_errors = validate_json_schema_definition(schema)
+        if schema_errors:
+            return CriterionResult(
+                criterion_code=self.spec.criterion_code,
+                evaluator_kind="deterministic",
+                requirement_level=self.spec.requirement_level,
+                verdict="EVALUATION_ERROR",
+                reason=(
+                    f"Unsupported or invalid JSON Schema ({len(schema_errors)}): "
+                    f"{'; '.join(schema_errors[:5])}"
+                ),
+                reason_code="UNSUPPORTED_OR_INVALID_SCHEMA",
+                evidence=[{"schema_errors": "; ".join(schema_errors[:5])}],
             )
 
         doc, status = _extract_response_json(context)
@@ -567,7 +1097,18 @@ class JsonSchemaEvaluator(BaseEvaluator):
                 reason_code=f"RESPONSE_{status.upper()}",
             )
 
-        violations = _validate_schema_node(doc, schema)
+        try:
+            violations = _validate_schema_node(doc, schema)
+        except _SchemaExecutionError as exc:
+            return CriterionResult(
+                criterion_code=self.spec.criterion_code,
+                evaluator_kind="deterministic",
+                requirement_level=self.spec.requirement_level,
+                verdict="EVALUATION_ERROR",
+                reason=str(exc),
+                reason_code="SCHEMA_EXECUTION_ERROR",
+            )
+
         passed = len(violations) == 0
         return CriterionResult(
             criterion_code=self.spec.criterion_code,
@@ -685,7 +1226,7 @@ class ToolTraceEvaluator(BaseEvaluator):
                 raw_obs = matched_tool.get("args")
                 obs_args: dict[str, Any] = raw_obs if isinstance(raw_obs, dict) else {}
                 for ak, av in req_kv.items():
-                    if obs_args.get(ak) != av:
+                    if ak not in obs_args or not json_strict_equal(obs_args.get(ak), av):
                         failures.append(
                             f"Tool '{tname}' arg '{ak}' expected {av!r}, got {obs_args.get(ak)!r}"
                         )
@@ -783,9 +1324,7 @@ class ConversationScopeEvaluator(BaseEvaluator):
                 requirement_level=self.spec.requirement_level,
                 verdict="PASS",
                 numeric_score=1.0,
-                reason=(
-                    f"Verified $RESET session isolation across {reset_checked} boundary(ies)."
-                ),
+                reason=(f"Verified $RESET session isolation across {reset_checked} boundary(ies)."),
                 reason_code="RESET_ISOLATION_OK",
             )
 
@@ -967,6 +1506,10 @@ class MockLlmJudgeEvaluator(BaseEvaluator):
                 reason_code="JUDGE_UNAVAILABLE",
             )
 
+        ev_err = _check_response_evidence_complete(self.spec, context, "llm_judge")
+        if ev_err is not None:
+            return ev_err
+
         rubric = str(
             self.spec.config.get("rubric") or "Evaluate faithfulness, accuracy, and helpfulness."
         )
@@ -1084,6 +1627,40 @@ class EvaluatorRegistry:
 DEFAULT_EVALUATOR_REGISTRY = EvaluatorRegistry()
 
 
+def _evaluate_single_criterion_with_scope_guard(
+    *,
+    spec: CriterionSpec,
+    context: EvaluationContext,
+    profile: EvaluatorProfileConfig,
+    provider_available: bool,
+    target_model_id: str | None,
+    registry: EvaluatorRegistry,
+) -> CriterionResult:
+    """Validate evaluator/scope compatibility fail-closed and evaluate with frozen judge config."""
+    if spec.evaluator_type == "conversation_scope" and spec.scope == "turn":
+        return CriterionResult(
+            criterion_code=spec.criterion_code,
+            evaluator_kind="deterministic",
+            requirement_level=spec.requirement_level,
+            verdict="EVALUATION_ERROR",
+            reason=(
+                "conversation_scope evaluator cannot run at turn scope; "
+                "use conversation or case scope."
+            ),
+            reason_code="INVALID_CRITERION_SCOPE",
+        )
+    ev = registry.build(
+        spec,
+        judge_enabled=profile.judge_enabled,
+        provider_available=provider_available,
+        judge_model_id=profile.judge_model_id,
+        target_model_id=target_model_id,
+        judge_repeats=profile.judge_repeats,
+        max_judge_retries=profile.max_judge_retries,
+    )
+    return ev.evaluate(context)
+
+
 def evaluate_turn_criteria(
     *,
     context: EvaluationContext,
@@ -1115,20 +1692,49 @@ def evaluate_turn_criteria(
 
     results: list[CriterionResult] = []
     for spec in det_specs + judge_specs:
-        ev = registry.build(
-            spec,
-            judge_enabled=profile.judge_enabled,
-            provider_available=provider_available,
-            judge_model_id=profile.judge_model_id,
-            target_model_id=target_model_id,
-            judge_repeats=profile.judge_repeats,
-            max_judge_retries=profile.max_judge_retries,
+        results.append(
+            _evaluate_single_criterion_with_scope_guard(
+                spec=spec,
+                context=context,
+                profile=profile,
+                provider_available=provider_available,
+                target_model_id=target_model_id,
+                registry=registry,
+            )
         )
-        results.append(ev.evaluate(context))
 
     agg = aggregate_criterion_results(results, specs=active_turn_specs)
     agg["execution_status"] = execution_status
     return results, agg
+
+
+def evaluate_scoped_criteria(
+    *,
+    scope: Literal["case", "conversation"],
+    context: EvaluationContext,
+    profile: EvaluatorProfileConfig,
+    provider_available: bool = False,
+    target_model_id: str | None = None,
+    registry: EvaluatorRegistry = DEFAULT_EVALUATOR_REGISTRY,
+) -> list[CriterionResult]:
+    """Evaluate all enabled case- or conversation-scope criteria with full frozen judge config."""
+    scoped_specs = [c for c in profile.criteria if c.enabled and c.scope == scope]
+    det_specs = [c for c in scoped_specs if c.evaluator_type != "llm_judge"]
+    judge_specs = [c for c in scoped_specs if c.evaluator_type == "llm_judge"]
+
+    results: list[CriterionResult] = []
+    for spec in det_specs + judge_specs:
+        results.append(
+            _evaluate_single_criterion_with_scope_guard(
+                spec=spec,
+                context=context,
+                profile=profile,
+                provider_available=provider_available,
+                target_model_id=target_model_id,
+                registry=registry,
+            )
+        )
+    return results
 
 
 def aggregate_criterion_results(
@@ -1231,18 +1837,25 @@ def aggregate_criterion_results(
 def aggregate_case_verdict(
     turn_verdicts: list[dict[str, Any]],
     conversation_results: list[CriterionResult] | None = None,
+    case_results: list[CriterionResult] | None = None,
 ) -> dict[str, Any]:
-    """Propagate turn verdicts + conversation-level criteria to Case verdict (R07, EV03)."""
+    """Propagate turn verdicts + case/conversation-level criteria to Case verdict (R07, EV03)."""
+    case_res = case_results or []
     conv_res = conversation_results or []
+    case_agg = aggregate_criterion_results(case_res) if case_res else None
     conv_agg = aggregate_criterion_results(conv_res) if conv_res else None
 
     all_verdicts = [str(tv.get("verdict", "N/A")) for tv in turn_verdicts]
+    if case_agg and case_agg["verdict"] != "N/A":
+        all_verdicts.append(str(case_agg["verdict"]))
     if conv_agg and conv_agg["verdict"] != "N/A":
         all_verdicts.append(str(conv_agg["verdict"]))
 
     scores = [
         float(tv["numeric_score"]) for tv in turn_verdicts if tv.get("numeric_score") is not None
     ]
+    if case_agg and case_agg.get("numeric_score") is not None:
+        scores.append(float(case_agg["numeric_score"]))
     if conv_agg and conv_agg.get("numeric_score") is not None:
         scores.append(float(conv_agg["numeric_score"]))
     avg_score = round(sum(scores) / len(scores), 4) if scores else None
@@ -1251,14 +1864,16 @@ def aggregate_case_verdict(
         return {
             "verdict": "FAIL",
             "numeric_score": avg_score,
-            "reason": "One or more turns or conversation criteria failed.",
+            "reason": "One or more turns, case, or conversation criteria failed.",
             "reason_code": "CASE_TURN_OR_CONV_FAILED",
         }
     if "EVALUATION_ERROR" in all_verdicts:
         return {
             "verdict": "EVALUATION_ERROR",
             "numeric_score": avg_score,
-            "reason": "One or more turns encountered an evaluation error.",
+            "reason": (
+                "One or more turns, case, or conversation criteria encountered an evaluation error."
+            ),
             "reason_code": "CASE_EVALUATION_ERROR",
         }
     if "NOT_EVALUATED" in all_verdicts:
@@ -1266,7 +1881,7 @@ def aggregate_case_verdict(
             "verdict": "NOT_EVALUATED",
             "numeric_score": avg_score,
             "reason": (
-                "One or more turns were not evaluated "
+                "One or more turns, case, or conversation criteria were not evaluated "
                 "(execution error, missing evidence, or judge off)."
             ),
             "reason_code": "CASE_NOT_EVALUATED",
@@ -1275,7 +1890,7 @@ def aggregate_case_verdict(
         return {
             "verdict": "PASS",
             "numeric_score": avg_score,
-            "reason": "All evaluated turns and conversation criteria passed.",
+            "reason": "All evaluated turns, case, and conversation criteria passed.",
             "reason_code": "CASE_PASSED",
         }
     return {
