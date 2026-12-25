@@ -1222,13 +1222,17 @@ export function RunsView({
                 </SemanticBadge>
                 <SemanticBadge variant="outline" tone="neutral">
                   {runEvaluationsQuery.data?.has_evaluation && runEvaluationsQuery.data.latest_job
-                    ? runEvaluationsQuery.data.latest_job.judge_enabled
+                    ? runEvaluationsQuery.data.latest_job.judge_mode === "live_authorized"
                       ? isVi
-                        ? "Đã chấm điểm · Judge Mock"
-                        : "Evaluated · Mock Judge"
-                      : isVi
-                        ? "Đã chấm điểm · Judge tắt"
-                        : "Evaluated · Judge OFF"
+                        ? "Đã chấm điểm · Judge Live"
+                        : "Evaluated · Live Judge"
+                      : runEvaluationsQuery.data.latest_job.judge_enabled
+                        ? isVi
+                          ? "Đã chấm điểm · Judge Mock"
+                          : "Evaluated · Mock Judge"
+                        : isVi
+                          ? "Đã chấm điểm · Judge tắt"
+                          : "Evaluated · Judge OFF"
                     : isVi
                       ? "Chưa chấm điểm · Judge tắt"
                       : "Not Evaluated · Judge OFF"}

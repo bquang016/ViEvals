@@ -8,16 +8,18 @@ handling, bounded retries, terminal run & evidence snapshot consistency).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from vieval_backend.config import get_settings
+from vieval_backend.config import Settings, get_settings
 from vieval_backend.errors import AppError
 from vieval_backend.models import (
     ArtifactRef,
@@ -41,6 +43,9 @@ from vieval_core.capabilities import AdapterCapabilities
 from vieval_core.evaluation_engine import (
     LIVE_JUDGE_LOCKED_P5,
     EvaluatorProfileConfig,
+    JudgeBudgetPolicy,
+    JudgeBudgetTracker,
+    JudgeMode,
     aggregate_case_verdict,
     aggregate_run_summary,
     canonical_eval_hash,
@@ -48,6 +53,13 @@ from vieval_core.evaluation_engine import (
     evaluate_turn_criteria,
 )
 from vieval_core.interfaces import EvaluationContext
+from vieval_core.network_guard import NetworkPolicy
+from vieval_core.provider_adapters import (
+    DEFAULT_PROVIDER_BASE_URLS,
+    DynamicProviderClient,
+    ProviderType,
+)
+from vieval_core.secrets import AesGcmSecretStore, EncryptedSecretRecord, SecretStoreError
 
 logger = logging.getLogger("vieval_backend.evaluation")
 
@@ -327,6 +339,97 @@ def _resolve_turn_observed_response(
     return preview, "complete", None, "response_preview_complete", None
 
 
+def _extract_origin(url: str) -> str:
+    parsed = urlsplit(url.strip())
+    if not parsed.scheme or not parsed.netloc:
+        return ""
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+
+
+def _build_secret_store_from_settings(settings: Settings) -> AesGcmSecretStore | None:
+    if not settings.master_key:
+        return None
+    try:
+        return AesGcmSecretStore(
+            active_key_b64=settings.master_key,
+            active_key_version=settings.master_key_version,
+            legacy_keys_b64=settings.legacy_master_keys_map,
+            allowed_env_refs=settings.allowed_env_secret_refs_set,
+        )
+    except SecretStoreError:
+        return None
+
+
+def _decrypt_provider_api_key(
+    pp: ProviderProfile, secret_store: AesGcmSecretStore | None
+) -> tuple[str | None, str | None]:
+    """Resolve provider credential via SecretStore without logging plaintext (P5.1 R02)."""
+    if pp.secret_source == "none":  # noqa: S105
+        return None, "JUDGE_SECRET_NOT_CONFIGURED"
+    if secret_store is None:
+        return None, "JUDGE_SECRET_STORE_UNAVAILABLE"
+    try:
+        if pp.secret_source == "env_ref":  # noqa: S105
+            if not pp.secret_ref:
+                return None, "JUDGE_SECRET_REF_MISSING"
+            return secret_store.resolve_env_ref(pp.secret_ref), None
+        if pp.secret_source == "encrypted_db":  # noqa: S105
+            if not (pp.ciphertext_b64 and pp.nonce_b64 and pp.aad):
+                return None, "JUDGE_SECRET_RECORD_INCOMPLETE"
+            rec = EncryptedSecretRecord(
+                ciphertext_b64=pp.ciphertext_b64,
+                nonce_b64=pp.nonce_b64,
+                key_version=pp.key_version,
+                masked_preview=pp.masked_key_preview,
+            )
+            return secret_store.decrypt_secret(rec, aad=pp.aad), None
+    except SecretStoreError:
+        return None, "JUDGE_SECRET_DECRYPT_FAILED"
+    return None, "JUDGE_SECRET_SOURCE_UNSUPPORTED"
+
+
+def _validate_live_judge_gates(
+    *,
+    settings: Settings,
+    pp: ProviderProfile | None,
+    fee_warning_acknowledged: bool,
+    max_judge_requests: int | None,
+    secret_store: AesGcmSecretStore | None,
+    bypass_origin_for_mock_transport: bool = False,
+) -> tuple[bool, str | None, int, str | None, str | None]:
+    """Fail-closed 6-point gate for Live LLM-as-Judge opt-in (P5.1 R02-R03).
+
+    Returns (ok, error_code, http_status, effective_base_url, decrypted_api_key).
+    """
+    if not settings.allow_limited_live_judge:
+        return False, "LIVE_JUDGE_DISABLED_BY_POLICY", 403, None, None
+    if not fee_warning_acknowledged:
+        return False, "LIVE_JUDGE_FEE_ACK_REQUIRED", 400, None, None
+    if max_judge_requests is None or int(max_judge_requests) < 1:
+        return False, "LIVE_JUDGE_MAX_REQUESTS_REQUIRED", 400, None, None
+    if pp is None or not pp.is_enabled:
+        return False, "JUDGE_PROVIDER_DISABLED_OR_MISSING", 400, None, None
+
+    ptype = str(pp.provider_type)
+    default_url = {str(k): v for k, v in DEFAULT_PROVIDER_BASE_URLS.items()}.get(ptype, "")
+    eff_base_url = (pp.base_url or default_url or "").strip().rstrip("/")
+    if not eff_base_url:
+        return False, "LIVE_JUDGE_BASE_URL_MISSING", 400, None, None
+
+    if not bypass_origin_for_mock_transport:
+        origin = _extract_origin(eff_base_url)
+        allowed_origins = {_extract_origin(o) for o in settings.live_judge_allowed_origins_list}
+        allowed_origins.discard("")
+        if not origin or origin not in allowed_origins:
+            return False, "LIVE_JUDGE_ORIGIN_NOT_ALLOWED", 403, eff_base_url, None
+
+    api_key, sec_err = _decrypt_provider_api_key(pp, secret_store)
+    if sec_err is not None or not api_key:
+        return False, sec_err or "JUDGE_SECRET_UNAVAILABLE", 400, eff_base_url, None
+
+    return True, None, 200, eff_base_url, api_key
+
+
 def create_evaluation_job(
     db: Session,
     *,
@@ -335,9 +438,16 @@ def create_evaluation_job(
     evaluator_profile_id: str | None = None,
     inline_config: dict[str, Any] | None = None,
     judge_enabled: bool = False,
+    judge_mode: JudgeMode | None = None,
     judge_provider_profile_id: str | None = None,
     judge_model_id: str | None = None,
+    fee_warning_acknowledged: bool = False,
+    max_judge_requests: int | None = None,
+    max_judge_cost_usd: float | None = None,
+    max_output_tokens: int = 512,
     force_re_evaluate: bool = False,
+    settings: Settings | None = None,
+    secret_store: AesGcmSecretStore | None = None,
 ) -> tuple[EvaluationJob, bool]:
     """Create & enqueue a durable EvaluationJob via Outbox (terminal runs only, zero replay)."""
     run = _lock_row(db, Run, Run.id, run_id)
@@ -373,24 +483,65 @@ def create_evaluation_job(
             message="Either evaluator_profile_id or inline_config is required.",
         )
 
-    eff_judge = bool(judge_enabled)
+    raw_mode = judge_mode if judge_mode is not None else raw_cfg.get("judge_mode")
+    if raw_mode == "live":
+        eff_mode: JudgeMode = "live"
+        eff_judge = True
+    elif raw_mode == "mock" or (raw_mode in (None, "off") and bool(judge_enabled)):
+        eff_mode = "mock"
+        eff_judge = True
+    else:
+        eff_mode = "off"
+        eff_judge = False
+
     eff_provider = judge_provider_profile_id or raw_cfg.get("judge_provider_profile_id")
     eff_model = judge_model_id or raw_cfg.get("judge_model_id")
+    raw_budget = (
+        raw_cfg.get("judge_budget") if isinstance(raw_cfg.get("judge_budget"), dict) else {}
+    )
+    eff_fee_ack = bool(
+        fee_warning_acknowledged or raw_budget.get("fee_warning_acknowledged", False)
+    )
+    eff_max_req = (
+        max_judge_requests
+        if max_judge_requests is not None
+        else raw_budget.get("max_judge_requests")
+    )
+    eff_max_cost = (
+        max_judge_cost_usd
+        if max_judge_cost_usd is not None
+        else raw_budget.get("max_judge_cost_usd")
+    )
+    eff_max_tok = int(
+        max_output_tokens
+        if max_output_tokens is not None
+        else raw_budget.get("max_output_tokens", 512)
+    )
+    budget_policy = JudgeBudgetPolicy(
+        max_judge_requests=int(eff_max_req) if eff_max_req is not None else None,
+        max_output_tokens=eff_max_tok,
+        max_judge_cost_usd=float(eff_max_cost) if eff_max_cost is not None else None,
+        fee_warning_acknowledged=eff_fee_ack,
+    )
     merged_cfg = EvaluatorProfileConfig.model_validate(
         {
             **raw_cfg,
             "judge_enabled": eff_judge,
+            "judge_mode": eff_mode,
             "judge_provider_profile_id": eff_provider,
             "judge_model_id": eff_model,
+            "judge_budget": budget_policy.model_dump(mode="json"),
         }
     )
 
-    # Freeze provider/model governance snapshot at job creation time (IA501-04)
+    # Freeze provider/model governance snapshot at job creation time (IA501-04 / P5.1)
     init_provider_ok = False
     init_resolved_model: str | None = None
     init_authz_err: str | None = None
     provider_type: str | None = None
     provider_state_gen: int | None = None
+    provider_base_url: str | None = None
+    pp_snap: ProviderProfile | None = None
     if eff_judge:
         init_provider_ok, init_resolved_model, init_authz_err = _resolve_judge_provider_status(
             db,
@@ -403,11 +554,37 @@ def create_evaluation_job(
             if pp_snap is not None:
                 provider_type = pp_snap.provider_type
                 provider_state_gen = pp_snap.state_generation
+                provider_base_url = pp_snap.base_url
+
+    if eff_mode == "live":
+        if not init_provider_ok:
+            raise AppError(
+                status_code=403 if "ALLOWLIST" in (init_authz_err or "") else 400,
+                code=init_authz_err or "LIVE_JUDGE_PROVIDER_INVALID",
+                message=f"Live LLM-as-Judge denied: {init_authz_err or 'provider invalid'}.",
+            )
+        app_settings = settings or get_settings()
+        sec_store = secret_store or _build_secret_store_from_settings(app_settings)
+        live_ok, live_err, live_http, live_base_url, _live_key = _validate_live_judge_gates(
+            settings=app_settings,
+            pp=pp_snap,
+            fee_warning_acknowledged=budget_policy.fee_warning_acknowledged,
+            max_judge_requests=budget_policy.max_judge_requests,
+            secret_store=sec_store,
+        )
+        if not live_ok:
+            raise AppError(
+                status_code=live_http,
+                code=live_err or "LIVE_JUDGE_DENIED",
+                message=f"Live LLM-as-Judge opt-in blocked ({live_err}).",
+            )
+        provider_base_url = live_base_url
 
     evidence_snapshot_hash = _compute_run_evidence_snapshot_hash(db, run)
     judge_provider_snapshot = {
         "provider_profile_id": str(eff_provider) if eff_provider else None,
         "provider_type": provider_type,
+        "provider_base_url": provider_base_url,
         "provider_state_generation": provider_state_gen,
         "requested_model_id": str(eff_model) if eff_model else None,
         "resolved_model_id": init_resolved_model if init_provider_ok else None,
@@ -419,14 +596,20 @@ def create_evaluation_job(
         frozen_dict["judge_model_id"] = (
             init_resolved_model if init_provider_ok else (str(eff_model) if eff_model else None)
         )
+    frozen_mode_label = (
+        "live_authorized"
+        if eff_mode == "live"
+        else ("offline_mock" if eff_mode == "mock" else "disabled")
+    )
     frozen_dict["_frozen_metadata"] = {
         "evidence_snapshot_hash": evidence_snapshot_hash,
         "evaluator_profile_id": profile_row.id if profile_row else None,
         "evaluator_profile_version": (
             profile_row.version_number if profile_row else merged_cfg.profile_version
         ),
-        "judge_mode": "offline_mock" if eff_judge else "disabled",
-        "live_judge_locked": LIVE_JUDGE_LOCKED_P5,
+        "judge_mode": frozen_mode_label,
+        "judge_mode_raw": eff_mode,
+        "live_judge_locked": LIVE_JUDGE_LOCKED_P5 if eff_mode != "live" else False,
         "judge_provider_snapshot": judge_provider_snapshot,
     }
     cfg_hash = canonical_eval_hash(
@@ -504,6 +687,9 @@ def execute_evaluation_job_sync(
     lease_duration_sec: int = 90,
     max_attempts: int = 3,
     artifact_root: str | None = None,
+    settings: Settings | None = None,
+    secret_store: AesGcmSecretStore | None = None,
+    _live_judge_client_override: Any = None,
     _before_commit_hook: Any = None,
 ) -> dict[str, Any]:
     """Claim lease with CAS fencing, evaluate offline (0 replay), persist immutable evidence."""
@@ -564,14 +750,26 @@ def execute_evaluation_job_sync(
         target_caps = AdapterCapabilities.model_validate(target_snap.get("capabilities") or {})
         target_model_id = str(target_snap.get("config_non_secret", {}).get("model") or "") or None
 
-        # Fail-closed frozen judge governance enforcement (IA501-04 / IA502-02)
+        # Fail-closed frozen judge governance enforcement (IA501-04 / IA502-02 / P5.1 Live Opt-in)
         provider_ok = False
         resolved_model: str | None = None
         judge_authz_error: str | None = None
+        live_judge_caller: Any = None
+        budget_tracker: JudgeBudgetTracker | None = None
         judge_snap = (
             frozen_meta.get("judge_provider_snapshot")
             if isinstance(frozen_meta.get("judge_provider_snapshot"), dict)
             else None
+        )
+        eff_judge_mode: JudgeMode = (
+            profile.judge_mode
+            if profile.judge_mode in {"mock", "live"}
+            else ("mock" if profile.judge_enabled else "off")
+        )
+        judge_mode_label = (
+            "live_authorized"
+            if eff_judge_mode == "live"
+            else ("offline_mock" if eff_judge_mode == "mock" else "disabled")
         )
         if profile.judge_enabled:
             if judge_snap is None or judge_snap.get("creation_authz_ok") is not True:
@@ -597,6 +795,62 @@ def execute_evaluation_job_sync(
                         requested_model_id=str(frozen_model_id),
                         allow_default_fallback=False,
                     )
+                    if provider_ok and eff_judge_mode == "live":
+                        app_settings = settings or get_settings()
+                        sec_store = secret_store or _build_secret_store_from_settings(app_settings)
+                        pp_rt = db.get(ProviderProfile, str(frozen_provider_id))
+                        live_ok, live_err, _http_c, live_base_url, live_api_key = (
+                            _validate_live_judge_gates(
+                                settings=app_settings,
+                                pp=pp_rt,
+                                fee_warning_acknowledged=profile.judge_budget.fee_warning_acknowledged,
+                                max_judge_requests=profile.judge_budget.max_judge_requests,
+                                secret_store=sec_store,
+                                bypass_origin_for_mock_transport=(
+                                    _live_judge_client_override is not None
+                                ),
+                            )
+                        )
+                        if not live_ok or not live_base_url or pp_rt is None:
+                            provider_ok = False
+                            resolved_model = None
+                            judge_authz_error = live_err or "LIVE_JUDGE_RUNTIME_DENIED"
+                        else:
+                            budget_tracker = JudgeBudgetTracker(
+                                max_requests=profile.judge_budget.max_judge_requests,
+                                max_output_tokens=profile.judge_budget.max_output_tokens,
+                                max_cost_usd=profile.judge_budget.max_judge_cost_usd,
+                            )
+                            net_policy = NetworkPolicy(
+                                allow_external_cloud=True,
+                                allowed_origins=list(app_settings.allowed_local_origins_list),
+                            )
+                            p_type_rt: ProviderType = pp_rt.provider_type  # type: ignore[assignment]
+                            d_client = DynamicProviderClient(
+                                provider_type=p_type_rt,
+                                base_url=live_base_url,
+                                api_key=live_api_key,
+                                policy=net_policy,
+                                client=_live_judge_client_override,
+                            )
+
+                            def _call_live_judge(
+                                *,
+                                model_id: str,
+                                system_prompt: str,
+                                untrusted_payload: str,
+                                max_output_tokens: int,
+                            ) -> Any:
+                                return asyncio.run(
+                                    d_client.complete_structured_judge(
+                                        model_id=model_id,
+                                        system_prompt=system_prompt,
+                                        untrusted_payload=untrusted_payload,
+                                        max_output_tokens=max_output_tokens,
+                                    )
+                                )
+
+                            live_judge_caller = _call_live_judge
             profile.judge_model_id = resolved_model if provider_ok else None
 
         same_model = bool(
@@ -796,6 +1050,8 @@ def execute_evaluation_job_sync(
                     execution_status=te.status,
                     provider_available=provider_ok,
                     target_model_id=target_model_id,
+                    live_judge_caller=live_judge_caller,
+                    budget_tracker=budget_tracker,
                 )
                 turn_aggs.append(turn_agg)
 
@@ -819,7 +1075,7 @@ def execute_evaluation_job_sync(
                     "evidence_snapshot_hash": current_ev_hash,
                     "profile_version": profile.profile_version,
                     "judge_enabled": profile.judge_enabled,
-                    "judge_mode": "offline_mock" if profile.judge_enabled else "disabled",
+                    "judge_mode": judge_mode_label,
                     "judge_model_id": resolved_model
                     if (profile.judge_enabled and provider_ok)
                     else None,
@@ -893,7 +1149,7 @@ def execute_evaluation_job_sync(
                 "evidence_snapshot_hash": current_ev_hash,
                 "profile_version": profile.profile_version,
                 "judge_enabled": profile.judge_enabled,
-                "judge_mode": "offline_mock" if profile.judge_enabled else "disabled",
+                "judge_mode": judge_mode_label,
                 "judge_model_id": resolved_model
                 if (profile.judge_enabled and provider_ok)
                 else None,
@@ -946,6 +1202,8 @@ def execute_evaluation_job_sync(
                     profile=profile,
                     provider_available=provider_ok,
                     target_model_id=target_model_id,
+                    live_judge_caller=live_judge_caller,
+                    budget_tracker=budget_tracker,
                 )
                 for cr in case_results:
                     spec_obj = spec_by_code.get(cr.criterion_code)
@@ -1008,6 +1266,8 @@ def execute_evaluation_job_sync(
                     profile=profile,
                     provider_available=provider_ok,
                     target_model_id=target_model_id,
+                    live_judge_caller=live_judge_caller,
+                    budget_tracker=budget_tracker,
                 )
                 for cr in conv_results:
                     spec_obj = spec_by_code.get(cr.criterion_code)
@@ -1072,8 +1332,10 @@ def execute_evaluation_job_sync(
 
         run_summary = aggregate_run_summary(case_verdicts_for_run)
         run_summary["judge_enabled"] = profile.judge_enabled
-        run_summary["judge_mode"] = "offline_mock" if profile.judge_enabled else "disabled"
-        run_summary["live_judge_locked"] = LIVE_JUDGE_LOCKED_P5
+        run_summary["judge_mode"] = judge_mode_label
+        run_summary["live_judge_locked"] = (
+            LIVE_JUDGE_LOCKED_P5 if eff_judge_mode != "live" else False
+        )
         run_summary["judge_model_id"] = (
             resolved_model if (profile.judge_enabled and provider_ok) else None
         )
@@ -1089,6 +1351,8 @@ def execute_evaluation_job_sync(
         run_summary["creation_authz_ok"] = (
             bool(judge_snap.get("creation_authz_ok")) if isinstance(judge_snap, dict) else False
         )
+        if budget_tracker is not None:
+            run_summary["live_judge_usage"] = budget_tracker.to_summary()
         run_summary["chatbot_replayed"] = False
 
         if callable(_before_commit_hook):
@@ -1257,6 +1521,8 @@ def get_run_evaluation_overview(db: Session, *, run_id: str) -> dict[str, Any]:
             conv_by_case.setdefault(r.case_execution_id, []).append(item)
 
     def _ser_job(j: EvaluationJob) -> dict[str, Any]:
+        j_sum = json.loads(j.summary_json or "{}")
+        j_mode = j_sum.get("judge_mode") or ("offline_mock" if j.judge_enabled else "disabled")
         return {
             "id": j.id,
             "run_id": j.run_id,
@@ -1266,13 +1532,13 @@ def get_run_evaluation_overview(db: Session, *, run_id: str) -> dict[str, Any]:
             "status": j.status,
             "config_hash": j.config_hash,
             "judge_enabled": j.judge_enabled,
-            "judge_mode": "offline_mock" if j.judge_enabled else "disabled",
+            "judge_mode": j_mode,
             "judge_provider_profile_id": j.judge_provider_profile_id,
             "judge_model_id": j.judge_model_id,
             "same_model_disclosure": j.same_model_disclosure,
             "attempt_count": j.attempt_count,
             "lease_epoch": j.lease_epoch,
-            "summary": json.loads(j.summary_json or "{}"),
+            "summary": j_sum,
             "error_code": j.error_code,
             "error_message": j.error_message,
             "created_at": j.created_at.isoformat() if j.created_at else None,

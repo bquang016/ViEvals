@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     allowed_local_origins: str = ""  # Explicit authorized local/internal origins (P2.7, DR04-B)
     # Opt-in fail-closed gate for bounded live target runs (P4.3)
     allow_limited_live_execution: bool = False
+    # Opt-in fail-closed gate for bounded live LLM-as-Judge runs (P5.1, default False)
+    allow_limited_live_judge: bool = False
+    live_judge_allowed_origins: str = ""
 
     @property
     def allowed_origins_list(self) -> list[str]:
@@ -50,6 +53,12 @@ class Settings(BaseSettings):
     @property
     def allowed_local_origins_list(self) -> list[str]:
         return [o.strip().rstrip("/") for o in self.allowed_local_origins.split(",") if o.strip()]
+
+    @property
+    def live_judge_allowed_origins_list(self) -> list[str]:
+        return [
+            o.strip().rstrip("/") for o in self.live_judge_allowed_origins.split(",") if o.strip()
+        ]
 
     @property
     def allowed_env_secret_refs_set(self) -> frozenset[str]:

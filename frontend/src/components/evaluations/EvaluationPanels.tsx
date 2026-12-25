@@ -95,6 +95,14 @@ export interface RunEvaluationOverview {
       pass_rate?: number | null;
       judge_mode?: string;
       chatbot_replayed?: boolean;
+      live_judge_usage?: {
+        requests_used?: number;
+        max_requests?: number | null;
+        total_tokens?: number | null;
+        cost_classification?: string;
+        actual_cost_usd?: number | null;
+        budget_stopped?: boolean;
+      };
     };
   } | null;
   jobs: Array<{ id: string; evaluation_attempt_no: number; status: string; judge_enabled: boolean }>;
@@ -149,16 +157,44 @@ export function RunEvaluationSummaryBar({
           {job.status}
         </SemanticBadge>
         <span data-testid="eval-judge-disclosure">
-          <SemanticBadge variant="outline" tone={job.judge_enabled ? "running" : "neutral"}>
-            {job.judge_enabled
+          <SemanticBadge
+            variant="outline"
+            tone={
+              job.judge_mode === "live_authorized"
+                ? "uncertain"
+                : job.judge_enabled
+                  ? "running"
+                  : "neutral"
+            }
+          >
+            {job.judge_mode === "live_authorized"
               ? isVi
-                ? `Judge: Mock Offline (${job.judge_model_id || "không khả dụng"}) — 0 live calls`
-                : `Judge: Mock Offline (${job.judge_model_id || "unavailable"}) — 0 live calls`
-              : isVi
-                ? "Judge: Tắt (mặc định)"
-                : "Judge: OFF (default)"}
+                ? `Judge: Live (${job.judge_model_id || "không khả dụng"})`
+                : `Judge: Live (${job.judge_model_id || "unavailable"})`
+              : job.judge_enabled
+                ? isVi
+                  ? `Judge: Mock Offline (${job.judge_model_id || "không khả dụng"}) — 0 live calls`
+                  : `Judge: Mock Offline (${job.judge_model_id || "unavailable"}) — 0 live calls`
+                : isVi
+                  ? "Judge: Tắt (mặc định)"
+                  : "Judge: OFF (default)"}
           </SemanticBadge>
         </span>
+        {s.live_judge_usage && (
+          <span
+            data-testid="eval-live-usage-disclosure"
+            className="font-mono text-[11px] tabular-nums text-[var(--ve-text-muted)]"
+          >
+            {isVi ? "Gọi Judge:" : "Judge calls:"} {s.live_judge_usage.requests_used ?? 0}/
+            {s.live_judge_usage.max_requests ?? "?"} ·{" "}
+            {isVi ? "Tokens:" : "Tokens:"} {s.live_judge_usage.total_tokens ?? "unknown"} ·{" "}
+            {isVi ? "Chi phí:" : "Cost:"}{" "}
+            {s.live_judge_usage.cost_classification === "actual" &&
+            s.live_judge_usage.actual_cost_usd != null
+              ? `$${s.live_judge_usage.actual_cost_usd.toFixed(6)}`
+              : "unknown"}
+          </span>
+        )}
         {job.same_model_disclosure && (
           <SemanticBadge variant="soft" tone="uncertain">
             {isVi ? "Cùng model với target" : "Same model as target"}
@@ -368,7 +404,13 @@ export function EvaluationConfigModal({
   const queryClient = useQueryClient();
 
   const [profileName, setProfileName] = useState("Bộ tiêu chí đánh giá Hybrid");
-  const [judgeEnabled, setJudgeEnabled] = useState(false);
+  const [judgeMode, setJudgeMode] = useState<"off" | "mock" | "live">("off");
+  const [judgeProviderId, setJudgeProviderId] = useState("");
+  const [judgeModelId, setJudgeModelId] = useState("");
+  const [feeWarningAck, setFeeWarningAck] = useState(false);
+  const [maxJudgeRequests, setMaxJudgeRequests] = useState("3");
+  const [maxOutputTokens, setMaxOutputTokens] = useState("512");
+  const judgeEnabled = judgeMode !== "off";
   const [advancedJsonMode, setAdvancedJsonMode] = useState(false);
   const [criteria, setCriteria] = useState<CriterionSpecItem[]>([
     {
@@ -411,11 +453,60 @@ export function EvaluationConfigModal({
     enabled: open && Boolean(projectId),
   });
 
+  const providersQuery = useQuery({
+    queryKey: ["eval-modal-providers", projectId],
+    queryFn: () =>
+      apiFetch<
+        Array<{
+          id: string;
+          name: string;
+          provider_type: string;
+          is_enabled: boolean;
+          selected_model_id?: string | null;
+          discovered_models?: Array<{ model_id?: string; id?: string; judge_eligible?: boolean }>;
+        }>
+      >("/api/v1/providers"),
+    enabled: open && judgeMode !== "off",
+  });
+
+  const selectedProvider = (providersQuery.data ?? []).find((p) => p.id === judgeProviderId);
+  const eligibleModels = (selectedProvider?.discovered_models ?? [])
+    .filter((m) => m.judge_eligible === true)
+    .map((m) => String(m.model_id || m.id || "").trim())
+    .filter(Boolean);
+
   useEffect(() => {
     if (advancedJsonMode) {
-      setRawJson(JSON.stringify({ judge_enabled: judgeEnabled, criteria }, null, 2));
+      setRawJson(
+        JSON.stringify(
+          {
+            judge_enabled: judgeEnabled,
+            judge_mode: judgeMode,
+            judge_provider_profile_id: judgeProviderId || null,
+            judge_model_id: judgeModelId || null,
+            judge_budget: {
+              fee_warning_acknowledged: feeWarningAck,
+              max_judge_requests: maxJudgeRequests ? Number(maxJudgeRequests) : null,
+              max_output_tokens: Number(maxOutputTokens || "512"),
+            },
+            criteria,
+          },
+          null,
+          2,
+        ),
+      );
     }
-  }, [advancedJsonMode, judgeEnabled, criteria]);
+  }, [
+    advancedJsonMode,
+    judgeEnabled,
+    judgeMode,
+    judgeProviderId,
+    judgeModelId,
+    feeWarningAck,
+    maxJudgeRequests,
+    maxOutputTokens,
+    criteria,
+  ]);
 
   const buildPayloadConfig = (): Record<string, unknown> => {
     if (advancedJsonMode) {
@@ -425,6 +516,9 @@ export function EvaluationConfigModal({
     return {
       profile_name: profileName,
       judge_enabled: judgeEnabled,
+      judge_mode: judgeMode,
+      judge_provider_profile_id: judgeProviderId || null,
+      judge_model_id: judgeModelId || null,
       criteria,
     };
   };
@@ -451,11 +545,18 @@ export function EvaluationConfigModal({
   const evaluateRunMutation = useMutation({
     mutationFn: async () => {
       const cfg = buildPayloadConfig();
+      const parsedMaxReq = maxJudgeRequests.trim() ? Number(maxJudgeRequests) : null;
       return apiFetch(`/api/v1/runs/${runId}/evaluate`, {
         method: "POST",
         body: JSON.stringify({
           inline_config: cfg,
           judge_enabled: judgeEnabled,
+          judge_mode: judgeMode,
+          judge_provider_profile_id: judgeProviderId || null,
+          judge_model_id: judgeModelId || null,
+          fee_warning_acknowledged: judgeMode === "live" ? feeWarningAck : false,
+          max_judge_requests: judgeMode === "live" ? parsedMaxReq : null,
+          max_output_tokens: Number(maxOutputTokens || "512"),
           force_re_evaluate: true,
           execute_inline: true,
         }),
@@ -481,7 +582,7 @@ export function EvaluationConfigModal({
     const prof = profilesQuery.data?.evaluators.find((p) => p.id === profId);
     if (!prof) return;
     setProfileName(prof.name);
-    setJudgeEnabled(Boolean(prof.config?.judge_enabled));
+    setJudgeMode(prof.config?.judge_enabled ? "mock" : "off");
     if (Array.isArray(prof.config?.criteria)) {
       setCriteria(prof.config.criteria);
     }
@@ -547,34 +648,119 @@ export function EvaluationConfigModal({
           <Input value={profileName} onChange={(e) => setProfileName(e.target.value)} />
         </FormField>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-3 py-2">
-          <Checkbox
-            checked={judgeEnabled}
-            onChange={(e) => setJudgeEnabled(e.target.checked)}
-            label={
-              isVi
-                ? "Bật LLM-as-Judge (Tùy chọn — mặc định TẮT; chế độ offline mock không gọi cloud)"
-                : "Enable LLM-as-Judge (Optional — OFF by default; offline mock only)"
-            }
-          />
-          <Button
-            size="sm"
-            variant="secondary"
-            data-testid="toggle-eval-json-btn"
-            onClick={() => setAdvancedJsonMode((v) => !v)}
-          >
-            {advancedJsonMode ? (
-              <>
-                <SlidersHorizontal className="mr-1 h-3.5 w-3.5" />
-                {isVi ? "Chế độ No-code" : "No-code Form"}
-              </>
-            ) : (
-              <>
-                <Code2 className="mr-1 h-3.5 w-3.5" />
-                {isVi ? "JSON nâng cao" : "Advanced JSON"}
-              </>
-            )}
-          </Button>
+        <div className="space-y-2.5 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-[260px] flex-1">
+              <FormField label={isVi ? "Chế độ LLM-as-Judge (mặc định TẮT)" : "LLM-as-Judge Mode (OFF by default)"}>
+                <SelectMenu
+                  ariaLabel="LLM Judge mode"
+                  value={judgeMode}
+                  onChange={(val) => {
+                    const nextMode = val as "off" | "mock" | "live";
+                    setJudgeMode(nextMode);
+                    if (nextMode !== "live") setFeeWarningAck(false);
+                  }}
+                  options={[
+                    { value: "off", label: isVi ? "Tắt (mặc định — $0)" : "OFF (default — $0)" },
+                    { value: "mock", label: isVi ? "Mock Offline (0 live calls — $0)" : "Mock Offline (0 live calls — $0)" },
+                    { value: "live", label: isVi ? "Live LLM Judge (Opt-in, có phát sinh chi phí)" : "Live LLM Judge (Opt-in, may incur fees)" },
+                  ]}
+                />
+              </FormField>
+            </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              data-testid="toggle-eval-json-btn"
+              onClick={() => setAdvancedJsonMode((v) => !v)}
+            >
+              {advancedJsonMode ? (
+                <>
+                  <SlidersHorizontal className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  {isVi ? "Chế độ No-code" : "No-code Form"}
+                </>
+              ) : (
+                <>
+                  <Code2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  {isVi ? "JSON nâng cao" : "Advanced JSON"}
+                </>
+              )}
+            </Button>
+          </div>
+
+          {judgeMode !== "off" && (
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+              <FormField label={isVi ? "Provider Profile (đã cấp phép)" : "Provider Profile"}>
+                <SelectMenu
+                  ariaLabel="Judge provider profile"
+                  value={judgeProviderId}
+                  placeholder={isVi ? "Chọn Provider..." : "Select Provider..."}
+                  onChange={(val) => {
+                    setJudgeProviderId(val);
+                    const p = (providersQuery.data ?? []).find((x) => x.id === val);
+                    setJudgeModelId(p?.selected_model_id || "");
+                  }}
+                  options={(providersQuery.data ?? [])
+                    .filter((p) => p.is_enabled)
+                    .map((p) => ({ value: p.id, label: `${p.name} (${p.provider_type})` }))}
+                />
+              </FormField>
+              <FormField label={isVi ? "Model đã khám phá (chỉ chọn từ catalog)" : "Discovered Model (catalog only)"}>
+                <SelectMenu
+                  ariaLabel="Judge discovered model"
+                  value={judgeModelId}
+                  placeholder={
+                    eligibleModels.length > 0
+                      ? isVi
+                        ? "Chọn model..."
+                        : "Select model..."
+                      : isVi
+                        ? "Chưa có model judge_eligible"
+                        : "No judge_eligible models"
+                  }
+                  onChange={setJudgeModelId}
+                  options={eligibleModels.map((m) => ({ value: m, label: m }))}
+                />
+              </FormField>
+            </div>
+          )}
+
+          {judgeMode === "live" && (
+            <div
+              data-testid="live-judge-opt-in-panel"
+              className="space-y-2 rounded border border-[var(--ve-warning-border,var(--ve-border-default))] bg-[var(--ve-bg-elevated)] p-2.5 text-xs"
+            >
+              <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                <FormField label={isVi ? "Giới hạn số lượt gọi Live Judge (bắt buộc)" : "Max Live Judge Requests (required)"}>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={maxJudgeRequests}
+                    onChange={(e) => setMaxJudgeRequests(e.target.value)}
+                  />
+                </FormField>
+                <FormField label={isVi ? "Trần output tokens / lượt (64–2048)" : "Max Output Tokens / Call (64–2048)"}>
+                  <Input
+                    type="number"
+                    min={64}
+                    max={2048}
+                    value={maxOutputTokens}
+                    onChange={(e) => setMaxOutputTokens(e.target.value)}
+                  />
+                </FormField>
+              </div>
+              <Checkbox
+                checked={feeWarningAck}
+                onChange={(e) => setFeeWarningAck(e.target.checked)}
+                label={
+                  isVi
+                    ? "Tôi xác nhận bật Live LLM Judge có thể phát sinh chi phí và chấp nhận dừng ngay khi chạm trần giới hạn."
+                    : "I acknowledge Live LLM Judge may incur provider fees and stops when caps are reached."
+                }
+              />
+            </div>
+          )}
         </div>
 
         {advancedJsonMode ? (
@@ -722,7 +908,10 @@ export function EvaluationConfigModal({
               size="sm"
               variant="primary"
               data-testid="submit-evaluate-run-btn"
-              disabled={evaluateRunMutation.isPending}
+              disabled={
+                evaluateRunMutation.isPending ||
+                (judgeMode === "live" && (!feeWarningAck || !maxJudgeRequests.trim() || !judgeProviderId || !judgeModelId))
+              }
               onClick={() => evaluateRunMutation.mutate()}
             >
               <Play className="mr-1 h-3 w-3" />

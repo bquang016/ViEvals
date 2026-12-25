@@ -1013,3 +1013,218 @@ def test_ia502_03_commit_time_drift_and_expired_lease_exception_fencing(tmp_path
         # Status MUST remain 'running' (ready for reconciler), NOT overwritten to 'failed'!
         assert je_after is not None and je_after.status == "running"
         assert je_after.error_code is None
+
+
+def test_p51_live_judge_opt_in_negative_gates_and_mock_transport_budget_cap(tmp_path: Path) -> None:
+    """P51-AC02/AC03: default lock, fee ack, max_requests, origin, secret, and budget stop."""
+    import httpx
+
+    from vieval_backend.evaluation_service import create_evaluation_job, execute_evaluation_job_sync
+    from vieval_core.secrets import AesGcmSecretStore
+
+    client, hdrs, sf = _build_test_client(tmp_path)
+    master_key = base64.b64encode(os.urandom(32)).decode("ascii")
+    sec_store = AesGcmSecretStore(active_key_b64=master_key)
+    enc = sec_store.encrypt_secret("sk-synthetic-live-judge-test-key", aad="provider:pp-live")
+
+    with sf() as db:
+        pp_live = ProviderProfile(
+            id="pp-live",
+            owner_id="u-p5",
+            name="Authorized Gateway Judge",
+            provider_type="openai_compatible",
+            base_url="http://127.0.0.1:8199/v1",
+            is_enabled=True,
+            secret_source="encrypted_db",
+            ciphertext_b64=enc.ciphertext_b64,
+            nonce_b64=enc.nonce_b64,
+            key_version=enc.key_version,
+            aad="provider:pp-live",
+            masked_key_preview=enc.masked_preview,
+            selected_model_id="gemini-3.5-flash",
+            discovered_catalog_json=json.dumps(
+                [{"id": "gemini-3.5-flash", "judge_eligible": True}]
+            ),
+        )
+        db.add(pp_live)
+        db.add(
+            ProjectProviderAllowlist(
+                id="ppa-live",
+                project_id="p-p5",
+                provider_profile_id="pp-live",
+                allowed_model_ids_json=json.dumps(["gemini-3.5-flash"]),
+                created_by="u-p5",
+            )
+        )
+        db.commit()
+
+    live_cfg = {
+        "criteria": [
+            {
+                "criterion_code": "live_rubric",
+                "evaluator_type": "llm_judge",
+                "scope": "turn",
+                "requirement_level": "required",
+                "config": {"rubric": "Check Vietnamese accuracy and politeness"},
+            }
+        ]
+    }
+
+    # 1. Default policy (allow_limited_live_judge=False) -> 403 LIVE_JUDGE_DISABLED_BY_POLICY
+    r_locked = client.post(
+        "/api/v1/runs/run-p5/evaluate",
+        headers=hdrs,
+        json={
+            "inline_config": live_cfg,
+            "judge_enabled": True,
+            "judge_mode": "live",
+            "judge_provider_profile_id": "pp-live",
+            "judge_model_id": "gemini-3.5-flash",
+            "fee_warning_acknowledged": True,
+            "max_judge_requests": 2,
+        },
+    )
+    assert r_locked.status_code == 403
+    assert r_locked.json()["error"]["code"] == "LIVE_JUDGE_DISABLED_BY_POLICY"
+
+    # 2. Service-level negative gates with allow_limited_live_judge=True
+    live_settings = Settings(
+        database_url=f"sqlite+pysqlite:///{tmp_path / 'p5_api.db'}",
+        master_key=master_key,
+        artifact_root=str(tmp_path / "artifacts"),
+        allow_limited_live_judge=True,
+        allowed_local_origins="http://127.0.0.1:8199",
+        live_judge_allowed_origins="http://127.0.0.1:8199",
+    )
+    from vieval_backend.errors import AppError
+
+    with sf() as db:
+        # Missing fee ack -> LIVE_JUDGE_FEE_ACK_REQUIRED
+        try:
+            create_evaluation_job(
+                db,
+                run_id="run-p5",
+                user_id="u-p5",
+                inline_config=live_cfg,
+                judge_mode="live",
+                judge_provider_profile_id="pp-live",
+                judge_model_id="gemini-3.5-flash",
+                fee_warning_acknowledged=False,
+                max_judge_requests=2,
+                settings=live_settings,
+                secret_store=sec_store,
+            )
+            raise AssertionError("Expected LIVE_JUDGE_FEE_ACK_REQUIRED")
+        except AppError as exc:
+            assert exc.code == "LIVE_JUDGE_FEE_ACK_REQUIRED"
+
+        # Missing max_judge_requests -> LIVE_JUDGE_MAX_REQUESTS_REQUIRED
+        try:
+            create_evaluation_job(
+                db,
+                run_id="run-p5",
+                user_id="u-p5",
+                inline_config=live_cfg,
+                judge_mode="live",
+                judge_provider_profile_id="pp-live",
+                judge_model_id="gemini-3.5-flash",
+                fee_warning_acknowledged=True,
+                max_judge_requests=None,
+                settings=live_settings,
+                secret_store=sec_store,
+            )
+            raise AssertionError("Expected LIVE_JUDGE_MAX_REQUESTS_REQUIRED")
+        except AppError as exc:
+            assert exc.code == "LIVE_JUDGE_MAX_REQUESTS_REQUIRED"
+
+        # Disallowed origin -> LIVE_JUDGE_ORIGIN_NOT_ALLOWED
+        bad_origin_settings = Settings(
+            database_url=live_settings.database_url,
+            master_key=master_key,
+            allow_limited_live_judge=True,
+            live_judge_allowed_origins="https://other-origin.example.local",
+        )
+        try:
+            create_evaluation_job(
+                db,
+                run_id="run-p5",
+                user_id="u-p5",
+                inline_config=live_cfg,
+                judge_mode="live",
+                judge_provider_profile_id="pp-live",
+                judge_model_id="gemini-3.5-flash",
+                fee_warning_acknowledged=True,
+                max_judge_requests=2,
+                settings=bad_origin_settings,
+                secret_store=sec_store,
+            )
+            raise AssertionError("Expected LIVE_JUDGE_ORIGIN_NOT_ALLOWED")
+        except AppError as exc:
+            assert exc.code == "LIVE_JUDGE_ORIGIN_NOT_ALLOWED"
+
+        # 3. Valid opt-in with max_judge_requests=2 across 3 turns -> 2 live calls, 3rd stopped!
+        j_live, _ = create_evaluation_job(
+            db,
+            run_id="run-p5",
+            user_id="u-p5",
+            inline_config=live_cfg,
+            judge_mode="live",
+            judge_provider_profile_id="pp-live",
+            judge_model_id="gemini-3.5-flash",
+            fee_warning_acknowledged=True,
+            max_judge_requests=2,
+            max_output_tokens=256,
+            settings=live_settings,
+            secret_store=sec_store,
+        )
+
+        call_count = 0
+
+        def _mock_live_handler(request: httpx.Request) -> httpx.Response:
+            nonlocal call_count
+            call_count += 1
+            assert request.headers.get("Authorization") == "Bearer sk-synthetic-live-judge-test-key"
+            return httpx.Response(
+                200,
+                json={
+                    "model": "gemini-3.5-flash",
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": json.dumps(
+                                    {
+                                        "verdict": "PASS",
+                                        "score": 0.92,
+                                        "reason": "Structured live judge verified.",
+                                        "rule_refs": ["EV10"],
+                                        "evidence": [{"quote": "Quán Sen"}],
+                                    }
+                                ),
+                            }
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 120, "completion_tokens": 45, "total_tokens": 165},
+                },
+            )
+
+        mock_client = httpx.AsyncClient(transport=httpx.MockTransport(_mock_live_handler))
+        res_live = execute_evaluation_job_sync(
+            db,
+            evaluation_job_id=j_live.id,
+            worker_id="w-live-test",
+            settings=live_settings,
+            secret_store=sec_store,
+            _live_judge_client_override=mock_client,
+        )
+        assert res_live["status"] == "completed", res_live
+        assert call_count == 2, f"Hard cap max_judge_requests=2 violated: {call_count}"
+        summary = res_live["summary"]
+        assert summary["judge_mode"] == "live_authorized"
+        assert summary["live_judge_usage"]["requests_used"] == 2
+        assert summary["live_judge_usage"]["budget_stopped"] is True
+        assert summary["live_judge_usage"]["stop_reason"] == "JUDGE_BUDGET_CAP_REACHED"
+        assert summary["live_judge_usage"]["total_tokens"] == 330
+        assert summary["live_judge_usage"]["cost_classification"] == "unknown"
+        # Case 1 PASS; Case 2 turn 1 PASS, turn 2 stopped -> NOT_EVALUATED!
+        assert summary["pass_count"] == 1 and summary["not_evaluated_count"] == 1

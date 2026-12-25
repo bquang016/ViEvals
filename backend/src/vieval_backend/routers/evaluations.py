@@ -4,14 +4,20 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from vieval_backend.config import Settings
-from vieval_backend.deps import get_app_settings, get_current_auth, get_db, require_session_csrf
+from vieval_backend.deps import (
+    get_app_settings,
+    get_current_auth,
+    get_db,
+    get_secret_store,
+    require_session_csrf,
+)
 from vieval_backend.errors import AppError
 from vieval_backend.evaluation_service import (
     _resolve_judge_provider_status,
@@ -30,6 +36,7 @@ from vieval_core.evaluation_engine import (
     evaluate_turn_criteria,
 )
 from vieval_core.interfaces import EvaluationContext
+from vieval_core.secrets import AesGcmSecretStore
 
 logger = logging.getLogger("vieval_backend.evaluations")
 router = APIRouter(tags=["evaluations"])
@@ -61,8 +68,13 @@ class RunEvaluateIn(BaseModel):
     evaluator_profile_id: str | None = None
     inline_config: dict[str, Any] | None = None
     judge_enabled: bool = False
+    judge_mode: Literal["off", "mock", "live"] | None = None
     judge_provider_profile_id: str | None = None
     judge_model_id: str | None = None
+    fee_warning_acknowledged: bool = False
+    max_judge_requests: int | None = Field(default=None, ge=1, le=500)
+    max_judge_cost_usd: float | None = Field(default=None, gt=0.0, le=50.0)
+    max_output_tokens: int = Field(default=512, ge=64, le=2048)
     force_re_evaluate: bool = False
     execute_inline: bool = False
 
@@ -238,6 +250,7 @@ def post_evaluate_run(
     auth: Annotated[tuple[User, UserSession], Depends(get_current_auth)],
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_app_settings)],
+    secret_store: Annotated[AesGcmSecretStore, Depends(get_secret_store)],
 ) -> dict[str, Any]:
     user, _ = auth
     _ensure_run_owner(db, run_id, user.id)
@@ -248,9 +261,16 @@ def post_evaluate_run(
         evaluator_profile_id=body.evaluator_profile_id,
         inline_config=body.inline_config,
         judge_enabled=body.judge_enabled,
+        judge_mode=body.judge_mode,
         judge_provider_profile_id=body.judge_provider_profile_id,
         judge_model_id=body.judge_model_id,
+        fee_warning_acknowledged=body.fee_warning_acknowledged,
+        max_judge_requests=body.max_judge_requests,
+        max_judge_cost_usd=body.max_judge_cost_usd,
+        max_output_tokens=body.max_output_tokens,
         force_re_evaluate=body.force_re_evaluate,
+        settings=settings,
+        secret_store=secret_store,
     )
     if body.execute_inline and job.status == "queued":
         execute_evaluation_job_sync(
@@ -258,6 +278,8 @@ def post_evaluate_run(
             evaluation_job_id=job.id,
             worker_id="api-inline-eval",
             artifact_root=settings.artifact_root,
+            settings=settings,
+            secret_store=secret_store,
         )
         db.refresh(job)
     else:

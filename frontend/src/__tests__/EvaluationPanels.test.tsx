@@ -186,4 +186,38 @@ describe("Phase 5 EvaluationPanels UI (R11, R12, P5-AC06)", () => {
     expect(screen.getByTestId("scoped-criterion-case_final_contract")).toBeTruthy();
     expect(screen.getByTestId("scoped-criterion-reset_isolation")).toBeTruthy();
   });
+
+  it("renders Live Judge disclosure with calls, tokens, and explicit unknown cost (P51-AC04)", () => {
+    render(
+      <RunEvaluationSummaryBar
+        overview={{
+          ...SAMPLE_OVERVIEW,
+          latest_job: {
+            ...SAMPLE_OVERVIEW.latest_job!,
+            judge_enabled: true,
+            judge_mode: "live_authorized",
+            judge_model_id: "gemini-3.5-flash",
+            summary: {
+              ...SAMPLE_OVERVIEW.latest_job!.summary,
+              judge_mode: "live_authorized",
+              live_judge_usage: {
+                requests_used: 2,
+                max_requests: 3,
+                total_tokens: 410,
+                cost_classification: "unknown",
+                actual_cost_usd: null,
+                budget_stopped: false,
+              },
+            },
+          },
+        }}
+        locale="vi"
+      />,
+    );
+    expect(screen.getByTestId("eval-judge-disclosure").textContent).toContain("Judge: Live (gemini-3.5-flash)");
+    const usageTxt = screen.getByTestId("eval-live-usage-disclosure").textContent || "";
+    expect(usageTxt).toContain("2/3");
+    expect(usageTxt).toContain("410");
+    expect(usageTxt).toContain("unknown");
+  });
 });
