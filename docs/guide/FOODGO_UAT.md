@@ -44,6 +44,8 @@ Kiểm tra nhanh sức khỏe:
 - `http://127.0.0.1:8000/mock/traces` → danh sách trace gọi tool gần nhất.
 
 ### Bước 2.3 — Khởi động ViEvals Backend (`:8008`), Dramatiq Worker & Frontend (`:5178`)
+> **Hoặc chạy toàn bộ ViEvals qua Docker Compose (`:5178` / API `:8100`):** đặt các biến opt-in bên dưới trong file `.env.uat` cục bộ (gitignored, tách khỏi `.env` mặc định `$0` để không ảnh hưởng pytest) rồi chạy `docker compose --env-file .env --env-file .env.uat -f infrastructure\docker-compose.yml up -d --build`. `infrastructure\docker-compose.yml` giữ mặc định `false`/rỗng (`$0`).
+
 Thiết lập biến môi trường tối thiểu (chỉ bật `VIEVALS_ALLOW_LIMITED_LIVE_JUDGE=true` khi bạn chủ động muốn chạy Live Judge):
 ```powershell
 cd C:\Users\buida\VinsmartFuture\ViEvals

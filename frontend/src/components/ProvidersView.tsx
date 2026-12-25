@@ -38,6 +38,41 @@ export function ProvidersView() {
   const [feeModalOpen, setFeeModalOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const formatProviderActionError = (
+    status: string,
+    errorCode?: string | null,
+    errorMessage?: string | null,
+  ): string => {
+    if (status === "policy_blocked") {
+      if (errorCode === "LIVE_JUDGE_OPT_IN_REQUIRED") {
+        return `${errorCode}: ${t.providerPolicyOptInRequired}`;
+      }
+      if (errorCode === "PROVIDER_ORIGIN_NOT_ALLOWED") {
+        return `${errorCode}: ${t.providerPolicyOriginNotAllowed}`;
+      }
+      return `${errorCode ?? "PROVIDER_POLICY_BLOCKED"}: ${t.providerPolicySsrfBlocked}`;
+    }
+    if (status === "auth_failed") {
+      return `${errorCode ?? "AUTH_FAILED"}: ${t.providerAuthFailed}`;
+    }
+    if (status === "timeout") {
+      return `${errorCode ?? "TIMEOUT"}: ${t.providerTimeout}`;
+    }
+    if (status === "unreachable") {
+      return `${errorCode ?? "UNREACHABLE"}: ${t.providerUnreachable}`;
+    }
+    if (status === "rate_limited") {
+      return `${errorCode ?? "RATE_LIMITED"}: ${t.providerRateLimited}`;
+    }
+    if (status === "unsupported" || status === "empty" || status === "malformed_response") {
+      return `${errorCode ?? status.toUpperCase()}: ${t.providerUnsupportedOrEmpty}`;
+    }
+    if (status === "stale") {
+      return `${errorCode ?? "CATALOG_STALE"}: ${t.providerCatalogStaleHint}`;
+    }
+    return `${errorCode ?? status}: ${errorMessage ?? ""}`.trim();
+  };
+
   const [editName, setEditName] = useState("");
   const [editBaseUrl, setEditBaseUrl] = useState("");
   const [editDataCls, setEditDataCls] = useState<
@@ -135,7 +170,18 @@ export function ProvidersView() {
       if (error || !data) throw normalizeApiError(error);
       return data;
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
+      if (res.status === "ok") {
+        setErrorMsg(null);
+        const eligibleCount = (res.models ?? []).filter((m) => m.judge_eligible).length;
+        pushToast({
+          tone: "success",
+          title: t.providerDiscoverySuccess,
+          description: `${res.models?.length ?? 0} model(s) · ${eligibleCount} judge_eligible`,
+        });
+      } else {
+        setErrorMsg(formatProviderActionError(res.status, res.error_code, res.error_message));
+      }
       void queryClient.invalidateQueries({ queryKey: ["provider-models", selectedProviderId] });
       void queryClient.invalidateQueries({ queryKey: ["providers"] });
     },
@@ -254,8 +300,18 @@ export function ProvidersView() {
       if (error || !data) throw normalizeApiError(error);
       return data;
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
       setFeeModalOpen(false);
+      if (res.status === "healthy") {
+        setErrorMsg(null);
+        pushToast({
+          tone: "success",
+          title: t.providerHealthHealthy,
+          description: `${res.mode} · ${res.latency_ms}ms`,
+        });
+      } else {
+        setErrorMsg(formatProviderActionError(res.status, res.error_code, res.error_message));
+      }
       void queryClient.invalidateQueries({ queryKey: ["providers"] });
       void queryClient.invalidateQueries({ queryKey: ["provider-health", selectedProviderId] });
       void queryClient.invalidateQueries({ queryKey: ["provider-models", selectedProviderId] });
@@ -365,7 +421,10 @@ export function ProvidersView() {
             loading={providersQuery.isLoading}
             selectedRowId={selectedProviderId}
             getRowId={(r) => r.id}
-            onRowClick={(r) => setSelectedProviderId(r.id)}
+            onRowClick={(r) => {
+              setErrorMsg(null);
+              setSelectedProviderId(r.id);
+            }}
           />
         </div>
 
@@ -489,6 +548,11 @@ export function ProvidersView() {
                     <SemanticBadge tone="blocked">Stale — Refresh Required</SemanticBadge>
                   )}
                 </div>
+                {catalogQuery.data?.is_stale && (
+                  <p className="text-[11px] text-[var(--ve-text-muted)]">
+                    {t.providerCatalogStaleHint}
+                  </p>
+                )}
 
                 <SearchableCombobox
                   ariaLabel="Provider discovered models"
@@ -519,6 +583,7 @@ export function ProvidersView() {
                       >
                         <span className="font-mono">
                           {h.mode} · {h.verification_level} · {h.latency_ms}ms ({h.provenance})
+                          {h.error_code ? ` · ${h.error_code}` : ""}
                         </span>
                         <SemanticBadge tone={h.status === "healthy" ? "pass" : "fail"}>
                           {h.status}

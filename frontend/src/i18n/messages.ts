@@ -96,6 +96,26 @@ export const messages: Record<Locale, Record<string, string>> = {
     errorPrefix: "Lỗi",
     closeTab: "Đóng tab",
     mockCatalogNote: "Nguồn danh mục",
+    providerDiscoverySuccess: "Đã tải danh sách model thành công",
+    providerPolicyOptInRequired:
+      "Bị chặn bởi chính sách mặc định ($0): chế độ kết nối provider ngoài đang tắt. Hãy bật VIEVALS_ALLOW_LIMITED_LIVE_JUDGE=true và thêm đúng origin vào VIEVALS_LIVE_JUDGE_ALLOWED_ORIGINS trên backend/worker, sau đó khởi động lại dịch vụ (không cần đổi nhãn phân loại dữ liệu).",
+    providerPolicyOriginNotAllowed:
+      "Bị chặn bởi chính sách origin: Base URL này chưa có trong VIEVALS_LIVE_JUDGE_ALLOWED_ORIGINS hoặc VIEVALS_ALLOWED_LOCAL_ORIGINS. Hãy thêm đúng dạng scheme://host[:port] và khởi động lại backend/worker.",
+    providerPolicySsrfBlocked:
+      "Bị chặn bởi chính sách bảo mật SSRF/redirect: endpoint nội bộ bị cấm, địa chỉ metadata hoặc chuyển hướng HTTP không được phép.",
+    providerAuthFailed:
+      "Xác thực API Key thất bại (HTTP 401/403). Hãy kiểm tra hoặc cập nhật lại API Key trong mục chỉnh sửa hồ sơ provider.",
+    providerTimeout:
+      "Hết thời gian chờ kết nối đến endpoint provider. Hãy kiểm tra kết nối mạng hoặc thử làm mới lại.",
+    providerUnreachable:
+      "Không thể kết nối đến Base URL của provider. Hãy kiểm tra lại địa chỉ URL và trạng thái hoạt động của gateway.",
+    providerRateLimited:
+      "Provider đang giới hạn tần suất (HTTP 429). Vui lòng đợi một lát rồi thử làm mới lại.",
+    providerUnsupportedOrEmpty:
+      "Endpoint không hỗ trợ khám phá danh sách model hoặc trả về danh sách rỗng/không hợp lệ.",
+    providerCatalogStaleHint:
+      "Danh mục model đã cũ hoặc chưa được làm mới sau khi thay đổi cấu hình. Nhấn 'Làm mới danh sách Model' trước khi chọn model.",
+    providerHealthHealthy: "Kiểm tra kết nối thành công",
   },
   en: {
     appName: "ViEvals",
@@ -192,5 +212,25 @@ export const messages: Record<Locale, Record<string, string>> = {
     errorPrefix: "Error",
     closeTab: "Close tab",
     mockCatalogNote: "Catalog Provenance",
+    providerDiscoverySuccess: "Model catalog refreshed",
+    providerPolicyOptInRequired:
+      "Blocked by default $0 policy: external provider discovery is disabled. Enable VIEVALS_ALLOW_LIMITED_LIVE_JUDGE=true and add this exact origin to VIEVALS_LIVE_JUDGE_ALLOWED_ORIGINS on backend and worker, then restart services (changing data classification is not required).",
+    providerPolicyOriginNotAllowed:
+      "Blocked by origin allowlist: this Base URL is not in VIEVALS_LIVE_JUDGE_ALLOWED_ORIGINS or VIEVALS_ALLOWED_LOCAL_ORIGINS. Add the exact scheme://host[:port] origin and restart backend and worker.",
+    providerPolicySsrfBlocked:
+      "Blocked by SSRF/redirect policy: private metadata endpoints or HTTP redirects are not permitted.",
+    providerAuthFailed:
+      "API key authentication failed (HTTP 401/403). Check or replace the API key in provider profile settings.",
+    providerTimeout:
+      "Request timed out while contacting the provider endpoint. Check connectivity and retry.",
+    providerUnreachable:
+      "Unable to reach the provider Base URL. Verify the URL and gateway availability.",
+    providerRateLimited:
+      "Provider rate limit exceeded (HTTP 429). Wait a moment and retry.",
+    providerUnsupportedOrEmpty:
+      "Endpoint does not support model discovery or returned an empty/invalid model list.",
+    providerCatalogStaleHint:
+      "Model catalog is stale or unrefreshed after a configuration change. Click 'Refresh Models' before selecting a model.",
+    providerHealthHealthy: "Health check succeeded",
   },
 };

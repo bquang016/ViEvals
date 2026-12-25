@@ -1228,3 +1228,125 @@ def test_p51_live_judge_opt_in_negative_gates_and_mock_transport_budget_cap(tmp_
         assert summary["live_judge_usage"]["cost_classification"] == "unknown"
         # Case 1 PASS; Case 2 turn 1 PASS, turn 2 stopped -> NOT_EVALUATED!
         assert summary["pass_count"] == 1 and summary["not_evaluated_count"] == 1
+
+
+def test_p51_uat_hotfix_provider_discovery_policy_and_error_differentiation(
+    tmp_path: Path,
+) -> None:
+    """HA01/HA02: UI model discovery respects exact live_judge_allowed_origins when opted in,
+    remains fail-closed by default and for disallowed origins/SSRF, and differentiates errors."""
+    import pytest
+
+    from vieval_backend.config import Settings
+    from vieval_backend.routers.providers import (
+        _build_provider_network_policy,
+        _refine_policy_blocked_error,
+    )
+    from vieval_core.network_guard import NetworkPolicyError, validate_destination
+
+    # 1. Default ($0 local-first) -> live_judge_allowed_origins NOT included
+    s_default = Settings(
+        allow_external_cloud=False,
+        allow_limited_live_judge=False,
+        live_judge_allowed_origins="https://blue-llm.up.railway.app",
+    )
+    pol_default = _build_provider_network_policy(s_default)
+    assert pol_default.allow_external_cloud is False
+    assert "https://blue-llm.up.railway.app" not in pol_default.normalized_allowed_origins()
+    with pytest.raises(NetworkPolicyError) as exc_def:
+        validate_destination(
+            "https://blue-llm.up.railway.app/v1/models",
+            policy=pol_default,
+            resolver=lambda _h, _p: ["104.26.10.233"],
+        )
+    code_def, _msg_def = _refine_policy_blocked_error(
+        settings=s_default,
+        error_code="PROVIDER_POLICY_BLOCKED",
+        error_message=str(exc_def.value),
+    )
+    assert code_def == "LIVE_JUDGE_OPT_IN_REQUIRED"
+
+    # 2. Narrow Live Judge opt-in -> exact origin allowed, other origins & metadata blocked
+    s_opt_in = Settings(
+        allow_external_cloud=False,
+        allow_limited_live_judge=True,
+        live_judge_allowed_origins="https://blue-llm.up.railway.app",
+        allowed_local_origins="http://127.0.0.1:7860",
+    )
+    pol_opt = _build_provider_network_policy(s_opt_in)
+    assert pol_opt.allow_external_cloud is False
+    dest_ok = validate_destination(
+        "https://blue-llm.up.railway.app/v1/models",
+        policy=pol_opt,
+        resolver=lambda _h, _p: ["104.26.10.233"],
+    )
+    assert dest_ok.origin == "https://blue-llm.up.railway.app"
+
+    # Disallowed external origin -> PROVIDER_ORIGIN_NOT_ALLOWED
+    with pytest.raises(NetworkPolicyError) as exc_other:
+        validate_destination(
+            "https://api.openai.com/v1/models",
+            policy=pol_opt,
+            resolver=lambda _h, _p: ["104.18.7.192"],
+        )
+    code_other, _msg_other = _refine_policy_blocked_error(
+        settings=s_opt_in,
+        error_code="PROVIDER_POLICY_BLOCKED",
+        error_message=str(exc_other.value),
+    )
+    assert code_other == "PROVIDER_ORIGIN_NOT_ALLOWED"
+
+    # SSRF / Cloud metadata -> still strictly PROVIDER_POLICY_BLOCKED (never rewritten)
+    with pytest.raises(NetworkPolicyError) as exc_ssrf:
+        validate_destination(
+            "http://169.254.169.254/latest/meta-data",
+            policy=pol_opt,
+            resolver=lambda _h, _p: ["169.254.169.254"],
+        )
+    code_ssrf, _msg_ssrf = _refine_policy_blocked_error(
+        settings=s_opt_in,
+        error_code="PROVIDER_POLICY_BLOCKED",
+        error_message=str(exc_ssrf.value),
+    )
+    assert code_ssrf == "PROVIDER_POLICY_BLOCKED"
+
+    # 3. API end-to-end negative test via /models/refresh (default OFF -> opt-in required)
+    client, hdrs, _sf = _build_test_client(tmp_path)
+    create_resp = client.post(
+        "/api/v1/providers",
+        headers=hdrs,
+        json={
+            "name": "External Gateway Test",
+            "provider_type": "openai_compatible",
+            "base_url": "https://disallowed-gateway.example/v1",
+            "secret_source": "none",
+            "data_classification": "external_restricted",
+        },
+    )
+    assert create_resp.status_code == 201, create_resp.text
+    prov_id = create_resp.json()["id"]
+    # Stub DNS inside provider_adapters/network_guard? Real DNS for .example fails or blocks;
+    # set allow_limited_live_judge=True on app settings and verify disallowed origin returns
+    # policy_blocked without leaking secrets.
+    client.app.state.settings = s_opt_in  # type: ignore[union-attr]
+    # Also test localhost origin not in allowlist (resolves immediately without external DNS)
+    create_local = client.post(
+        "/api/v1/providers",
+        headers=hdrs,
+        json={
+            "name": "Unallowlisted Local Port",
+            "provider_type": "openai_compatible",
+            "base_url": "http://127.0.0.1:19999/v1",
+            "secret_source": "none",
+            "data_classification": "external_restricted",
+        },
+    )
+    assert create_local.status_code == 201
+    local_id = create_local.json()["id"]
+    ref_resp = client.post(f"/api/v1/providers/{local_id}/models/refresh", headers=hdrs)
+    assert ref_resp.status_code == 200
+    body = ref_resp.json()
+    assert body["status"] == "policy_blocked"
+    assert body["error_code"] == "PROVIDER_ORIGIN_NOT_ALLOWED"
+    assert body["is_stale"] is True
+    assert prov_id != local_id

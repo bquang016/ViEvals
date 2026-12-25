@@ -14,6 +14,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from vieval_backend.audit import record_audit_event
+from vieval_backend.config import Settings
 from vieval_backend.deps import (
     get_current_auth,
     get_db,
@@ -236,14 +237,57 @@ def _resolve_provider_api_key(prov: ProviderProfile, secret_store: AesGcmSecretS
     )
 
 
+def _build_provider_network_policy(settings: Settings) -> NetworkPolicy:
+    """Build fail-closed NetworkPolicy for provider discovery/health checks.
+
+    Always permits explicit local origins (`VIEVALS_ALLOWED_LOCAL_ORIGINS`).
+    Only adds exact user-authorized Live Judge origins (`VIEVALS_LIVE_JUDGE_ALLOWED_ORIGINS`)
+    when `VIEVALS_ALLOW_LIMITED_LIVE_JUDGE=true`. Never unlocks global external cloud.
+    """
+    allowed_origins: list[str] = list(settings.allowed_local_origins_list)
+    if settings.allow_limited_live_judge:
+        for origin in settings.live_judge_allowed_origins_list:
+            if origin not in allowed_origins:
+                allowed_origins.append(origin)
+    return NetworkPolicy(
+        allow_external_cloud=settings.allow_external_cloud,
+        allowed_origins=allowed_origins,
+    )
+
+
+def _refine_policy_blocked_error(
+    *,
+    settings: Settings,
+    error_code: str | None,
+    error_message: str | None,
+) -> tuple[str | None, str | None]:
+    """Differentiate opt-in disabled vs origin-not-allowlisted vs SSRF/redirect blocks."""
+    if error_code != "PROVIDER_POLICY_BLOCKED":
+        return error_code, error_message
+    msg = error_message or ""
+    if "local-first guard" not in msg:
+        return error_code, error_message
+    if not settings.allow_limited_live_judge and not settings.allow_external_cloud:
+        return (
+            "LIVE_JUDGE_OPT_IN_REQUIRED",
+            "Live provider discovery is disabled by default ($0 local-first policy). "
+            "Enable VIEVALS_ALLOW_LIMITED_LIVE_JUDGE=true and add this exact origin to "
+            "VIEVALS_LIVE_JUDGE_ALLOWED_ORIGINS (or VIEVALS_ALLOWED_LOCAL_ORIGINS for local "
+            "gateways), then restart backend and worker.",
+        )
+    return (
+        "PROVIDER_ORIGIN_NOT_ALLOWED",
+        "Provider origin is not in VIEVALS_LIVE_JUDGE_ALLOWED_ORIGINS or "
+        "VIEVALS_ALLOWED_LOCAL_ORIGINS. Add the exact scheme://host[:port] origin and restart "
+        "backend and worker.",
+    )
+
+
 def _build_provider_client(
     request: Request, prov: ProviderProfile, secret_store: AesGcmSecretStore
 ) -> DynamicProviderClient:
-    settings = request.app.state.settings
-    policy = NetworkPolicy(
-        allow_external_cloud=settings.allow_external_cloud,
-        allowed_origins=settings.allowed_local_origins_list,
-    )
+    settings: Settings = request.app.state.settings
+    policy = _build_provider_network_policy(settings)
     api_key = _resolve_provider_api_key(prov, secret_store)
     injected_client: httpx.AsyncClient | None = getattr(
         request.app.state, "provider_http_client", None
@@ -509,6 +553,15 @@ async def refresh_provider_models(
         raise
 
     result = await client.list_models()
+    if result.status == "policy_blocked":
+        refined_code, refined_msg = _refine_policy_blocked_error(
+            settings=request.app.state.settings,
+            error_code=result.error_code,
+            error_message=result.error_message,
+        )
+        result = result.model_copy(
+            update={"error_code": refined_code, "error_message": refined_msg}
+        )
     now = _next_monotonic_utc(start_catalog_refreshed_at)
 
     # Atomic conditional OCC update tied to state_generation, selected model, catalog & config
@@ -778,6 +831,15 @@ async def run_provider_health_check(
         selected_model_id=start_selected_model_id,
         fee_warning_acknowledged=payload.fee_warning_acknowledged,
     )
+    if outcome.status == "policy_blocked":
+        refined_code, refined_msg = _refine_policy_blocked_error(
+            settings=request.app.state.settings,
+            error_code=outcome.error_code,
+            error_message=outcome.error_message,
+        )
+        outcome = outcome.model_copy(
+            update={"error_code": refined_code, "error_message": refined_msg}
+        )
 
     if outcome.status == "fee_confirmation_required":
         raise AppError(
