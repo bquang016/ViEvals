@@ -137,8 +137,9 @@ def _resolve_judge_provider_status(
     project_id: str,
     provider_profile_id: str | None,
     requested_model_id: str | None,
+    allow_default_fallback: bool = True,
 ) -> tuple[bool, str | None, str | None]:
-    """Fail-closed provider governance (R04 / IA501-04): discovered + judge_eligible + allowlist."""
+    """Fail-closed provider governance (R04 / IA501-04 / IA502-02)."""
     if not provider_profile_id:
         return False, None, "JUDGE_PROVIDER_NOT_SELECTED"
 
@@ -177,7 +178,10 @@ def _resolve_judge_provider_status(
     if not discovered_eligible_ids:
         return False, None, "JUDGE_CATALOG_EMPTY_OR_NO_ELIGIBLE_MODELS"
 
-    chosen = (requested_model_id or pp.selected_model_id or "").strip() or None
+    if allow_default_fallback:
+        chosen = (requested_model_id or pp.selected_model_id or "").strip() or None
+    else:
+        chosen = (requested_model_id or "").strip() or None
     if not chosen:
         return False, None, "JUDGE_MODEL_NOT_SELECTED"
     if chosen not in discovered_eligible_ids:
@@ -188,34 +192,58 @@ def _resolve_judge_provider_status(
     except (json.JSONDecodeError, ValueError):
         return False, None, "JUDGE_ALLOWLIST_MALFORMED"
 
-    if (
-        isinstance(allowed_models_raw, list)
-        and len(allowed_models_raw) > 0
-        and chosen not in allowed_models_raw
+    if not isinstance(allowed_models_raw, list) or not all(
+        isinstance(x, str) and x.strip() for x in allowed_models_raw
     ):
+        return False, None, "JUDGE_ALLOWLIST_MALFORMED"
+
+    if len(allowed_models_raw) > 0 and chosen not in allowed_models_raw:
         return False, None, "JUDGE_MODEL_NOT_ALLOWLISTED"
 
     return True, chosen, None
 
 
-def _compute_run_evidence_snapshot_hash(db: Session, run: Run) -> str:
-    """Compute a deterministic fingerprint of the run's terminal observed & trace evidence."""
-    turns = list(
-        db.execute(
-            select(TurnExecution)
-            .where(TurnExecution.run_id == run.id)
-            .order_by(TurnExecution.case_execution_id.asc(), TurnExecution.turn_index.asc())
-        )
-        .scalars()
-        .all()
+def _is_lease_active(
+    job: EvaluationJob | None,
+    *,
+    worker_id: str,
+    claimed_epoch: int,
+    now: datetime,
+) -> bool:
+    """Strict CAS + expiry fencing check used on both commit and exception paths (IA502-03)."""
+    return (
+        job is not None
+        and job.status == "running"
+        and job.lease_epoch == claimed_epoch
+        and job.lease_owner == worker_id
+        and job.lease_expires_at is not None
+        and _as_utc(job.lease_expires_at) > now
     )
+
+
+def _compute_run_evidence_snapshot_hash(
+    db: Session, run: Run, *, lock_turns: bool = False
+) -> str:
+    """Compute a fresh deterministic fingerprint of the run's terminal observed & trace evidence."""
+    turn_stmt = (
+        select(TurnExecution)
+        .where(TurnExecution.run_id == run.id)
+        .order_by(TurnExecution.id.asc())
+        .execution_options(populate_existing=True)
+    )
+    if lock_turns and _is_postgres(db):
+        turn_stmt = turn_stmt.with_for_update()
+    turns = list(db.execute(turn_stmt).scalars().all())
+    turns.sort(key=lambda t: (t.case_execution_id, t.turn_index))
     traces = {
         tr.turn_execution_id: (tr.id, tr.status, tr.normalized_sha256)
         for tr in db.execute(
-            select(TurnTraceEvidence).where(
+            select(TurnTraceEvidence)
+            .where(
                 TurnTraceEvidence.run_id == run.id,
                 TurnTraceEvidence.is_current.is_(True),
             )
+            .execution_options(populate_existing=True)
         )
         .scalars()
         .all()
@@ -377,7 +405,20 @@ def create_evaluation_job(
                 provider_state_gen = pp_snap.state_generation
 
     evidence_snapshot_hash = _compute_run_evidence_snapshot_hash(db, run)
+    judge_provider_snapshot = {
+        "provider_profile_id": str(eff_provider) if eff_provider else None,
+        "provider_type": provider_type,
+        "provider_state_generation": provider_state_gen,
+        "requested_model_id": str(eff_model) if eff_model else None,
+        "resolved_model_id": init_resolved_model if init_provider_ok else None,
+        "creation_authz_ok": init_provider_ok,
+        "creation_authz_error": init_authz_err,
+    }
     frozen_dict = merged_cfg.model_dump(mode="json")
+    if eff_judge:
+        frozen_dict["judge_model_id"] = (
+            init_resolved_model if init_provider_ok else (str(eff_model) if eff_model else None)
+        )
     frozen_dict["_frozen_metadata"] = {
         "evidence_snapshot_hash": evidence_snapshot_hash,
         "evaluator_profile_id": profile_row.id if profile_row else None,
@@ -386,19 +427,16 @@ def create_evaluation_job(
         ),
         "judge_mode": "offline_mock" if eff_judge else "disabled",
         "live_judge_locked": LIVE_JUDGE_LOCKED_P5,
-        "judge_provider_snapshot": {
-            "provider_profile_id": str(eff_provider) if eff_provider else None,
-            "provider_type": provider_type,
-            "provider_state_generation": provider_state_gen,
-            "requested_model_id": str(eff_model) if eff_model else None,
-            "resolved_model_id": init_resolved_model,
-            "creation_authz_ok": init_provider_ok,
-            "creation_authz_error": init_authz_err,
-        },
+        "judge_provider_snapshot": judge_provider_snapshot,
     }
     cfg_hash = canonical_eval_hash(
         {
             "config": merged_cfg.model_dump(mode="json"),
+            "evaluator_profile_id": profile_row.id if profile_row else None,
+            "evaluator_profile_version": (
+                profile_row.version_number if profile_row else merged_cfg.profile_version
+            ),
+            "judge_provider_snapshot": judge_provider_snapshot if eff_judge else None,
             "evidence_snapshot_hash": evidence_snapshot_hash,
         }
     )
@@ -466,6 +504,7 @@ def execute_evaluation_job_sync(
     lease_duration_sec: int = 90,
     max_attempts: int = 3,
     artifact_root: str | None = None,
+    _before_commit_hook: Any = None,
 ) -> dict[str, Any]:
     """Claim lease with CAS fencing, evaluate offline (0 replay), persist immutable evidence."""
     job = _lock_row(db, EvaluationJob, EvaluationJob.id, evaluation_job_id)
@@ -525,17 +564,39 @@ def execute_evaluation_job_sync(
         target_caps = AdapterCapabilities.model_validate(target_snap.get("capabilities") or {})
         target_model_id = str(target_snap.get("config_non_secret", {}).get("model") or "") or None
 
-        # Fail-closed runtime provider authorization check (IA501-04)
+        # Fail-closed frozen judge governance enforcement (IA501-04 / IA502-02)
         provider_ok = False
         resolved_model: str | None = None
         judge_authz_error: str | None = None
+        judge_snap = (
+            frozen_meta.get("judge_provider_snapshot")
+            if isinstance(frozen_meta.get("judge_provider_snapshot"), dict)
+            else None
+        )
         if profile.judge_enabled:
-            provider_ok, resolved_model, judge_authz_error = _resolve_judge_provider_status(
-                db,
-                project_id=job.project_id,
-                provider_profile_id=profile.judge_provider_profile_id,
-                requested_model_id=profile.judge_model_id,
-            )
+            if judge_snap is None or judge_snap.get("creation_authz_ok") is not True:
+                provider_ok = False
+                resolved_model = None
+                judge_authz_error = (
+                    str(judge_snap.get("creation_authz_error"))
+                    if isinstance(judge_snap, dict) and judge_snap.get("creation_authz_error")
+                    else "JUDGE_CREATION_AUTHZ_DENIED"
+                )
+            else:
+                frozen_provider_id = judge_snap.get("provider_profile_id")
+                frozen_model_id = judge_snap.get("resolved_model_id")
+                if not frozen_provider_id or not frozen_model_id:
+                    provider_ok = False
+                    resolved_model = None
+                    judge_authz_error = "JUDGE_FROZEN_MODEL_MISSING"
+                else:
+                    provider_ok, resolved_model, judge_authz_error = _resolve_judge_provider_status(
+                        db,
+                        project_id=job.project_id,
+                        provider_profile_id=str(frozen_provider_id),
+                        requested_model_id=str(frozen_model_id),
+                        allow_default_fallback=False,
+                    )
             profile.judge_model_id = resolved_model if provider_ok else None
 
         same_model = bool(
@@ -1019,27 +1080,59 @@ def execute_evaluation_job_sync(
         run_summary["judge_authz_error"] = judge_authz_error
         run_summary["same_model_disclosure"] = same_model
         run_summary["evidence_snapshot_hash"] = current_ev_hash
+        run_summary["frozen_resolved_model_id"] = (
+            judge_snap.get("resolved_model_id") if isinstance(judge_snap, dict) else None
+        )
+        run_summary["frozen_provider_state_generation"] = (
+            judge_snap.get("provider_state_generation") if isinstance(judge_snap, dict) else None
+        )
+        run_summary["creation_authz_ok"] = (
+            bool(judge_snap.get("creation_authz_ok")) if isinstance(judge_snap, dict) else False
+        )
         run_summary["chatbot_replayed"] = False
 
-        # Re-lock job and verify CAS lease epoch + owner + non-expired before commit (IA501-05)
+        if callable(_before_commit_hook):
+            _before_commit_hook()
+
+        # Re-lock job, verify CAS + expiry, then lock Run/Turns for commit snapshot (IA502-03)
         job_commit = _lock_row(db, EvaluationJob, EvaluationJob.id, evaluation_job_id)
         commit_now = _utcnow()
-        lease_valid = (
-            job_commit is not None
-            and job_commit.status == "running"
-            and job_commit.lease_epoch == claimed_epoch
-            and job_commit.lease_owner == worker_id
-            and (
-                job_commit.lease_expires_at is None
-                or _as_utc(job_commit.lease_expires_at) >= commit_now
-            )
-        )
-        if not lease_valid or job_commit is None:
+        if not _is_lease_active(
+            job_commit, worker_id=worker_id, claimed_epoch=claimed_epoch, now=commit_now
+        ) or job_commit is None:
             db.rollback()
             return {
                 "status": "stale_lease_ignored",
                 "evaluation_job_id": evaluation_job_id,
                 "claimed_epoch": claimed_epoch,
+            }
+
+        run_commit = _lock_row(db, Run, Run.id, job_commit.run_id)
+        commit_ev_hash = (
+            _compute_run_evidence_snapshot_hash(db, run_commit, lock_turns=True)
+            if run_commit is not None
+            else None
+        )
+        if (
+            run_commit is None
+            or run_commit.status not in TERMINAL_RUN_STATUSES
+            or commit_ev_hash != current_ev_hash
+            or (expected_ev_hash and commit_ev_hash != expected_ev_hash)
+        ):
+            job_commit.status = "failed"
+            job_commit.lease_epoch += 1
+            job_commit.error_code = "EVIDENCE_SNAPSHOT_DRIFT"
+            job_commit.error_message = (
+                "Run evidence snapshot drifted before commit; refused to persist stale verdicts."
+            )
+            job_commit.lease_owner = None
+            job_commit.lease_expires_at = None
+            db.commit()
+            return {
+                "status": "evidence_snapshot_drift",
+                "evaluation_job_id": job_commit.id,
+                "evaluated_hash": current_ev_hash,
+                "commit_hash": commit_ev_hash,
             }
 
         # Idempotent guard: never duplicate EvaluationResult rows for the same job
@@ -1069,14 +1162,14 @@ def execute_evaluation_job_sync(
             "results_count": len(result_rows),
         }
     except Exception as exc:
-        # Rollback failed transaction BEFORE re-locking and recording error (IA501-05)
+        # Rollback failed txn BEFORE re-locking and verify active non-expired lease (IA502-03)
         db.rollback()
         job_err = _lock_row(db, EvaluationJob, EvaluationJob.id, evaluation_job_id)
         if (
-            job_err is not None
-            and job_err.status == "running"
-            and job_err.lease_epoch == claimed_epoch
-            and job_err.lease_owner == worker_id
+            _is_lease_active(
+                job_err, worker_id=worker_id, claimed_epoch=claimed_epoch, now=_utcnow()
+            )
+            and job_err is not None
         ):
             job_err.status = "failed"
             job_err.lease_epoch += 1

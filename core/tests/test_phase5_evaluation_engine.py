@@ -624,3 +624,95 @@ def test_ia501_03_case_conversation_scope_and_truncated_evidence_fail_closed() -
     assert r_art[0].verdict == "EVALUATION_ERROR"
     assert r_art[0].reason_code == "RAW_RESPONSE_ARTIFACT_UNAVAILABLE"
     assert a_art["verdict"] == "EVALUATION_ERROR"
+
+
+def test_ia502_01_json_schema_exact_multiple_of_integers_and_decimals() -> None:
+    """HAC01 / IA502-01: exact integer/Decimal multipleOf (2000000001 % 2 != 0 -> FAIL)."""
+    int_prof = EvaluatorProfileConfig(
+        criteria=[
+            CriterionSpec(
+                criterion_code="even_int",
+                evaluator_type="json_schema",
+                config={
+                    "schema": {
+                        "type": "object",
+                        "required": ["n"],
+                        "properties": {"n": {"type": "integer", "multipleOf": 2}},
+                    }
+                },
+            )
+        ]
+    )
+    # Direct audit repro: large odd integer 2000000001 MUST FAIL multipleOf 2!
+    for bad_n in (2000000001, -2000000001, 10**15 + 1, 3):
+        res, agg = evaluate_turn_criteria(
+            context=EvaluationContext(
+                case_id="ia502-01-odd", user_input="q", bot_response=json.dumps({"n": bad_n})
+            ),
+            profile=int_prof,
+        )
+        assert res[0].verdict == "FAIL" and agg["verdict"] == "FAIL", f"Expected FAIL for {bad_n}"
+        assert "multipleOf" in res[0].reason
+
+    # Divisible integers incl. zero & negative MUST PASS
+    for good_n in (0, 2, -4, 2000000000, -2000000000, 10**15 * 2):
+        res, agg = evaluate_turn_criteria(
+            context=EvaluationContext(
+                case_id="ia502-01-even", user_input="q", bot_response=json.dumps({"n": good_n})
+            ),
+            profile=int_prof,
+        )
+        assert res[0].verdict == "PASS" and agg["verdict"] == "PASS", f"Expected PASS for {good_n}"
+
+    # Decimal semantics: 0.3 / 0.1 == 3 (PASS), -0.6 / 0.2 == -3 (PASS), 0.35 / 0.1 (FAIL)
+    dec_prof = EvaluatorProfileConfig(
+        criteria=[
+            CriterionSpec(
+                criterion_code="dec_mult",
+                evaluator_type="json_schema",
+                config={
+                    "schema": {
+                        "type": "object",
+                        "required": ["x"],
+                        "properties": {"x": {"type": "number", "multipleOf": 0.1}},
+                    }
+                },
+            )
+        ]
+    )
+    for good_x in (0, 0.0, 0.3, -0.6, 12.5):
+        res, _ = evaluate_turn_criteria(
+            context=EvaluationContext(
+                case_id="ia502-01-dec-ok", user_input="q", bot_response=json.dumps({"x": good_x})
+            ),
+            profile=dec_prof,
+        )
+        assert res[0].verdict == "PASS", f"Expected PASS for {good_x}"
+
+    for bad_x in (0.35, -0.15, 1000000000.05):
+        res, _ = evaluate_turn_criteria(
+            context=EvaluationContext(
+                case_id="ia502-01-dec-bad", user_input="q", bot_response=json.dumps({"x": bad_x})
+            ),
+            profile=dec_prof,
+        )
+        assert res[0].verdict == "FAIL", f"Expected FAIL for {bad_x}"
+
+    # Malformed multipleOf configs (0, negative, bool, string, NaN/Inf) -> EVALUATION_ERROR
+    for bad_mo in (0, -2, True, "2", float("inf"), float("nan")):
+        bad_prof = EvaluatorProfileConfig(
+            criteria=[
+                CriterionSpec(
+                    criterion_code="bad_mo",
+                    evaluator_type="json_schema",
+                    config={"schema": {"type": "number", "multipleOf": bad_mo}},
+                )
+            ]
+        )
+        res, agg = evaluate_turn_criteria(
+            context=EvaluationContext(case_id="ia502-01-cfg", user_input="q", bot_response="4"),
+            profile=bad_prof,
+        )
+        assert res[0].verdict == "EVALUATION_ERROR"
+        assert res[0].reason_code == "UNSUPPORTED_OR_INVALID_SCHEMA"
+        assert agg["verdict"] == "EVALUATION_ERROR"

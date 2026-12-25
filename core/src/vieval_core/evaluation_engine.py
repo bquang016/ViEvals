@@ -26,6 +26,7 @@ import subprocess
 import sys
 import threading
 from collections import Counter
+from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -810,11 +811,31 @@ class _SchemaExecutionError(Exception):
 
 
 def _is_json_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
 
 
 def _is_json_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_exact_multiple_of(value: int | float, divisor: int | float) -> bool:
+    """Exact JSON numeric divisibility without float relative-tolerance false PASS (IA502-01)."""
+    if isinstance(value, bool) or isinstance(divisor, bool):
+        return False
+    if isinstance(value, int) and isinstance(divisor, int):
+        return divisor > 0 and (value % divisor) == 0
+    if not (math.isfinite(value) and math.isfinite(divisor)) or divisor <= 0:
+        return False
+    try:
+        d_val = Decimal(str(value))
+        d_div = Decimal(str(divisor))
+        return (d_val % d_div) == Decimal("0")
+    except (InvalidOperation, ZeroDivisionError):
+        return False
 
 
 def validate_json_schema_definition(schema: Any, path: str = "$") -> list[str]:
@@ -965,8 +986,7 @@ def _validate_schema_node(value: Any, schema: dict[str, Any], path: str = "$") -
             errors.append(f"{path}: {value} >= exclusiveMaximum {schema['exclusiveMaximum']}")
         if "multipleOf" in schema:
             mo = schema["multipleOf"]
-            quot = value / mo
-            if not math.isclose(quot, round(quot), rel_tol=1e-9, abs_tol=1e-9):
+            if not _is_exact_multiple_of(value, mo):
                 errors.append(f"{path}: {value} is not a multipleOf {mo}")
 
     if isinstance(value, str):

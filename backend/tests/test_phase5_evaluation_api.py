@@ -798,3 +798,218 @@ def test_ia501_05_terminal_run_guard_lease_fencing_and_reconciler_retries(tmp_pa
         res_term = execute_evaluation_job_sync(db, evaluation_job_id=job.id, worker_id="w4")
         assert res_term["status"] == "already_terminal"
         assert db.get(EvaluationJob, job.id).status == "failed"  # type: ignore[union-attr]
+
+
+def test_ia502_02_frozen_judge_model_no_silent_switch_and_idempotency(tmp_path: Path) -> None:
+    """HAC02 / IA502-02: frozen model A vs default switch B, creation denied stays denied, hash."""
+    from vieval_backend.evaluation_service import (
+        _resolve_judge_provider_status,
+        create_evaluation_job,
+        execute_evaluation_job_sync,
+    )
+    from vieval_backend.models import EvaluationResult
+
+    _client, _hdrs, sf = _build_test_client(tmp_path)
+    judge_cfg = {
+        "judge_enabled": True,
+        "criteria": [
+            {
+                "criterion_code": "j_helpful",
+                "evaluator_type": "llm_judge",
+                "scope": "turn",
+                "requirement_level": "required",
+                "config": {"rubric": "Helpful", "rubric_keywords": ["Quán Sen"]},
+            }
+        ],
+    }
+
+    with sf() as db:
+        # Provider has BOTH model-A (selected default) and model-B discovered & allowlisted
+        pp = db.get(ProviderProfile, "pp-p5")
+        allow = db.get(ProjectProviderAllowlist, "ppa-p5")
+        assert pp is not None and allow is not None
+        pp.selected_model_id = "model-A"
+        pp.discovered_catalog_json = json.dumps(
+            [
+                {"id": "model-A", "judge_eligible": True},
+                {"id": "model-B", "judge_eligible": True},
+            ]
+        )
+        allow.allowed_model_ids_json = json.dumps(["model-A", "model-B"])
+        db.commit()
+
+        # 1. Enqueue with default model (model-A) — judge_model_id=None
+        j1, reused1 = create_evaluation_job(
+            db,
+            run_id="run-p5",
+            user_id="u-p5",
+            inline_config=judge_cfg,
+            judge_enabled=True,
+            judge_provider_profile_id="pp-p5",
+            judge_model_id=None,
+        )
+        assert not reused1 and j1.judge_model_id == "model-A"
+
+        # Change provider default selected_model_id to model-B BEFORE worker runs j1!
+        pp.selected_model_id = "model-B"
+        pp.state_generation += 1
+        db.commit()
+
+        # Execute j1 -> MUST use frozen model-A (NEVER silent switch to model-B!)
+        r1 = execute_evaluation_job_sync(db, evaluation_job_id=j1.id, worker_id="w-h02-1")
+        assert r1["status"] == "completed"
+        assert r1["summary"]["judge_model_id"] == "model-A"
+        assert r1["summary"]["frozen_resolved_model_id"] == "model-A"
+
+        # 2. Enqueue again with same inline_config (judge_model_id=None) now that default is model-B
+        #    MUST NOT reuse j1 because effective model & state_generation changed!
+        j2, reused2 = create_evaluation_job(
+            db,
+            run_id="run-p5",
+            user_id="u-p5",
+            inline_config=judge_cfg,
+            judge_enabled=True,
+            judge_provider_profile_id="pp-p5",
+            judge_model_id=None,
+        )
+        assert not reused2 and j2.id != j1.id and j2.judge_model_id == "model-B"
+
+        # Revoke model-B BEFORE executing j2 -> fail-closed NOT_EVALUATED (not model-A!)
+        allow.allowed_model_ids_json = json.dumps(["model-A"])
+        db.commit()
+        r2 = execute_evaluation_job_sync(db, evaluation_job_id=j2.id, worker_id="w-h02-2")
+        assert r2["status"] == "completed"
+        assert r2["summary"]["judge_model_id"] is None
+        assert r2["summary"]["judge_authz_error"] == "JUDGE_MODEL_NOT_ALLOWLISTED"
+        assert r2["summary"]["not_evaluated_count"] == 2 and r2["summary"]["pass_count"] == 0
+
+        # 3. Creation authz denied (empty catalog) -> later catalog restored -> MUST stay denied!
+        pp.discovered_catalog_json = "[]"
+        db.commit()
+        j3, _ = create_evaluation_job(
+            db,
+            run_id="run-p5",
+            user_id="u-p5",
+            inline_config=judge_cfg,
+            judge_enabled=True,
+            judge_provider_profile_id="pp-p5",
+            judge_model_id="model-A",
+            force_re_evaluate=True,
+        )
+        # Restore catalog before worker runs j3
+        pp.discovered_catalog_json = json.dumps([{"id": "model-A", "judge_eligible": True}])
+        db.commit()
+        r3 = execute_evaluation_job_sync(db, evaluation_job_id=j3.id, worker_id="w-h02-3")
+        assert r3["status"] == "completed"
+        assert r3["summary"]["creation_authz_ok"] is False
+        assert r3["summary"]["judge_model_id"] is None
+        assert r3["summary"]["not_evaluated_count"] == 2 and r3["summary"]["pass_count"] == 0
+        j3_rows = (
+            db.query(EvaluationResult).filter(EvaluationResult.evaluation_job_id == j3.id).all()
+        )
+        assert len(j3_rows) > 0
+
+        # 4. Malformed allowlist JSON (object instead of list) -> fail-closed
+        allow.allowed_model_ids_json = json.dumps({"bad": "dict"})
+        db.commit()
+        ok_mal, mod_mal, err_mal = _resolve_judge_provider_status(
+            db, project_id="p-p5", provider_profile_id="pp-p5", requested_model_id="model-A"
+        )
+        assert not ok_mal and mod_mal is None and err_mal == "JUDGE_ALLOWLIST_MALFORMED"
+
+
+def test_ia502_03_commit_time_drift_and_expired_lease_exception_fencing(tmp_path: Path) -> None:
+    """HAC03 / IA502-03: commit-time evidence drift rejected; expired worker cannot write failed."""
+    from datetime import UTC, datetime, timedelta
+
+    from vieval_backend.evaluation_service import create_evaluation_job, execute_evaluation_job_sync
+    from vieval_backend.models import EvaluationJob, EvaluationResult
+
+    _client, _hdrs, sf = _build_test_client(tmp_path)
+    det_cfg = {
+        "criteria": [
+            {"criterion_code": "c1", "evaluator_type": "regex", "config": {"pattern": ".+"}}
+        ]
+    }
+
+    # 1. Evidence drift AFTER evaluation read and BEFORE commit -> MUST NOT persist results!
+    with sf() as db:
+        j_drift, _ = create_evaluation_job(
+            db, run_id="run-p5", user_id="u-p5", inline_config=det_cfg
+        )
+        drift_id = j_drift.id
+
+    def _inject_trace_drift() -> None:
+        with sf() as db2:
+            tr = db2.get(TurnTraceEvidence, "tr-1")
+            assert tr is not None
+            tr.is_current = False
+            db2.add(
+                TurnTraceEvidence(
+                    id="tr-1-v2",
+                    run_id="run-p5",
+                    case_execution_id="ce-1",
+                    turn_execution_id="te-1",
+                    collection_attempt_no=2,
+                    is_current=True,
+                    status="collected",
+                    provenance="offline_import",
+                    normalized_evidence_json=json.dumps({"last_turn_tools": ["new_tool"]}),
+                    normalized_sha256="new-sha-v2",
+                )
+            )
+            db2.commit()
+
+    with sf() as db:
+        res_drift = execute_evaluation_job_sync(
+            db,
+            evaluation_job_id=drift_id,
+            worker_id="w-drift",
+            _before_commit_hook=_inject_trace_drift,
+        )
+        assert res_drift["status"] == "evidence_snapshot_drift", res_drift
+        j_after = db.get(EvaluationJob, drift_id)
+        assert j_after is not None and j_after.status == "failed"
+        assert j_after.error_code == "EVIDENCE_SNAPSHOT_DRIFT"
+        assert (
+            db.query(EvaluationResult)
+            .filter(EvaluationResult.evaluation_job_id == drift_id)
+            .count()
+            == 0
+        )
+
+        # Re-evaluating with the new evidence succeeds cleanly with a new config_hash!
+        j_fresh, reused_f = create_evaluation_job(
+            db, run_id="run-p5", user_id="u-p5", inline_config=det_cfg
+        )
+        assert not reused_f and j_fresh.id != drift_id
+        res_fresh = execute_evaluation_job_sync(db, evaluation_job_id=j_fresh.id, worker_id="w-ok")
+        assert res_fresh["status"] == "completed"
+
+    # 2. Expired worker encounters exception -> MUST NOT overwrite job status to failed!
+    with sf() as db:
+        j_exp, _ = create_evaluation_job(
+            db, run_id="run-p5", user_id="u-p5", inline_config=det_cfg, force_re_evaluate=True
+        )
+        exp_id = j_exp.id
+
+    def _expire_lease_and_raise() -> None:
+        with sf() as db2:
+            je = db2.get(EvaluationJob, exp_id)
+            assert je is not None
+            je.lease_expires_at = datetime.now(UTC) - timedelta(seconds=10)
+            db2.commit()
+        raise RuntimeError("Simulated crash after lease expired")
+
+    with sf() as db:
+        res_exp = execute_evaluation_job_sync(
+            db,
+            evaluation_job_id=exp_id,
+            worker_id="w-expired",
+            _before_commit_hook=_expire_lease_and_raise,
+        )
+        assert res_exp["status"] == "stale_lease_error_ignored", res_exp
+        je_after = db.get(EvaluationJob, exp_id)
+        # Status MUST remain 'running' (ready for reconciler), NOT overwritten to 'failed'!
+        assert je_after is not None and je_after.status == "running"
+        assert je_after.error_code is None

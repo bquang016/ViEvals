@@ -140,7 +140,7 @@ def main() -> None:
 
     procs: list[tuple[str, subprocess.Popen[Any]]] = []
     evidence: dict[str, Any] = {
-        "task_id": "VIEVALS-P05-AUDIT-REMEDIATION",
+        "task_id": "VIEVALS-P05-FINAL-INTEGRITY-HOTFIX",
         "timestamp_utc": datetime.now(UTC).isoformat(),
         "live_cloud_calls": 0,
         "usd_spent": "0.00",
@@ -642,12 +642,101 @@ def main() -> None:
             assert j_exh_after is not None and j_exh_after.status == "failed"
             assert j_exh_after.error_code == "EVALUATION_MAX_RETRIES_EXHAUSTED"
 
+        # Fault 5 (IA502-03): Commit-time evidence snapshot drift on PG16 -> 0 results persisted
+        with sf_pop() as db:
+            j_drift, _ = create_evaluation_job(
+                db,
+                run_id="run-syn-it",
+                user_id="u-p5-pop",
+                inline_config=fi_cfg,
+                judge_enabled=False,
+                force_re_evaluate=True,
+            )
+            drift_job_id = j_drift.id
+
+        def _pg16_inject_drift() -> None:
+            with sf_pop() as db2:
+                tr = db2.get(TurnTraceEvidence, "tr-syn-1")
+                assert tr is not None
+                tr.is_current = False
+                db2.add(
+                    TurnTraceEvidence(
+                        id="tr-syn-1-drift-v2",
+                        run_id="run-syn-it",
+                        case_execution_id="ce-syn-1",
+                        turn_execution_id="te-syn-1",
+                        collection_attempt_no=2,
+                        is_current=True,
+                        status="collected",
+                        provenance="offline_import",
+                        normalized_evidence_json=json.dumps({"last_turn_tools": ["create_ticket"]}),
+                        normalized_sha256="pg16-drift-sha-v2",
+                    )
+                )
+                db2.commit()
+
+        with sf_pop() as db:
+            drift_res = execute_evaluation_job_sync(
+                db,
+                evaluation_job_id=drift_job_id,
+                worker_id="pg16-drift-w1",
+                _before_commit_hook=_pg16_inject_drift,
+            )
+            assert drift_res["status"] == "evidence_snapshot_drift", drift_res
+            drift_rows = (
+                db.query(EvaluationResult)
+                .filter(EvaluationResult.evaluation_job_id == drift_job_id)
+                .count()
+            )
+            assert drift_rows == 0, f"Drift job persisted {drift_rows} stale rows!"
+            j_drift_after = db.get(EvaluationJob, drift_job_id)
+            assert j_drift_after is not None and j_drift_after.error_code == "EVIDENCE_SNAPSHOT_DRIFT"
+
+        # Fault 6 (IA502-03): Expired-lease worker exception on PG16 -> MUST NOT overwrite to failed
+        with sf_pop() as db:
+            j_exp, _ = create_evaluation_job(
+                db,
+                run_id="run-syn-it",
+                user_id="u-p5-pop",
+                inline_config=fi_cfg,
+                judge_enabled=False,
+                force_re_evaluate=True,
+            )
+            exp_job_id = j_exp.id
+
+        def _pg16_expire_and_raise() -> None:
+            with sf_pop() as db2:
+                je = db2.get(EvaluationJob, exp_job_id)
+                assert je is not None
+                je.lease_expires_at = datetime.now(UTC) - timedelta(seconds=15)
+                db2.commit()
+            raise RuntimeError("PG16 simulated exception after lease expiry")
+
+        with sf_pop() as db:
+            exp_res = execute_evaluation_job_sync(
+                db,
+                evaluation_job_id=exp_job_id,
+                worker_id="pg16-expired-w1",
+                _before_commit_hook=_pg16_expire_and_raise,
+            )
+            assert exp_res["status"] == "stale_lease_error_ignored", exp_res
+            je_mid = db.get(EvaluationJob, exp_job_id)
+            assert je_mid is not None and je_mid.status == "running" and je_mid.error_code is None
+
+        # Autonomous reconciler + real Dramatiq worker recovers exp_job_id and completes it!
+        exp_recovered = _poll_eval_job(sf_pop, exp_job_id, timeout_s=30.0)
+        assert exp_recovered["status"] == "completed", exp_recovered
+
         evidence["pg16_fault_injection"] = {
             "concurrent_barrier_race_statuses": race_statuses,
             "concurrent_race_exact_case_rows": race_case_res,
             "stale_lease_fenced_epoch_incremented": True,
             "duplicate_dramatiq_dispatch_exact_case_rows": dup_case_res,
             "retry_exhaustion_terminal_code": "EVALUATION_MAX_RETRIES_EXHAUSTED",
+            "commit_time_drift_status": drift_res["status"],
+            "commit_time_drift_persisted_rows": drift_rows,
+            "expired_lease_exception_status": exp_res["status"],
+            "expired_lease_recovered_by_real_worker": exp_recovered["status"],
         }
         print("PG16_FAULT_INJECTION_PASSED:", json.dumps(evidence["pg16_fault_injection"]))
 
