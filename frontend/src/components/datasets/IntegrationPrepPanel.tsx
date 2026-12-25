@@ -88,11 +88,14 @@ const PAYLOAD_SOURCE_KINDS: Array<PayloadFieldMapping["source_kind"]> = [
 
 const CANONICAL_COLUMN_KEYS: ReadonlyArray<{ key: string; label: string }> = [
   { key: "raw_row_key", label: "Row / Case Key" },
+  { key: "conversation_key", label: "Conversation Key" },
+  { key: "turn_index", label: "Turn Index" },
   { key: "section_name", label: "Section / Title" },
   { key: "preconditions_raw", label: "Preconditions" },
   { key: "input_payload", label: "Input Sample" },
   { key: "expected_behavior", label: "Expected Behavior" },
   { key: "expected_flow", label: "Expected Flow" },
+  { key: "traceability_ref", label: "Traceability Ref" },
 ];
 
 function emptyMetadataField(name: string): MetadataFieldSpec {
@@ -140,6 +143,11 @@ export function IntegrationPrepPanel({
   const [missingBoundaryPolicy, setMissingBoundaryPolicy] = useState<
     "require_explicit_policy" | "start_new_conversation" | "error"
   >("require_explicit_policy");
+  const [boundaryMode, setBoundaryMode] = useState<
+    "marker_in_column" | "explicit_conversation_id" | "row_per_case"
+  >("marker_in_column");
+  const [useMetadataSchema, setUseMetadataSchema] = useState(true);
+  const [autoDetectedFormat, setAutoDetectedFormat] = useState<string | null>(null);
   const [columnMappings, setColumnMappings] = useState<Record<string, string[]>>({
     raw_row_key: ["id"],
     section_name: ["section_name"],
@@ -260,6 +268,49 @@ export function IntegrationPrepPanel({
         data.sheet_names[0] ||
         "";
       setSelectedSheet(pick);
+
+      // R05/R06: Auto-detect structured multi-turn UAT workbook format (case_key/conversation_key + input_payload)
+      const pickedSheetInfo = (data.sheets ?? []).find((s) => s.sheet_name === pick);
+      const headerSet = new Set(
+        (pickedSheetInfo?.detected_headers ?? []).map((h) => h.trim().toLowerCase()),
+      );
+      if (
+        headerSet.has("input_payload") &&
+        (headerSet.has("case_key") || headerSet.has("conversation_key"))
+      ) {
+        setSelectedProfileId("");
+        setProfileDirty(false);
+        setWorkingProfileConfig(null);
+        setProfileKey("structured_uat_workbook_v1");
+        setProfileName("Structured Multi-Turn UAT Workbook");
+        setBoundaryMode("explicit_conversation_id");
+        setMissingBoundaryPolicy("start_new_conversation");
+        setResetMarkersText("$RESET");
+        setPrecondSheetsText("PRECONDITIONS, _PRECONDITIONS");
+        setTraceSheetsText("Traceability");
+        setColumnMappings({
+          conversation_key: ["conversation_key", "conversation_id", "conv_key"],
+          raw_row_key: ["case_key", "external_case_key", "id"],
+          turn_index: ["turn_index", "turn_no", "turn"],
+          section_name: ["category", "section_name"],
+          preconditions_raw: ["precondition", "preconditions", "custom_preconds", "custom_precond"],
+          input_payload: ["input_payload", "input", "prompt"],
+          expected_behavior: ["expected_behavior", "expected"],
+          expected_flow: ["expected_flow", "flow"],
+          traceability_ref: ["traceability_ref", "trace_ref"],
+        });
+        setSelectedSchemaId("");
+        setUseMetadataSchema(false);
+        setSelectedPayloadId("");
+        setWorkingPayloadConfig(null);
+        setAutoDetectedFormat(
+          isVi
+            ? "Đã tự động nhận diện định dạng Workbook UAT chuẩn (đa lượt, 3 sheet)"
+            : "Auto-detected Structured Multi-Turn UAT Workbook format (3 sheets)",
+        );
+      } else {
+        setAutoDetectedFormat(null);
+      }
     },
     onError: (e: unknown) => setErrorMsg(normalizeApiError(e).message),
   });
@@ -312,7 +363,7 @@ export function IntegrationPrepPanel({
       unmapped_behavior: "preserve_raw",
       transforms: ["trim", "normalize_newlines"],
       session_boundary_policy: {
-        mode: "marker_in_column",
+        mode: boundaryMode,
         reset_markers: markers,
         marker_match_mode: "token",
         missing_initial_boundary_policy: missingBoundaryPolicy,
@@ -488,7 +539,8 @@ export function IntegrationPrepPanel({
             import_profile_id: useSavedProfile ? selectedProfileId : undefined,
             profile_config: useSavedProfile ? undefined : buildCurrentProfileConfig(),
             metadata_schema_id: useSavedSchema ? selectedSchemaId : undefined,
-            metadata_schema_config: useSavedSchema ? undefined : buildCurrentMetadataSchema(),
+            metadata_schema_config:
+              useSavedSchema || !useMetadataSchema ? undefined : buildCurrentMetadataSchema(),
             payload_mapping_id: useSavedPayload ? selectedPayloadId : undefined,
             payload_mapping_config: useSavedPayload
               ? undefined
@@ -521,7 +573,8 @@ export function IntegrationPrepPanel({
             import_profile_id: useSavedProfile ? selectedProfileId : undefined,
             profile_config: useSavedProfile ? undefined : buildCurrentProfileConfig(),
             metadata_schema_id: useSavedSchema ? selectedSchemaId : undefined,
-            metadata_schema_config: useSavedSchema ? undefined : buildCurrentMetadataSchema(),
+            metadata_schema_config:
+              useSavedSchema || !useMetadataSchema ? undefined : buildCurrentMetadataSchema(),
             payload_mapping_id: useSavedPayload ? selectedPayloadId : undefined,
             payload_mapping_config: useSavedPayload
               ? undefined
@@ -589,6 +642,9 @@ export function IntegrationPrepPanel({
     setMissingBoundaryPolicy(
       prof.session_boundary_policy?.missing_initial_boundary_policy ?? "require_explicit_policy",
     );
+    setBoundaryMode(prof.session_boundary_policy?.mode ?? "marker_in_column");
+    setUseMetadataSchema(true);
+    setAutoDetectedFormat(null);
 
     setSelectedSchemaId("");
     setSchemaDirty(false);
@@ -698,6 +754,25 @@ export function IntegrationPrepPanel({
             </Button>
           </div>
         </div>
+
+        {autoDetectedFormat && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-2.5 py-1.5">
+            <SemanticBadge tone="pass" variant="soft">
+              {autoDetectedFormat}
+            </SemanticBadge>
+            <Button
+              size="sm"
+              variant="accent"
+              data-testid="p40-quick-preview-btn"
+              loading={compilePreviewMutation.isPending}
+              disabled={!contentB64 || !selectedSheet}
+              onClick={() => compilePreviewMutation.mutate()}
+            >
+              <UiIcon icon={Play} size="xs" />
+              {isVi ? "Xem trước ngay" : "Preview now"}
+            </Button>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-end gap-3">
           <FormField label={isVi ? "Chọn file .xlsx" : "Upload .xlsx Workbook"}>

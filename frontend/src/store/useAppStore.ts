@@ -6,6 +6,7 @@ export type WorkspaceScene = "default" | "christmas";
 
 export type WorkspaceTabKind =
   | "overview"
+  | "quick_test"
   | "projects"
   | "targets"
   | "datasets"
@@ -14,6 +15,7 @@ export type WorkspaceTabKind =
 
 const VALID_TAB_KINDS = new Set<WorkspaceTabKind>([
   "overview",
+  "quick_test",
   "projects",
   "targets",
   "datasets",

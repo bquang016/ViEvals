@@ -16,6 +16,7 @@ import {
   Play,
   Search,
   Server,
+  Sparkles,
   Target,
   User,
   X,
@@ -27,6 +28,7 @@ import { LoginPage } from "./components/LoginPage";
 import { OverviewView } from "./components/OverviewView";
 import { ProjectsView } from "./components/ProjectsView";
 import { ProvidersView } from "./components/ProvidersView";
+import { QuickTestWizard } from "./components/QuickTestWizard";
 import { RunsView } from "./components/RunsView";
 import { sceneBrandWordmark } from "./components/SceneToggle";
 import { TargetsView } from "./components/TargetsView";
@@ -48,6 +50,7 @@ const DevUiKitGallery = import.meta.env.DEV
 
 const SECTION_TITLE_KEYS: Record<WorkspaceTabKind, string> = {
   overview: "navOverview",
+  quick_test: "navQuickTest",
   projects: "navProjects",
   targets: "navTargets",
   datasets: "navDatasets",
@@ -457,6 +460,7 @@ export function App() {
           {(
             [
               { kind: "overview", key: "navOverview", icon: LayoutDashboard },
+              { kind: "quick_test", key: "navQuickTest", icon: Sparkles },
               { kind: "projects", key: "navProjects", icon: FolderKanban },
               { kind: "targets", key: "navTargets", icon: Target },
               { kind: "datasets", key: "navDatasets", icon: Database },
@@ -872,6 +876,13 @@ export function App() {
             className={!activeTab && activeSection === "overview" ? "block min-w-0" : "hidden"}
           >
             <OverviewView />
+          </div>
+          <div
+            key={`sec-quick-test-${activeProjectId ?? "none"}`}
+            data-testid="section-panel-quick_test"
+            className={!activeTab && activeSection === "quick_test" ? "block min-w-0" : "hidden"}
+          >
+            <QuickTestWizard />
           </div>
           <div
             data-testid="section-panel-projects"

@@ -792,3 +792,64 @@ def test_f02_ia403_02_empty_metadata_validated_with_inheritance_reset_and_defaul
     assert any(
         i.row_number == 4 and i.code == "METADATA_REQUIRED_MISSING" for i in prev_inh.row_issues
     )
+
+
+def test_p52_structured_uat_workbook_3sheet_grouping_and_reset() -> None:
+    """R05/AC04/AC05: Structured 3-sheet UAT workbook with default_metadata_json, traceability_ref,
+    explicit conversation grouping, and mid-case $RESET compiles cleanly with 0 blockers."""
+    from vieval_core.workbook_profiles import build_structured_uat_workbook_profile
+
+    wb = openpyxl.Workbook()
+    ws_p = wb.active
+    assert ws_p is not None
+    ws_p.title = "PRECONDITIONS"
+    ws_p.append(["precondition_key", "description", "session_policy", "default_metadata_json"])
+    ws_p.append(["$RESET", "New isolated session", "new_session", '{"has_reset_marker": true}'])
+    ws_p.append(["USER_U1", "Sample user 1", "continue_or_new", '{"user_id": "u1", "city": "HN"}'])
+
+    ws_d = wb.create_sheet("Test data")
+    ws_d.append(
+        [
+            "case_key",
+            "conversation_key",
+            "turn_index",
+            "category",
+            "precondition",
+            "input_payload",
+            "expected_behavior",
+            "traceability_ref",
+        ]
+    )
+    ws_d.append(["C-01", "C-01", 1, "normal", "USER_U1", "Hello", "Greet politely", "TR-01"])
+    ws_d.append(["C-02", "C-02", 1, "multi", "USER_U1", "Turn 1", "Ask follow-up", "TR-02"])
+    ws_d.append(["C-02", "C-02", 2, "multi", None, "Turn 2", "Confirm", "TR-02"])
+    ws_d.append(["C-RST", "C-RST", 1, "reset", "USER_U1", "Remember X", "Ack X", "TR-03"])
+    ws_d.append(["C-RST", "C-RST", 2, "reset", "$RESET", "What was X?", "Do not recall X", "TR-03"])
+
+    ws_t = wb.create_sheet("Traceability")
+    ws_t.append(["traceability_ref", "requirement_id", "source_doc"])
+    ws_t.append(["TR-01", "REQ-1", "spec.md"])
+    ws_t.append(["TR-02", "REQ-2", "spec.md"])
+    ws_t.append(["TR-03", "REQ-3", "spec.md"])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    prev = parse_workbook_with_profile(
+        raw_bytes=buf.getvalue(),
+        filename="structured_uat.xlsx",
+        profile=build_structured_uat_workbook_profile(),
+        sheet_name="Test data",
+    )
+    assert prev.can_publish is True
+    assert prev.blocking_issue_count == 0
+    assert prev.warning_count == 0
+    assert prev.conversation_count == 3
+    assert prev.total_rows == 5
+    assert prev.valid_row_count == 5
+    rst_conv = prev.compiled_conversations[2]
+    assert rst_conv.conversation_key == "C-RST"
+    assert len(rst_conv.turns) == 2
+    assert rst_conv.turns[1].resolved_metadata.get("has_reset_marker") is True
+    assert len(rst_conv.turns[0].traceability_links) == 1
+    assert rst_conv.turns[0].traceability_links[0].requirement_id == "REQ-3"
