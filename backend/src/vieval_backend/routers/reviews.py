@@ -62,7 +62,7 @@ class BlindReviewSubmitIn(BaseModel):
     reason: str = Field(default="", max_length=4000)
     notes: str = Field(default="", max_length=4000)
     expected_version: int | None = Field(default=None, ge=1)
-    expected_evidence_hash: str | None = Field(default=None, min_length=64, max_length=64)
+    expected_evidence_hash: str = Field(min_length=64, max_length=64)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
 
@@ -73,7 +73,7 @@ class ReviewRevisionIn(BaseModel):
     reason: str = Field(default="", max_length=4000)
     notes: str = Field(default="", max_length=4000)
     expected_version: int | None = Field(default=None, ge=1)
-    expected_evidence_hash: str | None = Field(default=None, min_length=64, max_length=64)
+    expected_evidence_hash: str = Field(min_length=64, max_length=64)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
 

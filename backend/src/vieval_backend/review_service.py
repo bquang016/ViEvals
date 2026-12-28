@@ -749,13 +749,20 @@ def submit_blind_review(
     )
     case_exec = db.get(CaseExecution, item.case_execution_id)
     ev_snapshot, ev_hash = _compute_evidence_snapshot(db, case_execution=case_exec)
-    if expected_evidence_hash and expected_evidence_hash != ev_hash:
+    norm_expected_hash = (expected_evidence_hash or "").strip()
+    if len(norm_expected_hash) != 64:
+        raise AppError(
+            status_code=422,
+            code="REVIEW_EVIDENCE_HASH_REQUIRED",
+            message="A valid 64-char expected_evidence_hash is required to submit a review.",
+        )
+    if norm_expected_hash != ev_hash:
         raise AppError(
             status_code=409,
             code="REVIEW_EVIDENCE_DRIFT",
             message="Turn/trace evidence changed since you viewed this item. Please reload.",
             details={
-                "expected_evidence_hash": expected_evidence_hash,
+                "expected_evidence_hash": norm_expected_hash,
                 "current_evidence_hash": ev_hash,
             },
         )
@@ -892,13 +899,20 @@ def submit_review_revision_or_qc_final(
     )
     case_exec = db.get(CaseExecution, item.case_execution_id)
     ev_snapshot, ev_hash = _compute_evidence_snapshot(db, case_execution=case_exec)
-    if expected_evidence_hash and expected_evidence_hash != ev_hash:
+    norm_expected_hash = (expected_evidence_hash or "").strip()
+    if len(norm_expected_hash) != 64:
+        raise AppError(
+            status_code=422,
+            code="REVIEW_EVIDENCE_HASH_REQUIRED",
+            message="A valid 64-char expected_evidence_hash is required to submit a review.",
+        )
+    if norm_expected_hash != ev_hash:
         raise AppError(
             status_code=409,
             code="REVIEW_EVIDENCE_DRIFT",
             message="Turn/trace evidence changed since you viewed this item. Please reload.",
             details={
-                "expected_evidence_hash": expected_evidence_hash,
+                "expected_evidence_hash": norm_expected_hash,
                 "current_evidence_hash": ev_hash,
             },
         )

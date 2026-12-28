@@ -319,13 +319,28 @@ def test_p6_blind_review_idor_occ_idempotency_and_metrics(tmp_path: Path) -> Non
     assert len(item_detail.json()["turns"]) == 1
 
     # 3. Bypass guard: cannot call qc-final or revision before blind submit
+    viewed_hash = item_detail.json()["evidence_snapshot_hash"]
+    assert viewed_hash and len(viewed_hash) == 64
+
     bypass_resp = client_a.post(
         f"/api/v1/projects/proj-p6/review-queues/{queue_id}/items/{item_id}/qc-final",
         headers=csrf_a,
-        json={"human_verdict": "PASS", "reason": "Bypass attempt"},
+        json={
+            "human_verdict": "PASS",
+            "reason": "Bypass attempt",
+            "expected_evidence_hash": viewed_hash,
+        },
     )
     assert bypass_resp.status_code == 409
     assert bypass_resp.json()["error"]["code"] == "BLIND_REVIEW_REQUIRED_FIRST"
+
+    # 3b. IA602-01: Missing expected_evidence_hash on direct submit/revision/qc-final is rejected
+    missing_hash_sub = client_a.post(
+        f"/api/v1/projects/proj-p6/review-queues/{queue_id}/items/{item_id}/submit",
+        headers=csrf_a,
+        json={"human_verdict": "PASS", "reason": "No hash bypass attempt"},
+    )
+    assert missing_hash_sub.status_code == 422
 
     # 4. IDOR / Cross-tenant guard: user B gets 404
     idor_resp = client_b.get(f"/api/v1/projects/proj-p6/review-queues/{queue_id}/items/{item_id}")
@@ -333,7 +348,11 @@ def test_p6_blind_review_idor_occ_idempotency_and_metrics(tmp_path: Path) -> Non
     idor_post = client_b.post(
         f"/api/v1/projects/proj-p6/review-queues/{queue_id}/items/{item_id}/submit",
         headers=csrf_b,
-        json={"human_verdict": "PASS", "reason": "Cross tenant"},
+        json={
+            "human_verdict": "PASS",
+            "reason": "Cross tenant",
+            "expected_evidence_hash": viewed_hash,
+        },
     )
     assert idor_post.status_code == 404
 
@@ -345,6 +364,7 @@ def test_p6_blind_review_idor_occ_idempotency_and_metrics(tmp_path: Path) -> Non
             "human_verdict": "PASS",
             "reason": "Stale version",
             "expected_version": 99,
+            "expected_evidence_hash": viewed_hash,
         },
     )
     assert occ_resp.status_code == 409
@@ -364,8 +384,6 @@ def test_p6_blind_review_idor_occ_idempotency_and_metrics(tmp_path: Path) -> Non
     assert m0.json()["ojt_gate"]["target_agreement"] == 0.80
 
     # 6b. IA601-05: Trace refetch between GET item and POST submit -> 409 REVIEW_EVIDENCE_DRIFT
-    viewed_hash = item_detail.json()["evidence_snapshot_hash"]
-    assert viewed_hash and len(viewed_hash) == 64
     first_turn_id = item_detail.json()["turns"][0]["turn_execution_id"]
     with sf() as db:
         db.add(
@@ -435,6 +453,7 @@ def test_p6_blind_review_idor_occ_idempotency_and_metrics(tmp_path: Path) -> Non
             "human_verdict": "FAIL",
             "reason": "Policy violation observed by QC",
             "expected_version": 1,
+            "expected_evidence_hash": fresh_hash,
             "idempotency_key": "idem-sub-1",
         },
     )
@@ -445,12 +464,30 @@ def test_p6_blind_review_idor_occ_idempotency_and_metrics(tmp_path: Path) -> Non
     dup_blind = client_a.post(
         f"/api/v1/projects/proj-p6/review-queues/{queue_id}/items/{item_id}/submit",
         headers=csrf_a,
-        json={"human_verdict": "PASS", "reason": "Second blind attempt"},
+        json={
+            "human_verdict": "PASS",
+            "reason": "Second blind attempt",
+            "expected_evidence_hash": fresh_hash,
+        },
     )
     assert dup_blind.status_code == 409
     assert dup_blind.json()["error"]["code"] == "BLIND_REVIEW_ALREADY_SUBMITTED"
 
-    # 10. IA601-02: override_revision EXCLUDED must NOT remove original blind FAIL vs AI PASS
+    # 10. IA602-01 & IA601-02: Missing hash on revision/qc-final rejected; EXCLUDED keeps false pass
+    missing_hash_rev = client_a.post(
+        f"/api/v1/projects/proj-p6/review-queues/{queue_id}/items/{item_id}/revision",
+        headers=csrf_a,
+        json={"human_verdict": "EXCLUDED", "reason": "No hash", "expected_version": 2},
+    )
+    assert missing_hash_rev.status_code == 422
+
+    missing_hash_qcf = client_a.post(
+        f"/api/v1/projects/proj-p6/review-queues/{queue_id}/items/{item_id}/qc-final",
+        headers=csrf_a,
+        json={"human_verdict": "PASS", "reason": "No hash", "expected_version": 2},
+    )
+    assert missing_hash_qcf.status_code == 422
+
     rev_excl = client_a.post(
         f"/api/v1/projects/proj-p6/review-queues/{queue_id}/items/{item_id}/revision",
         headers=csrf_a,
@@ -458,6 +495,7 @@ def test_p6_blind_review_idor_occ_idempotency_and_metrics(tmp_path: Path) -> Non
             "human_verdict": "EXCLUDED",
             "reason": "Post-AI attempt to exclude original false pass",
             "expected_version": 2,
+            "expected_evidence_hash": fresh_hash,
         },
     )
     assert rev_excl.status_code == 200
@@ -471,6 +509,7 @@ def test_p6_blind_review_idor_occ_idempotency_and_metrics(tmp_path: Path) -> Non
             "human_verdict": "PASS",
             "reason": "QC Lead changed to PASS after seeing AI",
             "expected_version": 3,
+            "expected_evidence_hash": fresh_hash,
         },
     )
     assert qcf_resp.status_code == 200
@@ -494,7 +533,11 @@ def test_p6_blind_review_idor_occ_idempotency_and_metrics(tmp_path: Path) -> Non
         r_sub = client_a.post(
             f"/api/v1/projects/proj-p6/review-queues/{queue_id}/items/{rem['id']}/submit",
             headers=csrf_a,
-            json={"human_verdict": "PASS", "reason": "Blind review complete"},
+            json={
+                "human_verdict": "PASS",
+                "reason": "Blind review complete",
+                "expected_evidence_hash": rem["evidence_snapshot_hash"],
+            },
         )
         assert r_sub.status_code == 200
 
