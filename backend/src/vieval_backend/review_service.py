@@ -221,6 +221,10 @@ def _build_turn_evidence_view(
                 "error_message": t.error_message,
                 "trace_status": t.trace_status,
                 "trace_missing": trace_missing,
+                "trace_evidence_id": tr.id if tr else None,
+                "trace_collection_attempt_no": tr.collection_attempt_no if tr else None,
+                "trace_is_current": tr.is_current if tr else None,
+                "trace_normalized_sha256": tr.normalized_sha256 if tr else None,
                 "trace_source": tr.provenance if tr else None,
                 "trace_provenance": provenance,
                 "normalized_trace": normalized_trace,
@@ -899,13 +903,16 @@ def get_queue_calibration_metrics(
     pool_count = int(manifest.get("pool_count", len(items)))
 
     observations: list[ReviewObservation] = []
+    qc_finalized_count = 0
     for item in items:
         reviews = _get_item_reviews(db, item.id)
-        # Latest effective human verdict: qc_final > override_revision > blind_initial
-        effective_human: str | None = None
-        if reviews:
-            qc_finals = [r for r in reviews if r.review_kind == "qc_final"]
-            effective_human = (qc_finals[-1] if qc_finals else reviews[-1]).human_verdict
+        if any(r.review_kind == "qc_final" for r in reviews):
+            qc_finalized_count += 1
+        # Calibration/agreement MUST use original blind verdict only (no post-AI anchoring bias)
+        blind_originals = [r for r in reviews if r.is_original_blind]
+        effective_human: str | None = (
+            blind_originals[0].human_verdict if blind_originals else None
+        )
 
         ai_verdict, _, _ = _resolve_case_ai_verdict(
             db,
@@ -937,6 +944,8 @@ def get_queue_calibration_metrics(
     return {
         "queue_id": queue.id,
         "run_id": queue.run_id,
+        "calibration_basis": "original_blind_only",
+        "qc_finalized_count": qc_finalized_count,
         "sampling_strategy": queue.sampling_strategy,
         "sampling_seed": queue.sampling_seed,
         "sampling_version": queue.sampling_version,
@@ -944,4 +953,43 @@ def get_queue_calibration_metrics(
         "priority_critical_fail": asdict(report.priority_critical_fail),
         "overall": asdict(report.overall),
         "ojt_gate": asdict(report.ojt_gate),
+    }
+
+
+def get_blind_locked_case_ids_for_user(
+    db: Session,
+    *,
+    run_id: str,
+    user_id: str,
+) -> set[str]:
+    """Return case_execution_ids in active blind queues for run_id not yet submitted by user."""
+    queue_items = (
+        db.execute(
+            select(ReviewQueueItem)
+            .join(ReviewQueue, ReviewQueue.id == ReviewQueueItem.queue_id)
+            .where(
+                ReviewQueue.run_id == run_id,
+                ReviewQueue.status == "active",
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not queue_items:
+        return set()
+
+    item_ids = [it.id for it in queue_items]
+    submitted_item_ids = set(
+        db.execute(
+            select(HumanReview.queue_item_id).where(
+                HumanReview.queue_item_id.in_(item_ids),
+                HumanReview.reviewer_user_id == user_id,
+                HumanReview.is_original_blind.is_(True),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {
+        it.case_execution_id for it in queue_items if it.id not in submitted_item_ids
     }

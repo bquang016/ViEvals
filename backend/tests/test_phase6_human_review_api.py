@@ -404,8 +404,8 @@ def test_p6_blind_review_idor_occ_idempotency_and_metrics(tmp_path: Path) -> Non
         f"/api/v1/projects/proj-p6/review-queues/{queue_id}/items/{item_id}/qc-final",
         headers=csrf_a,
         json={
-            "human_verdict": "FAIL",
-            "reason": "Confirmed FAIL by QC Lead",
+            "human_verdict": "PASS",
+            "reason": "QC Lead changed to PASS after seeing AI",
             "expected_version": 2,
         },
     )
@@ -413,7 +413,40 @@ def test_p6_blind_review_idor_occ_idempotency_and_metrics(tmp_path: Path) -> Non
     assert qcf_resp.json()["review_status"] == "qc_finalized"
     assert len(qcf_resp.json()["review_history"]) == 2
     assert qcf_resp.json()["review_history"][0]["is_original_blind"] is True
+    assert qcf_resp.json()["review_history"][0]["human_verdict"] == "FAIL"
     assert qcf_resp.json()["review_history"][1]["review_kind"] == "qc_final"
+
+    # 11. IA600-02: Bypass via GET /runs/{id}/evaluations is blocked while blind items are pending
+    eval_bypass = client_a.get("/api/v1/runs/run-p6/evaluations")
+    assert eval_bypass.status_code == 200
+    bypass_data = eval_bypass.json()
+    assert bypass_data["latest_job"]["summary"]["blind_locked"] is True
+    locked_ce_id = items[1]["case_execution_id"]
+    assert bypass_data["case_results"][locked_ce_id]["verdict"] == "BLIND_LOCKED"
+    assert bypass_data["case_results"][locked_ce_id]["numeric_score"] is None
+
+    # 12. IA600-03: Calibration metrics use original_blind_only (not post-AI qc_final!)
+    m_after = client_a.get(f"/api/v1/projects/proj-p6/review-queues/{queue_id}/metrics").json()
+    assert m_after["calibration_basis"] == "original_blind_only"
+    assert m_after["qc_finalized_count"] == 1
+    # Original blind verdict was FAIL; if AI was PASS on first_item, it stays disagreement (0/1)
+    first_ai = sub_data["ai_comparison"]["ai_verdict"]
+    if first_ai == "PASS":
+        assert m_after["random_stratified"]["false_pass_count"] == 1
+        assert m_after["random_stratified"]["agreement_rate"] == 0.0
+
+    # 13. Submit remaining blind items -> /runs/{id}/evaluations unlocks
+    for rem in items[1:]:
+        r_sub = client_a.post(
+            f"/api/v1/projects/proj-p6/review-queues/{queue_id}/items/{rem['id']}/submit",
+            headers=csrf_a,
+            json={"human_verdict": "PASS", "reason": "Blind review complete"},
+        )
+        assert r_sub.status_code == 200
+    eval_unlocked = client_a.get("/api/v1/runs/run-p6/evaluations")
+    assert eval_unlocked.status_code == 200
+    assert "blind_locked" not in eval_unlocked.json()["latest_job"]["summary"]
+    assert eval_unlocked.json()["case_results"][locked_ce_id]["verdict"] in ("PASS", "FAIL")
 
     with sf() as db:
         hr_count = db.query(HumanReview).filter(HumanReview.queue_item_id == item_id).count()

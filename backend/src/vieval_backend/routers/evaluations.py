@@ -314,7 +314,7 @@ def get_run_evaluations(
 ) -> dict[str, Any]:
     user, _ = auth
     _ensure_run_owner(db, run_id, user.id)
-    return get_run_evaluation_overview(db, run_id=run_id)
+    return get_run_evaluation_overview(db, run_id=run_id, reviewer_user_id=user.id)
 
 
 @router.get("/evaluation-jobs/{job_id}")
