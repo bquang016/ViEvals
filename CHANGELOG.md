@@ -2,6 +2,16 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 5.3 — Live UAT Stabilization & Final Closeout (`C01–C04`, `AC01–AC04`)] - 2026-12-28 (`feature/phase-5-hybrid-evaluation`)
+
+### Accepted Conditionally (`VIEVALS-P05.3-FINAL-CLOSEOUT` @ `5330496` kế thừa `6e6a213`)
+- **Closeout Phase 5.3:** Hoàn tất UX tiếng Việt Simple First / Advanced Optional (`QuickTestWizard.tsx`, `RunsView.tsx`, `EvaluationPanels.tsx`, `TraceEvidencePanels.tsx`), honest trace guidance (`LIVE_TRACE_SOURCE_REQUIRED`), regression Judge negative/invalid-NA/missing-tool-trace (`test_p53_c03_judge_negative_fail_error_invalid_na_and_missing_tool_trace`), và hướng dẫn QC 1 trang `docs/guide/FOODGO_UAT.md`.
+- **4 Nợ kỹ thuật (Conditional Acceptance Debts):**
+  1. **Live trace correlation:** FoodGo hiện chưa có Langfuse/session-correlated trace source; cần xác thực trace correlation thật khi có nguồn hỗ trợ.
+  2. **Negative live Judge:** Mới xác minh negative/error/invalid-N/A qua offline/mock regression; chưa chạy negative live Judge có phí.
+  3. **Full regression/worker evidence:** Cần bảo toàn và đối chiếu full PG16/Redis/Dramatiq worker evidence khi tổng hợp bàn giao.
+  4. **Phân biệt PASS kỹ thuật vs PASS nghiệp vụ ở Phase 7:** Không coi technical HTTP 200 / execution pass là business PASS.
+
 ## [Phase 5 — Hybrid Evaluation Engine & Optional Mock Judge (`R00–R14`, `P5-AC00–P5-AC08`, `EV01–EV15`, `L01`)] - 2026-12-24 (`feature/phase-5-hybrid-evaluation`)
 
 ### Added (`VIEVALS-P05-HYBRID-EVALUATION-ENGINE` — Pending Independent Acceptance)

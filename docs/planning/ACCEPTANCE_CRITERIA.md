@@ -672,3 +672,16 @@
 | **P51-AC05 (`R06`)** | Tạo & xác minh `FoodGo_UAT_40_TestCases.xlsx`: đúng 40 unique cases / 52 turn rows, phân bố `10/8/6/5/5/3/3`, 3 sheets (`PRECONDITIONS`, `Test data`, `Traceability`), 3 biên `$RESET`, blank `actual_response`/`verdict`, 0 secret/PII, import qua `parse_and_validate_import` đạt 40/40 cases & 0 lỗi. | `scripts/generate_foodgo_uat_workbook.py`, `FoodGo_UAT_40_TestCases.xlsx` (SHA-256 `b2d5c4017cdd64e2fb1eccb8475fd3eaf6aa4f9910013acb002a93becdcf6ab6`). | Verified (Pending Independent Acceptance) |
 | **P51-AC06 (`R07`, `R08`)** | Hướng dẫn UAT tiếng Việt standalone `docs/guide/FOODGO_UAT.md` đủ lệnh khởi động stack cục bộ, cấu hình secret/target/provider trên UI, import 40 ca, thiết lập budget, xem trace/evaluation/unknown cost, xử lý lỗi & checklist QC tự chạy 40 ca. | `docs/guide/FOODGO_UAT.md` + bản đóng gói trong Evidence ZIP. | Verified (Pending Independent Acceptance) |
 | **P51-AC07 (`R09`)** | Full regression gates: Pytest, Ruff, mypy, Vitest/tsc/ESLint/Vite build, secret scan, PG16/Redis/Dramatiq offline 100/1.000 stress không regression, source diff từ `ea57558`, Git state, SHA-256 manifest, Evidence ZIP kèm workbook & hướng dẫn. | `ViEvals_Phase51_Live_Judge_FoodGo_UAT_Evidence_<sha>.zip` (ngoài repo). | Verified (Pending Independent Acceptance) |
+
+---
+
+## 30. Phase 5.3 — Conditional Acceptance Closeout (`VIEVALS-P05.3-FINAL-CLOSEOUT`, `C01–C04`)
+
+> **Quyết định nghiệm thu:** **Conditional Acceptance** tại `5330496edcdc47434ecc26ae3eaa745358b1b603` (kế thừa `6e6a2134bbaa470adf4a8a8fe96c95cde071cf95` trên `feature/phase-5-hybrid-evaluation`). Đủ điều kiện tích hợp `dev` và mở Phase 6 (`VIEVALS-P06-HUMAN-REVIEW-CALIBRATION`).
+
+### 4 Nợ kỹ thuật được ghi nhận (Carried Debts)
+
+1. **Live trace correlation:** FoodGo hiện thiếu Langfuse hoặc session-correlated trace source; chỉ hiển thị trạng thái minh bạch (`LIVE_TRACE_SOURCE_REQUIRED`), chưa chứng minh correlation live end-to-end.
+2. **Negative live Judge:** Hành vi Judge FAIL âm tính, `EVALUATION_ERROR` khi `LIVE_JUDGE_INVALID_NA`, và `NOT_EVALUATED` khi thiếu `tool_trace` đã được khóa bằng regression offline/mock; chưa chạy negative live Judge có phí.
+3. **Full regression/worker evidence:** Bảo toàn và đối chiếu full PG16/Redis/Dramatiq worker evidence khi tổng hợp bàn giao.
+4. **Phân biệt PASS kỹ thuật vs PASS nghiệp vụ (Phase 7):** Không đánh đồng HTTP 200 / execution pass với business PASS trong báo cáo tổng hợp Phase 7.
