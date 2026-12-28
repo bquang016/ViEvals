@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ClipboardCheck,
   Database,
   FolderKanban,
   LayoutDashboard,
@@ -29,6 +30,7 @@ import { OverviewView } from "./components/OverviewView";
 import { ProjectsView } from "./components/ProjectsView";
 import { ProvidersView } from "./components/ProvidersView";
 import { QuickTestWizard } from "./components/QuickTestWizard";
+import { ReviewsView } from "./components/ReviewsView";
 import { RunsView } from "./components/RunsView";
 import { sceneBrandWordmark } from "./components/SceneToggle";
 import { TargetsView } from "./components/TargetsView";
@@ -55,6 +57,7 @@ const SECTION_TITLE_KEYS: Record<WorkspaceTabKind, string> = {
   targets: "navTargets",
   datasets: "navDatasets",
   runs: "navRuns",
+  reviews: "navReviews",
   providers: "navProviders",
 };
 
@@ -465,6 +468,7 @@ export function App() {
               { kind: "targets", key: "navTargets", icon: Target },
               { kind: "datasets", key: "navDatasets", icon: Database },
               { kind: "runs", key: "navRuns", icon: Play },
+              { kind: "reviews", key: "navReviews", icon: ClipboardCheck },
               { kind: "providers", key: "navProviders", icon: Server },
             ] as const
           ).map(({ kind, key, icon: Icon }) => {
@@ -909,6 +913,13 @@ export function App() {
             className={!activeTab && activeSection === "runs" ? "block min-w-0" : "hidden"}
           >
             <RunsView tabId="__section_runs__" isTabActive={!activeTab && activeSection === "runs"} />
+          </div>
+          <div
+            key={`sec-reviews-${activeProjectId ?? "none"}`}
+            data-testid="section-panel-reviews"
+            className={!activeTab && activeSection === "reviews" ? "block min-w-0" : "hidden"}
+          >
+            <ReviewsView />
           </div>
           <div
             data-testid="section-panel-providers"

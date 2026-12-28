@@ -11,6 +11,7 @@ export type WorkspaceTabKind =
   | "targets"
   | "datasets"
   | "runs"
+  | "reviews"
   | "providers";
 
 const VALID_TAB_KINDS = new Set<WorkspaceTabKind>([
@@ -20,6 +21,7 @@ const VALID_TAB_KINDS = new Set<WorkspaceTabKind>([
   "targets",
   "datasets",
   "runs",
+  "reviews",
   "providers",
 ]);
 
