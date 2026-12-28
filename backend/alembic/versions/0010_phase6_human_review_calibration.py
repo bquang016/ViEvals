@@ -10,7 +10,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0010_phase6_human_review_calibration"
+revision = "0010_phase6_human_review"
 down_revision = "0009_phase5_hybrid_evaluation"
 branch_labels = None
 depends_on = None

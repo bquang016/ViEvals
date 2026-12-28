@@ -111,6 +111,7 @@ interface ReviewQueueItemView {
   selection_order: number;
   review_status: "pending" | "submitted" | "qc_finalized" | "excluded";
   version: number;
+  evidence_snapshot_hash?: string;
   execution_status: string;
   case_title: string;
   blind_locked: boolean;
@@ -152,14 +153,18 @@ interface CalibrationMetricsBucket {
 interface QueueMetricsResponse {
   queue_id: string;
   run_id: string;
+  blind_locked?: boolean;
+  pending_blind_count?: number;
+  total_items?: number;
+  reviewed_by_user?: number;
   sampling_strategy: string;
   sampling_seed: string;
   sampling_version: string;
-  random_stratified: CalibrationMetricsBucket;
-  priority_critical_fail: CalibrationMetricsBucket;
-  overall: CalibrationMetricsBucket;
+  random_stratified: CalibrationMetricsBucket | null;
+  priority_critical_fail: CalibrationMetricsBucket | null;
+  overall: CalibrationMetricsBucket | null;
   ojt_gate: {
-    status: "pending" | "pass" | "fail";
+    status: "blind_locked" | "pending" | "pass" | "fail";
     target_agreement: number;
     min_comparable_cases: number;
     observed_comparable_cases: number;
@@ -375,6 +380,7 @@ export function ReviewsView() {
             reason: reason.trim(),
             notes: notes.trim(),
             expected_version: selectedItem?.version ?? null,
+            expected_evidence_hash: selectedItem?.evidence_snapshot_hash ?? null,
             idempotency_key: `${mode}-${selectedItemId}-v${selectedItem?.version ?? 1}-${Date.now()}`,
           }),
         }
@@ -545,72 +551,86 @@ export function ReviewsView() {
             </SemanticBadge>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
-            <div className="rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5">
-              <div className="text-[11px] text-[var(--ve-text-muted)]">
-                {locale === "vi" ? "Đồng thuận (Ngẫu nhiên/Phân tầng)" : "Agreement (Stratified)"}
-              </div>
-              <div className="mt-0.5 font-mono text-base font-semibold text-[var(--ve-text-primary)]">
-                {formatPct(metrics.random_stratified.agreement_rate)}
-              </div>
-              <div className="text-[11px] text-[var(--ve-text-muted)]">
-                {metrics.random_stratified.agreement_count}/{metrics.random_stratified.comparable_cases}
-              </div>
+          {metrics.blind_locked || !metrics.random_stratified || !metrics.priority_critical_fail ? (
+            <div
+              data-testid="metrics-blind-locked"
+              className="flex items-center gap-2 rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] px-3 py-2 text-xs text-[var(--ve-text-primary)]"
+            >
+              <UiIcon icon={EyeOff} size="sm" />
+              <span>
+                {locale === "vi"
+                  ? `Chỉ số đồng thuận và phân nhóm ưu tiên được ẩn cho đến khi bạn hoàn tất đánh giá mù toàn bộ hàng đợi (còn ${metrics.pending_blind_count ?? 0} ca).`
+                  : `Agreement and priority group statistics remain hidden until all blind items are submitted (${metrics.pending_blind_count ?? 0} pending).`}
+              </span>
             </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+              <div className="rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5">
+                <div className="text-[11px] text-[var(--ve-text-muted)]">
+                  {locale === "vi" ? "Đồng thuận (Ngẫu nhiên/Phân tầng)" : "Agreement (Stratified)"}
+                </div>
+                <div className="mt-0.5 font-mono text-base font-semibold text-[var(--ve-text-primary)]">
+                  {formatPct(metrics.random_stratified.agreement_rate)}
+                </div>
+                <div className="text-[11px] text-[var(--ve-text-muted)]">
+                  {metrics.random_stratified.agreement_count}/{metrics.random_stratified.comparable_cases}
+                </div>
+              </div>
 
-            <div className="rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5">
-              <div className="text-[11px] text-[var(--ve-text-muted)]">False Pass</div>
-              <div className="mt-0.5 font-mono text-base font-semibold text-[var(--ve-text-primary)]">
-                {metrics.random_stratified.false_pass_count} (
-                {formatPct(metrics.random_stratified.false_pass_rate)})
+              <div className="rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5">
+                <div className="text-[11px] text-[var(--ve-text-muted)]">False Pass</div>
+                <div className="mt-0.5 font-mono text-base font-semibold text-[var(--ve-text-primary)]">
+                  {metrics.random_stratified.false_pass_count} (
+                  {formatPct(metrics.random_stratified.false_pass_rate)})
+                </div>
+                <div className="text-[11px] text-[var(--ve-text-muted)]">
+                  {locale === "vi" ? "Mẫu số" : "Denom"}: {metrics.random_stratified.comparable_cases}
+                </div>
               </div>
-              <div className="text-[11px] text-[var(--ve-text-muted)]">
-                {locale === "vi" ? "Mẫu số" : "Denom"}: {metrics.random_stratified.comparable_cases}
-              </div>
-            </div>
 
-            <div className="rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5">
-              <div className="text-[11px] text-[var(--ve-text-muted)]">False Fail</div>
-              <div className="mt-0.5 font-mono text-base font-semibold text-[var(--ve-text-primary)]">
-                {metrics.random_stratified.false_fail_count} (
-                {formatPct(metrics.random_stratified.false_fail_rate)})
+              <div className="rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5">
+                <div className="text-[11px] text-[var(--ve-text-muted)]">False Fail</div>
+                <div className="mt-0.5 font-mono text-base font-semibold text-[var(--ve-text-primary)]">
+                  {metrics.random_stratified.false_fail_count} (
+                  {formatPct(metrics.random_stratified.false_fail_rate)})
+                </div>
+                <div className="text-[11px] text-[var(--ve-text-muted)]">
+                  {locale === "vi" ? "Độ phủ" : "Coverage"}:{" "}
+                  {formatPct(metrics.random_stratified.coverage_rate)}
+                </div>
               </div>
-              <div className="text-[11px] text-[var(--ve-text-muted)]">
-                {locale === "vi" ? "Độ phủ" : "Coverage"}:{" "}
-                {formatPct(metrics.random_stratified.coverage_rate)}
-              </div>
-            </div>
 
-            <div className="rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5">
-              <div className="text-[11px] text-[var(--ve-text-muted)]">
-                {locale === "vi" ? "Ma trận nhầm lẫn (TP/FP/FN/TN)" : "Confusion (TP/FP/FN/TN)"}
+              <div className="rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5">
+                <div className="text-[11px] text-[var(--ve-text-muted)]">
+                  {locale === "vi" ? "Ma trận nhầm lẫn (TP/FP/FN/TN)" : "Confusion (TP/FP/FN/TN)"}
+                </div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--ve-text-primary)]">
+                  {metrics.random_stratified.confusion_matrix.tp_pass_pass}/
+                  {metrics.random_stratified.confusion_matrix.fp_false_pass}/
+                  {metrics.random_stratified.confusion_matrix.fn_false_fail}/
+                  {metrics.random_stratified.confusion_matrix.tn_fail_fail}
+                </div>
+                <div className="text-[11px] text-[var(--ve-text-muted)]">
+                  Unknown: {metrics.random_stratified.unknown_cases} · Excl:{" "}
+                  {metrics.random_stratified.excluded_cases}
+                </div>
               </div>
-              <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--ve-text-primary)]">
-                {metrics.random_stratified.confusion_matrix.tp_pass_pass}/
-                {metrics.random_stratified.confusion_matrix.fp_false_pass}/
-                {metrics.random_stratified.confusion_matrix.fn_false_fail}/
-                {metrics.random_stratified.confusion_matrix.tn_fail_fail}
-              </div>
-              <div className="text-[11px] text-[var(--ve-text-muted)]">
-                Unknown: {metrics.random_stratified.unknown_cases} · Excl:{" "}
-                {metrics.random_stratified.excluded_cases}
-              </div>
-            </div>
 
-            <div className="rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5">
-              <div className="text-[11px] text-[var(--ve-text-muted)]">
-                {locale === "vi" ? "Nhóm ưu tiên Critical/FAIL" : "Priority Critical/FAIL"}
-              </div>
-              <div className="mt-0.5 font-mono text-base font-semibold text-[var(--ve-text-primary)]">
-                {formatPct(metrics.priority_critical_fail.agreement_rate)}
-              </div>
-              <div className="text-[11px] text-[var(--ve-text-muted)]">
-                {metrics.priority_critical_fail.reviewed_cases}/
-                {metrics.priority_critical_fail.sampled_cases}{" "}
-                {locale === "vi" ? "đã chấm" : "reviewed"}
+              <div className="rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5">
+                <div className="text-[11px] text-[var(--ve-text-muted)]">
+                  {locale === "vi" ? "Nhóm ưu tiên Critical/FAIL" : "Priority Critical/FAIL"}
+                </div>
+                <div className="mt-0.5 font-mono text-base font-semibold text-[var(--ve-text-primary)]">
+                  {formatPct(metrics.priority_critical_fail.agreement_rate)}
+                </div>
+                <div className="text-[11px] text-[var(--ve-text-muted)]">
+                  {metrics.priority_critical_fail.reviewed_cases}/
+                  {metrics.priority_critical_fail.sampled_cases}{" "}
+                  {locale === "vi" ? "đã chấm" : "reviewed"}
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
           <p className="text-[11px] text-[var(--ve-text-muted)]">
             {metrics.ojt_gate.sample_size_limit_note}

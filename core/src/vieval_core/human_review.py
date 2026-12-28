@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 SAMPLING_VERSION = "p6-sampler-v1"
+CANONICAL_OJT_MIN_COMPARABLE = 20
+CANONICAL_OJT_TARGET_AGREEMENT = 0.80
 
 HumanVerdict = Literal["PASS", "FAIL", "UNKNOWN", "EXCLUDED"]
 SampleKind = Literal["random_stratified", "priority_critical_fail"]
@@ -179,23 +181,18 @@ def generate_review_sample(
 
     selected_items: list[SelectedSampleItem] = []
     strata_breakdown: dict[str, int] = {}
-    order_no = 1
+    tagged_pool: list[tuple[SampleCandidate, SampleKind]] = []
     for cand in primary_selected:
         stratum = (cand.stratum_key or "general").strip() or "general"
         strata_breakdown[stratum] = strata_breakdown.get(stratum, 0) + 1
-        selected_items.append(
-            SelectedSampleItem(
-                case_execution_id=cand.case_execution_id,
-                case_key=cand.case_key,
-                conversation_key=cand.conversation_key,
-                stratum_key=stratum,
-                sample_kind="random_stratified",
-                selection_order=order_no,
-            )
-        )
-        order_no += 1
+        tagged_pool.append((cand, "random_stratified"))
 
     for cand in priority_selected:
+        tagged_pool.append((cand, "priority_critical_fail"))
+
+    # IA601-01: Reproducibly mix presentation order so priority items are not clustered at the end
+    rng.shuffle(tagged_pool)
+    for order_no, (cand, kind) in enumerate(tagged_pool, start=1):
         stratum = (cand.stratum_key or "general").strip() or "general"
         selected_items.append(
             SelectedSampleItem(
@@ -203,11 +200,10 @@ def generate_review_sample(
                 case_key=cand.case_key,
                 conversation_key=cand.conversation_key,
                 stratum_key=stratum,
-                sample_kind="priority_critical_fail",
+                sample_kind=kind,
                 selection_order=order_no,
             )
         )
-        order_no += 1
 
     return SamplingManifest(
         sampling_version=SAMPLING_VERSION,
@@ -233,6 +229,8 @@ class ReviewObservation:
     ai_verdict: str | None
     execution_status: str = "completed"
     review_status: str = "pending"
+    case_key: str = ""
+    conversation_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -377,10 +375,12 @@ def compute_split_calibration_report(
     observations: list[ReviewObservation],
     *,
     total_pool_cases: int | None = None,
-    ojt_min_comparable: int = 20,
-    ojt_target_agreement: float = 0.80,
 ) -> SplitCalibrationReport:
-    """Compute metrics separately for random/stratified and priority critical/FAIL samples."""
+    """Compute metrics separately for random/stratified and priority critical/FAIL samples.
+
+    Official OJT gate uses canonical thresholds (min 20 unique comparable cases, >= 80% agreement)
+    and deduplicates repeats of the same case/conversation (IA601-03).
+    """
     rs_obs = [o for o in observations if o.sample_kind == "random_stratified"]
     pr_obs = [o for o in observations if o.sample_kind == "priority_critical_fail"]
 
@@ -388,9 +388,23 @@ def compute_split_calibration_report(
     pr_metrics = compute_calibration_metrics(pr_obs, total_pool_cases=len(pr_obs))
     all_metrics = compute_calibration_metrics(observations, total_pool_cases=total_pool_cases)
 
-    if rs_metrics.comparable_cases < ojt_min_comparable or rs_metrics.agreement_rate is None:
+    # IA601-03: Deduplicate same case/conversation repeats for official OJT gate
+    seen_identities: set[str] = set()
+    deduped_rs: list[ReviewObservation] = []
+    for o in rs_obs:
+        ident = (o.conversation_key or o.case_key or o.case_execution_id).strip()
+        if ident in seen_identities:
+            continue
+        seen_identities.add(ident)
+        deduped_rs.append(o)
+    ojt_metrics = compute_calibration_metrics(deduped_rs, total_pool_cases=total_pool_cases)
+
+    ojt_min_comparable = CANONICAL_OJT_MIN_COMPARABLE
+    ojt_target_agreement = CANONICAL_OJT_TARGET_AGREEMENT
+
+    if ojt_metrics.comparable_cases < ojt_min_comparable or ojt_metrics.agreement_rate is None:
         gate_status: Literal["pending", "pass", "fail"] = "pending"
-    elif rs_metrics.agreement_rate >= ojt_target_agreement:
+    elif ojt_metrics.agreement_rate >= ojt_target_agreement:
         gate_status = "pass"
     else:
         gate_status = "fail"
@@ -403,9 +417,9 @@ def compute_split_calibration_report(
             status=gate_status,
             target_agreement=ojt_target_agreement,
             min_comparable_cases=ojt_min_comparable,
-            observed_comparable_cases=rs_metrics.comparable_cases,
-            observed_agreement_rate=rs_metrics.agreement_rate,
-            false_pass_count=rs_metrics.false_pass_count,
+            observed_comparable_cases=ojt_metrics.comparable_cases,
+            observed_agreement_rate=ojt_metrics.agreement_rate,
+            false_pass_count=ojt_metrics.false_pass_count,
             sample_size_limit_note=(
                 f"OJT threshold (>= {int(ojt_target_agreement * 100)}% agreement on "
                 f"~{ojt_min_comparable} independent blind-reviewed cases) indicates calibration "

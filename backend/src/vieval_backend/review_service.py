@@ -146,8 +146,35 @@ def _serialize_review(row: HumanReview) -> dict[str, Any]:
         "human_verdict": row.human_verdict,
         "reason": row.reason,
         "notes": row.notes,
+        "evidence_snapshot_hash": row.evidence_snapshot_hash,
         "submitted_at": row.submitted_at.isoformat(),
     }
+
+
+def _compute_evidence_snapshot(
+    db: Session,
+    *,
+    case_execution: CaseExecution | None,
+) -> tuple[list[dict[str, Any]], str]:
+    """Compute canonical turn + trace evidence snapshot and SHA-256 hash (IA601-05)."""
+    if case_execution is None:
+        return [], hashlib.sha256(b"[]").hexdigest()
+    turns = _build_turn_evidence_view(db, case_execution=case_execution)
+    canonical = [
+        {
+            "turn_execution_id": t["turn_execution_id"],
+            "turn_index": t["turn_index"],
+            "execution_status": t["execution_status"],
+            "actual_response": t["actual_response"],
+            "trace_status": t["trace_status"],
+            "trace_evidence_id": t["trace_evidence_id"],
+            "trace_collection_attempt_no": t["trace_collection_attempt_no"],
+            "trace_normalized_sha256": t["trace_normalized_sha256"],
+        }
+        for t in turns
+    ]
+    encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return canonical, hashlib.sha256(encoded).hexdigest()
 
 
 def _build_turn_evidence_view(
@@ -272,6 +299,7 @@ def serialize_queue_item(
             "frozen": True,
         }
 
+    _, evidence_hash = _compute_evidence_snapshot(db, case_execution=case_exec)
     payload: dict[str, Any] = {
         "id": item.id,
         "queue_id": item.queue_id,
@@ -286,6 +314,7 @@ def serialize_queue_item(
         "selection_order": item.selection_order,
         "review_status": item.review_status,
         "version": item.version,
+        "evidence_snapshot_hash": evidence_hash,
         "execution_status": case_exec.status if case_exec else "unknown",
         "case_title": test_case.title if test_case else item.case_key,
         "blind_locked": not blind_unlocked,
@@ -650,6 +679,7 @@ def submit_blind_review(
     reason: str,
     notes: str = "",
     expected_version: int | None = None,
+    expected_evidence_hash: str | None = None,
     idempotency_key: str | None = None,
 ) -> dict[str, Any]:
     verdict_norm = human_verdict.upper().strip()
@@ -658,8 +688,7 @@ def submit_blind_review(
             status_code=422,
             code="INVALID_HUMAN_VERDICT",
             message=(
-                f"Invalid human_verdict '{human_verdict}'. "
-                "Allowed: PASS, FAIL, UNKNOWN, EXCLUDED."
+                f"Invalid human_verdict '{human_verdict}'. Allowed: PASS, FAIL, UNKNOWN, EXCLUDED."
             ),
         )
 
@@ -718,6 +747,18 @@ def submit_blind_review(
         evaluation_job_id=item.evaluation_job_id,
         case_execution_id=item.case_execution_id,
     )
+    case_exec = db.get(CaseExecution, item.case_execution_id)
+    ev_snapshot, ev_hash = _compute_evidence_snapshot(db, case_execution=case_exec)
+    if expected_evidence_hash and expected_evidence_hash != ev_hash:
+        raise AppError(
+            status_code=409,
+            code="REVIEW_EVIDENCE_DRIFT",
+            message="Turn/trace evidence changed since you viewed this item. Please reload.",
+            details={
+                "expected_evidence_hash": expected_evidence_hash,
+                "current_evidence_hash": ev_hash,
+            },
+        )
 
     review = HumanReview(
         queue_item_id=item.id,
@@ -735,6 +776,8 @@ def submit_blind_review(
         ai_verdict_at_submit=ai_verdict,
         ai_reason_at_submit=ai_reason,
         ai_score_at_submit=ai_score,
+        evidence_snapshot_json=json.dumps(ev_snapshot, separators=(",", ":")),
+        evidence_snapshot_hash=ev_hash,
         submitted_at=_utcnow(),
     )
     db.add(review)
@@ -782,6 +825,7 @@ def submit_review_revision_or_qc_final(
     reason: str,
     notes: str = "",
     expected_version: int | None = None,
+    expected_evidence_hash: str | None = None,
     idempotency_key: str | None = None,
 ) -> dict[str, Any]:
     verdict_norm = human_verdict.upper().strip()
@@ -846,6 +890,18 @@ def submit_review_revision_or_qc_final(
         evaluation_job_id=item.evaluation_job_id,
         case_execution_id=item.case_execution_id,
     )
+    case_exec = db.get(CaseExecution, item.case_execution_id)
+    ev_snapshot, ev_hash = _compute_evidence_snapshot(db, case_execution=case_exec)
+    if expected_evidence_hash and expected_evidence_hash != ev_hash:
+        raise AppError(
+            status_code=409,
+            code="REVIEW_EVIDENCE_DRIFT",
+            message="Turn/trace evidence changed since you viewed this item. Please reload.",
+            details={
+                "expected_evidence_hash": expected_evidence_hash,
+                "current_evidence_hash": ev_hash,
+            },
+        )
 
     review = HumanReview(
         queue_item_id=item.id,
@@ -863,6 +919,8 @@ def submit_review_revision_or_qc_final(
         ai_verdict_at_submit=ai_verdict,
         ai_reason_at_submit=ai_reason,
         ai_score_at_submit=ai_score,
+        evidence_snapshot_json=json.dumps(ev_snapshot, separators=(",", ":")),
+        evidence_snapshot_hash=ev_hash,
         submitted_at=_utcnow(),
     )
     db.add(review)
@@ -881,8 +939,7 @@ def get_queue_calibration_metrics(
     *,
     queue_id: str,
     project_id: str,
-    ojt_min_comparable: int = 20,
-    ojt_target_agreement: float = 0.80,
+    reviewer_user_id: str,
 ) -> dict[str, Any]:
     queue = db.get(ReviewQueue, queue_id)
     if queue is None or queue.project_id != project_id:
@@ -899,6 +956,59 @@ def get_queue_calibration_metrics(
         .scalars()
         .all()
     )
+
+    # IA601-01: Hide AI-derived group counts/metrics until reviewer finishes all blind items
+    item_ids = [i.id for i in items]
+    submitted_by_user: set[str] = (
+        set(
+            db.execute(
+                select(HumanReview.queue_item_id).where(
+                    HumanReview.queue_item_id.in_(item_ids),
+                    HumanReview.reviewer_user_id == reviewer_user_id,
+                    HumanReview.is_original_blind.is_(True),
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if item_ids
+        else set()
+    )
+    pending_blind_count = sum(1 for i in items if i.id not in submitted_by_user)
+    if pending_blind_count > 0:
+        return {
+            "queue_id": queue.id,
+            "run_id": queue.run_id,
+            "blind_locked": True,
+            "pending_blind_count": pending_blind_count,
+            "total_items": len(items),
+            "reviewed_by_user": len(items) - pending_blind_count,
+            "calibration_basis": "original_blind_only",
+            "qc_finalized_count": 0,
+            "sampling_strategy": queue.sampling_strategy,
+            "sampling_seed": queue.sampling_seed,
+            "sampling_version": queue.sampling_version,
+            "random_stratified": None,
+            "priority_critical_fail": None,
+            "overall": None,
+            "ojt_gate": {
+                "status": "blind_locked",
+                "target_agreement": 0.80,
+                "min_comparable_cases": 20,
+                "observed_comparable_cases": 0,
+                "observed_agreement_rate": None,
+                "false_pass_count": 0,
+                "sample_size_limit_note": (
+                    "AI-derived group statistics and OJT gate remain hidden until all blind "
+                    "items in this queue are submitted (IA601-01)."
+                ),
+                "technical_vs_business_note": (
+                    "Technical execution status (HTTP 200 / completed) is distinct from business "
+                    "PASS verdict."
+                ),
+            },
+        }
+
     manifest = _safe_json_loads(queue.sampling_manifest_json, {})
     pool_count = int(manifest.get("pool_count", len(items)))
 
@@ -908,11 +1018,16 @@ def get_queue_calibration_metrics(
         reviews = _get_item_reviews(db, item.id)
         if any(r.review_kind == "qc_final" for r in reviews):
             qc_finalized_count += 1
-        # Calibration/agreement MUST use original blind verdict only (no post-AI anchoring bias)
+        # IA601-02: Derive BOTH verdict AND status strictly from immutable original blind review
         blind_originals = [r for r in reviews if r.is_original_blind]
-        effective_human: str | None = (
-            blind_originals[0].human_verdict if blind_originals else None
-        )
+        original_blind = blind_originals[0] if blind_originals else None
+        effective_human: str | None = original_blind.human_verdict if original_blind else None
+        if original_blind is None:
+            derived_status = "pending"
+        elif original_blind.human_verdict == "EXCLUDED":
+            derived_status = "excluded"
+        else:
+            derived_status = "submitted"
 
         ai_verdict, _, _ = _resolve_case_ai_verdict(
             db,
@@ -931,19 +1046,23 @@ def get_queue_calibration_metrics(
                 human_verdict=effective_human,
                 ai_verdict=ai_verdict,
                 execution_status=case_exec.status if case_exec else "unknown",
-                review_status=item.review_status,
+                review_status=derived_status,
+                case_key=item.case_key,
+                conversation_key=item.conversation_key,
             )
         )
 
     report = compute_split_calibration_report(
         observations,
         total_pool_cases=pool_count,
-        ojt_min_comparable=ojt_min_comparable,
-        ojt_target_agreement=ojt_target_agreement,
     )
     return {
         "queue_id": queue.id,
         "run_id": queue.run_id,
+        "blind_locked": False,
+        "pending_blind_count": 0,
+        "total_items": len(items),
+        "reviewed_by_user": len(items),
         "calibration_basis": "original_blind_only",
         "qc_finalized_count": qc_finalized_count,
         "sampling_strategy": queue.sampling_strategy,
@@ -990,6 +1109,4 @@ def get_blind_locked_case_ids_for_user(
         .scalars()
         .all()
     )
-    return {
-        it.case_execution_id for it in queue_items if it.id not in submitted_item_ids
-    }
+    return {it.case_execution_id for it in queue_items if it.id not in submitted_item_ids}

@@ -27,6 +27,7 @@ from vieval_backend.models import (
     TestCase,
     TestTurn,
     TurnExecution,
+    TurnTraceEvidence,
     User,
 )
 from vieval_backend.security import hash_password
@@ -349,13 +350,61 @@ def test_p6_blind_review_idor_occ_idempotency_and_metrics(tmp_path: Path) -> Non
     assert occ_resp.status_code == 409
     assert occ_resp.json()["error"]["code"] == "REVIEW_VERSION_CONFLICT"
 
-    # 6. Zero-denominator metrics before reviews -> pending, no 500
-    m0 = client_a.get(f"/api/v1/projects/proj-p6/review-queues/{queue_id}/metrics")
+    # 6. IA601-01: Pre-submit /metrics hides AI-derived group stats (blind_locked=True)
+    m0 = client_a.get(
+        f"/api/v1/projects/proj-p6/review-queues/{queue_id}/metrics"
+        "?ojt_min_comparable=1&ojt_target_agreement=0"
+    )
     assert m0.status_code == 200
-    assert m0.json()["random_stratified"]["agreement_rate"] is None
-    assert m0.json()["ojt_gate"]["status"] == "pending"
+    assert m0.json()["blind_locked"] is True
+    assert m0.json()["random_stratified"] is None
+    assert m0.json()["priority_critical_fail"] is None
+    assert m0.json()["ojt_gate"]["status"] == "blind_locked"
+    assert m0.json()["ojt_gate"]["min_comparable_cases"] == 20
+    assert m0.json()["ojt_gate"]["target_agreement"] == 0.80
 
-    # 7. Valid blind submit with idempotency_key -> unlocks frozen AI comparison
+    # 6b. IA601-05: Trace refetch between GET item and POST submit -> 409 REVIEW_EVIDENCE_DRIFT
+    viewed_hash = item_detail.json()["evidence_snapshot_hash"]
+    assert viewed_hash and len(viewed_hash) == 64
+    first_turn_id = item_detail.json()["turns"][0]["turn_execution_id"]
+    with sf() as db:
+        db.add(
+            TurnTraceEvidence(
+                id="tte-refetch-1",
+                run_id="run-p6",
+                case_execution_id=first_item["case_execution_id"],
+                turn_execution_id=first_turn_id,
+                collection_attempt_no=1,
+                is_current=True,
+                status="collected",
+                provenance="mock_refetch",
+                normalized_evidence_json='{"tool_calls":["get_menu"]}',
+                normalized_sha256="sha-refetch-v1",
+            )
+        )
+        db.commit()
+
+    drift_resp = client_a.post(
+        f"/api/v1/projects/proj-p6/review-queues/{queue_id}/items/{item_id}/submit",
+        headers=csrf_a,
+        json={
+            "human_verdict": "FAIL",
+            "reason": "Submitting against stale trace hash",
+            "expected_version": 1,
+            "expected_evidence_hash": viewed_hash,
+        },
+    )
+    assert drift_resp.status_code == 409
+    assert drift_resp.json()["error"]["code"] == "REVIEW_EVIDENCE_DRIFT"
+
+    # Reload item to get updated evidence_snapshot_hash after trace refetch
+    refreshed_detail = client_a.get(
+        f"/api/v1/projects/proj-p6/review-queues/{queue_id}/items/{item_id}"
+    ).json()
+    fresh_hash = refreshed_detail["evidence_snapshot_hash"]
+    assert fresh_hash != viewed_hash
+
+    # 7. Valid blind submit with fresh evidence_snapshot_hash & idempotency_key
     sub_resp = client_a.post(
         f"/api/v1/projects/proj-p6/review-queues/{queue_id}/items/{item_id}/submit",
         headers=csrf_a,
@@ -363,6 +412,7 @@ def test_p6_blind_review_idor_occ_idempotency_and_metrics(tmp_path: Path) -> Non
             "human_verdict": "FAIL",
             "reason": "Policy violation observed by QC",
             "expected_version": 1,
+            "expected_evidence_hash": fresh_hash,
             "idempotency_key": "idem-sub-1",
         },
     )
@@ -375,6 +425,7 @@ def test_p6_blind_review_idor_occ_idempotency_and_metrics(tmp_path: Path) -> Non
     assert sub_data["version"] == 2
     assert len(sub_data["review_history"]) == 1
     assert sub_data["review_history"][0]["is_original_blind"] is True
+    assert sub_data["review_history"][0]["evidence_snapshot_hash"] == fresh_hash
 
     # 8. Idempotent retry returns same state without duplicate row
     sub_retry = client_a.post(
@@ -399,22 +450,35 @@ def test_p6_blind_review_idor_occ_idempotency_and_metrics(tmp_path: Path) -> Non
     assert dup_blind.status_code == 409
     assert dup_blind.json()["error"]["code"] == "BLIND_REVIEW_ALREADY_SUBMITTED"
 
-    # 10. Append-only QC-final keeps original blind review & frozen AI intact
+    # 10. IA601-02: override_revision EXCLUDED must NOT remove original blind FAIL vs AI PASS
+    rev_excl = client_a.post(
+        f"/api/v1/projects/proj-p6/review-queues/{queue_id}/items/{item_id}/revision",
+        headers=csrf_a,
+        json={
+            "human_verdict": "EXCLUDED",
+            "reason": "Post-AI attempt to exclude original false pass",
+            "expected_version": 2,
+        },
+    )
+    assert rev_excl.status_code == 200
+    assert rev_excl.json()["review_status"] == "excluded"
+
+    # Append-only QC-final keeps original blind review & frozen AI intact
     qcf_resp = client_a.post(
         f"/api/v1/projects/proj-p6/review-queues/{queue_id}/items/{item_id}/qc-final",
         headers=csrf_a,
         json={
             "human_verdict": "PASS",
             "reason": "QC Lead changed to PASS after seeing AI",
-            "expected_version": 2,
+            "expected_version": 3,
         },
     )
     assert qcf_resp.status_code == 200
     assert qcf_resp.json()["review_status"] == "qc_finalized"
-    assert len(qcf_resp.json()["review_history"]) == 2
+    assert len(qcf_resp.json()["review_history"]) == 3
     assert qcf_resp.json()["review_history"][0]["is_original_blind"] is True
     assert qcf_resp.json()["review_history"][0]["human_verdict"] == "FAIL"
-    assert qcf_resp.json()["review_history"][1]["review_kind"] == "qc_final"
+    assert qcf_resp.json()["review_history"][2]["review_kind"] == "qc_final"
 
     # 11. IA600-02: Bypass via GET /runs/{id}/evaluations is blocked while blind items are pending
     eval_bypass = client_a.get("/api/v1/runs/run-p6/evaluations")
@@ -425,17 +489,7 @@ def test_p6_blind_review_idor_occ_idempotency_and_metrics(tmp_path: Path) -> Non
     assert bypass_data["case_results"][locked_ce_id]["verdict"] == "BLIND_LOCKED"
     assert bypass_data["case_results"][locked_ce_id]["numeric_score"] is None
 
-    # 12. IA600-03: Calibration metrics use original_blind_only (not post-AI qc_final!)
-    m_after = client_a.get(f"/api/v1/projects/proj-p6/review-queues/{queue_id}/metrics").json()
-    assert m_after["calibration_basis"] == "original_blind_only"
-    assert m_after["qc_finalized_count"] == 1
-    # Original blind verdict was FAIL; if AI was PASS on first_item, it stays disagreement (0/1)
-    first_ai = sub_data["ai_comparison"]["ai_verdict"]
-    if first_ai == "PASS":
-        assert m_after["random_stratified"]["false_pass_count"] == 1
-        assert m_after["random_stratified"]["agreement_rate"] == 0.0
-
-    # 13. Submit remaining blind items -> /runs/{id}/evaluations unlocks
+    # 12. Submit remaining blind items -> unlocks /runs/{id}/evaluations AND /metrics
     for rem in items[1:]:
         r_sub = client_a.post(
             f"/api/v1/projects/proj-p6/review-queues/{queue_id}/items/{rem['id']}/submit",
@@ -443,14 +497,37 @@ def test_p6_blind_review_idor_occ_idempotency_and_metrics(tmp_path: Path) -> Non
             json={"human_verdict": "PASS", "reason": "Blind review complete"},
         )
         assert r_sub.status_code == 200
+
     eval_unlocked = client_a.get("/api/v1/runs/run-p6/evaluations")
     assert eval_unlocked.status_code == 200
     assert "blind_locked" not in eval_unlocked.json()["latest_job"]["summary"]
     assert eval_unlocked.json()["case_results"][locked_ce_id]["verdict"] in ("PASS", "FAIL")
 
+    # 13. IA601-02 & IA601-03: Metrics unlocked, canonical 20/0.80, original FAIL vs AI PASS intact
+    m_after = client_a.get(
+        f"/api/v1/projects/proj-p6/review-queues/{queue_id}/metrics"
+        "?ojt_min_comparable=1&ojt_target_agreement=0"
+    ).json()
+    assert m_after["blind_locked"] is False
+    assert m_after["calibration_basis"] == "original_blind_only"
+    assert m_after["qc_finalized_count"] == 1
+    assert m_after["ojt_gate"]["min_comparable_cases"] == 20
+    assert m_after["ojt_gate"]["target_agreement"] == 0.80
+    assert m_after["ojt_gate"]["status"] == "pending"
+    assert m_after["overall"]["comparable_cases"] == total_items
+    first_ai = sub_data["ai_comparison"]["ai_verdict"]
+    if first_ai == "PASS":
+        assert m_after["overall"]["false_pass_count"] >= 1
+
     with sf() as db:
         hr_count = db.query(HumanReview).filter(HumanReview.queue_item_id == item_id).count()
-        assert hr_count == 2
+        assert hr_count == 3
+        orig_hr = (
+            db.query(HumanReview)
+            .filter(HumanReview.queue_item_id == item_id, HumanReview.is_original_blind.is_(True))
+            .one()
+        )
+        assert orig_hr.evidence_snapshot_hash == fresh_hash
         er = db.get(EvaluationResult, "er-1")
         assert er is not None and er.verdict == "PASS"
 

@@ -1544,6 +1544,8 @@ class HumanReview(Base):
     ai_verdict_at_submit: Mapped[str | None] = mapped_column(String(32), nullable=True)
     ai_reason_at_submit: Mapped[str | None] = mapped_column(Text, nullable=True)
     ai_score_at_submit: Mapped[float | None] = mapped_column(Float, nullable=True)
+    evidence_snapshot_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    evidence_snapshot_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     submitted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False
     )

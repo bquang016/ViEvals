@@ -62,6 +62,7 @@ class BlindReviewSubmitIn(BaseModel):
     reason: str = Field(default="", max_length=4000)
     notes: str = Field(default="", max_length=4000)
     expected_version: int | None = Field(default=None, ge=1)
+    expected_evidence_hash: str | None = Field(default=None, min_length=64, max_length=64)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
 
@@ -72,6 +73,7 @@ class ReviewRevisionIn(BaseModel):
     reason: str = Field(default="", max_length=4000)
     notes: str = Field(default="", max_length=4000)
     expected_version: int | None = Field(default=None, ge=1)
+    expected_evidence_hash: str | None = Field(default=None, min_length=64, max_length=64)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
 
@@ -293,6 +295,7 @@ def submit_blind_review_endpoint(
         reason=body.reason,
         notes=body.notes,
         expected_version=body.expected_version,
+        expected_evidence_hash=body.expected_evidence_hash,
         idempotency_key=body.idempotency_key,
     )
 
@@ -324,6 +327,7 @@ def submit_review_revision_endpoint(
         reason=body.reason,
         notes=body.notes,
         expected_version=body.expected_version,
+        expected_evidence_hash=body.expected_evidence_hash,
         idempotency_key=body.idempotency_key,
     )
 
@@ -355,6 +359,7 @@ def submit_qc_final_endpoint(
         reason=body.reason,
         notes=body.notes,
         expected_version=body.expected_version,
+        expected_evidence_hash=body.expected_evidence_hash,
         idempotency_key=body.idempotency_key,
     )
 
@@ -365,8 +370,6 @@ def get_queue_metrics_endpoint(
     queue_id: str,
     auth: Annotated[tuple[User, UserSession], Depends(get_current_auth)],
     db: Annotated[Session, Depends(get_db)],
-    ojt_min_comparable: int = Query(default=20, ge=1, le=500),
-    ojt_target_agreement: float = Query(default=0.80, ge=0.0, le=1.0),
 ) -> dict[str, Any]:
     user, _ = auth
     _ensure_project_owner(db, project_id, user.id)
@@ -374,6 +377,5 @@ def get_queue_metrics_endpoint(
         db,
         queue_id=queue_id,
         project_id=project_id,
-        ojt_min_comparable=ojt_min_comparable,
-        ojt_target_agreement=ojt_target_agreement,
+        reviewer_user_id=user.id,
     )

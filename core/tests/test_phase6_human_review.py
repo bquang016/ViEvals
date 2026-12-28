@@ -90,9 +90,7 @@ def test_metrics_confusion_matrix_zero_denominator_and_split_report() -> None:
             "ce-8", "priority_critical_fail", "FAIL", "FAIL", "completed", "submitted"
         ),
     ]
-    report = compute_split_calibration_report(
-        obs, total_pool_cases=40, ojt_min_comparable=20, ojt_target_agreement=0.80
-    )
+    report = compute_split_calibration_report(obs, total_pool_cases=40)
     rs = report.random_stratified
     assert rs.total_pool_cases == 40
     assert rs.sampled_cases == 7
@@ -119,15 +117,60 @@ def test_metrics_confusion_matrix_zero_denominator_and_split_report() -> None:
     # OJT gate is pending because comparable_cases (4) < 20
     assert report.ojt_gate.status == "pending"
 
-    # With 20 comparable cases >= 80% agreement -> pass
+    # IA601-03: Repeated case_key/conversation_key does NOT inflate OJT gate to 20
+    repeated_obs = [
+        ReviewObservation(
+            f"c-{i}",
+            "random_stratified",
+            "PASS",
+            "PASS",
+            "completed",
+            "submitted",
+            case_key="DUP-CASE",
+            conversation_key="DUP-CONV",
+        )
+        for i in range(25)
+    ]
+    rep_report = compute_split_calibration_report(repeated_obs)
+    assert rep_report.ojt_gate.observed_comparable_cases == 1
+    assert rep_report.ojt_gate.status == "pending"
+
+    # With 20 unique comparable cases >= 80% agreement -> pass
     twenty_obs = [
-        ReviewObservation(f"c-{i}", "random_stratified", "PASS", "PASS", "completed", "submitted")
+        ReviewObservation(
+            f"c-{i}",
+            "random_stratified",
+            "PASS",
+            "PASS",
+            "completed",
+            "submitted",
+            case_key=f"CASE-{i}",
+            conversation_key=f"CONV-{i}",
+        )
         for i in range(18)
     ] + [
-        ReviewObservation("c-18", "random_stratified", "FAIL", "PASS", "completed", "submitted"),
-        ReviewObservation("c-19", "random_stratified", "FAIL", "FAIL", "completed", "submitted"),
+        ReviewObservation(
+            "c-18",
+            "random_stratified",
+            "FAIL",
+            "PASS",
+            "completed",
+            "submitted",
+            case_key="CASE-18",
+            conversation_key="CONV-18",
+        ),
+        ReviewObservation(
+            "c-19",
+            "random_stratified",
+            "FAIL",
+            "FAIL",
+            "completed",
+            "submitted",
+            case_key="CASE-19",
+            conversation_key="CONV-19",
+        ),
     ]
-    pass_report = compute_split_calibration_report(twenty_obs, ojt_min_comparable=20)
+    pass_report = compute_split_calibration_report(twenty_obs)
     assert pass_report.ojt_gate.status == "pass"
     assert pass_report.ojt_gate.observed_agreement_rate == 0.95
     assert pass_report.ojt_gate.false_pass_count == 1
