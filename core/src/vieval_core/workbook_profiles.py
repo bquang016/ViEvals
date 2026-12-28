@@ -234,6 +234,52 @@ def build_company_six_field_template_profile() -> ImportProfileConfig:
     )
 
 
+def build_structured_uat_workbook_profile() -> ImportProfileConfig:
+    """Generic structured multi-turn UAT workbook template (case_key/conversation_key)."""
+    return ImportProfileConfig(
+        profile_key="structured_uat_workbook_v1",
+        name="Structured Multi-Turn UAT Workbook Template",
+        version_number=1,
+        description=(
+            "Generic structured UAT workbook mapping case_key, conversation_key, turn_index, "
+            "category, precondition, input_payload, expected_behavior, and traceability_ref "
+            "with explicit conversation grouping and $RESET session boundaries."
+        ),
+        source_sheet_aliases=["Test data", "Test Cases", "Cases"],
+        preconditions_sheet_aliases=["PRECONDITIONS", "_PRECONDITIONS"],
+        traceability_sheet_aliases=["Traceability"],
+        header_row=1,
+        column_mappings={
+            "conversation_key": ["conversation_key", "conversation_id", "conv_key"],
+            "raw_row_key": ["case_key", "external_case_key", "id"],
+            "turn_index": ["turn_index", "turn_no", "turn"],
+            "section_name": ["category", "section_name"],
+            "preconditions_raw": [
+                "precondition",
+                "preconditions",
+                "custom_preconds",
+                "custom_precond",
+            ],
+            "input_payload": ["input_payload", "input", "prompt"],
+            "expected_behavior": ["expected_behavior", "expected"],
+            "expected_flow": ["expected_flow", "flow"],
+            "traceability_ref": ["traceability_ref", "trace_ref"],
+        },
+        required_fields=["input_payload"],
+        unmapped_behavior="preserve_raw",
+        transforms=["trim", "normalize_newlines"],
+        session_boundary_policy=SessionBoundaryPolicy(
+            mode="explicit_conversation_id",
+            reset_markers=["$RESET"],
+            marker_match_mode="token",
+            missing_initial_boundary_policy="start_new_conversation",
+            continuation_without_marker="continue_previous",
+            metadata_ref_prefixes=["_USER_METADATA_"],
+            unknown_marker_policy="preserve_and_block_publish",
+        ),
+    )
+
+
 def build_helpdesk_template_profile() -> ImportProfileConfig:
     """Independent synthetic IT Helpdesk Assistant template (CP10, P40-AC33)."""
     return ImportProfileConfig(
@@ -519,7 +565,15 @@ def _extract_preconditions_sheet_refs(
                     seen_hdrs[h] = i
             if h in {"key", "name", "ref", "ref_key", "precondition_key", "id"}:
                 key_col = i
-            elif h in {"value", "json", "payload", "metadata_json", "definition", "content"}:
+            elif h in {
+                "value",
+                "json",
+                "payload",
+                "metadata_json",
+                "default_metadata_json",
+                "definition",
+                "content",
+            }:
                 val_col = i
 
     seen_ref_norm: dict[str, tuple[int, str]] = {}
@@ -687,6 +741,7 @@ def _extract_traceability_sheet_links(
         exp_beh = _pick(row, ("expected_behavior", "expected_behavior_ref", "behavior"))
         src_ver = _pick(row, ("version", "source_version", "rule_version")) or "v1"
         row_key = _pick(row, ("case_id", "id", "raw_row_key", "external_case_key"))
+        trace_ref = _pick(row, ("traceability_ref", "trace_ref"))
         conv_key = _pick(row, ("conversation_key", "conversation_id", "conv_key"))
         raw_scope = _pick(row, ("scope", "link_scope", "target_scope"))
 
@@ -801,6 +856,9 @@ def _extract_traceability_sheet_links(
             if row_key:
                 scope = "row"
                 target_key = row_key
+            elif trace_ref:
+                scope = "row"
+                target_key = trace_ref
             elif conv_key:
                 scope = "conversation"
                 target_key = conv_key
@@ -817,7 +875,7 @@ def _extract_traceability_sheet_links(
                         severity="blocking",
                         message=(
                             f"Traceability row {row_no} in '{sheet_name}' has no target key "
-                            "(case_id, conversation_key, or expected_flow)."
+                            "(case_id, traceability_ref, conversation_key, or expected_flow)."
                         ),
                     )
                 )
@@ -1038,6 +1096,8 @@ def parse_workbook_with_profile(
         policy = profile.session_boundary_policy
         reset_marker_set = set(policy.reset_markers)
         seen_raw_row_keys: set[str] = set(existing_external_keys or set())
+        seen_conv_turn_keys: set[tuple[str, int]] = set()
+        seen_explicit_conv_keys: set[str] = set()
         raw_rows: list[RawWorkbookRow] = []
         compiled_conversations: list[CompiledConversation] = []
         current_conv: CompiledConversation | None = None
@@ -1107,7 +1167,80 @@ def parse_workbook_with_profile(
                 if raw_row_key_val is not None and str(raw_row_key_val).strip()
                 else None
             )
-            if raw_row_key:
+            explicit_conv_val = _get_field("conversation_key")
+            explicit_conv_key = (
+                str(explicit_conv_val).strip()
+                if explicit_conv_val is not None and str(explicit_conv_val).strip()
+                else None
+            )
+            turn_idx_val = _get_field("turn_index")
+            parsed_turn_no: int | None = None
+            if turn_idx_val is not None and str(turn_idx_val).strip():
+                try:
+                    parsed_turn_no = int(str(turn_idx_val).strip())
+                except ValueError:
+                    row_has_blocking = True
+                    row_issues.append(
+                        WorkbookRowIssue(
+                            row_number=row_no,
+                            sheet_name=selected_sheet,
+                            field="turn_index",
+                            code="INVALID_TURN_INDEX",
+                            severity="blocking",
+                            message=f"Invalid turn_index '{turn_idx_val}' at row {row_no}.",
+                            raw_value=turn_idx_val,
+                        )
+                    )
+
+            if policy.mode == "explicit_conversation_id":
+                effective_group_key = explicit_conv_key or raw_row_key
+                if effective_group_key:
+                    is_same_as_current = (
+                        current_conv is not None
+                        and current_conv.conversation_key == effective_group_key
+                    )
+                    if not is_same_as_current:
+                        if effective_group_key in seen_explicit_conv_keys or (
+                            existing_external_keys and effective_group_key in existing_external_keys
+                        ):
+                            row_has_blocking = True
+                            row_issues.append(
+                                WorkbookRowIssue(
+                                    row_number=row_no,
+                                    sheet_name=selected_sheet,
+                                    field="conversation_key",
+                                    code="DUPLICATE_EXTERNAL_KEY",
+                                    severity="blocking",
+                                    message=(
+                                        f"Duplicate/non-contiguous conversation key "
+                                        f"'{effective_group_key}' at row {row_no}."
+                                    ),
+                                    raw_value=effective_group_key,
+                                )
+                            )
+                        else:
+                            seen_explicit_conv_keys.add(effective_group_key)
+                    if parsed_turn_no is not None:
+                        ct_sig = (effective_group_key, parsed_turn_no)
+                        if ct_sig in seen_conv_turn_keys:
+                            row_has_blocking = True
+                            row_issues.append(
+                                WorkbookRowIssue(
+                                    row_number=row_no,
+                                    sheet_name=selected_sheet,
+                                    field="turn_index",
+                                    code="DUPLICATE_TURN_INDEX",
+                                    severity="blocking",
+                                    message=(
+                                        f"Duplicate turn_index {parsed_turn_no} for "
+                                        f"conversation '{effective_group_key}' at row {row_no}."
+                                    ),
+                                    raw_value=parsed_turn_no,
+                                )
+                            )
+                        else:
+                            seen_conv_turn_keys.add(ct_sig)
+            elif raw_row_key:
                 if raw_row_key in seen_raw_row_keys:
                     row_has_blocking = True
                     row_issues.append(
@@ -1135,6 +1268,12 @@ def parse_workbook_with_profile(
             expected_flow = (
                 str(expected_flow_val).strip()
                 if expected_flow_val is not None and str(expected_flow_val).strip()
+                else None
+            )
+            trace_ref_val = _get_field("traceability_ref")
+            row_trace_ref = (
+                str(trace_ref_val).strip()
+                if trace_ref_val is not None and str(trace_ref_val).strip()
                 else None
             )
             precond_raw = str(_get_field("preconditions_raw") or "").strip()
@@ -1200,7 +1339,7 @@ def parse_workbook_with_profile(
                     (pref for pref in policy.metadata_ref_prefixes if tok.startswith(pref)),
                     None,
                 )
-                if matched_prefix is not None:
+                if matched_prefix is not None or tok in precond_refs:
                     if tok in precond_refs:
                         ref_val = precond_refs[tok]
                         used_resolved_refs[tok] = ref_val
@@ -1344,7 +1483,19 @@ def parse_workbook_with_profile(
                 else:
                     start_new_conv = False
             else:
-                start_new_conv = current_conv is None
+                # explicit_conversation_id mode: group by conversation_key (or raw_row_key)
+                target_group = explicit_conv_key or raw_row_key
+                if target_group is None:
+                    start_new_conv = True
+                else:
+                    start_new_conv = (
+                        current_conv is None or current_conv.conversation_key != target_group
+                    )
+                if has_reset_marker and not start_new_conv:
+                    # Mid-case $RESET boundary (e.g. session isolation test case):
+                    # keep in same case/conversation while marking isolated session rotation.
+                    row_metadata["has_reset_marker"] = True
+                    row_metadata["session_policy"] = "new_session"
 
             # IA403-02: Compute effective layered metadata AFTER session boundary resolution.
             # New/reset sessions NEVER inherit prior conversation metadata; continuations without
@@ -1410,7 +1561,12 @@ def parse_workbook_with_profile(
 
             if start_new_conv:
                 conv_counter += 1
-                conv_key = f"{selected_sheet.replace(' ', '_').lower()}_conv_{conv_counter:04d}"
+                if policy.mode == "explicit_conversation_id" and (
+                    explicit_conv_key or raw_row_key
+                ):
+                    conv_key = str(explicit_conv_key or raw_row_key)
+                else:
+                    conv_key = f"{selected_sheet.replace(' ', '_').lower()}_conv_{conv_counter:04d}"
                 current_conv = CompiledConversation(
                     conversation_key=conv_key,
                     title=section_name or raw_row_key or conv_key,
@@ -1424,7 +1580,7 @@ def parse_workbook_with_profile(
             else:
                 assert current_conv is not None
                 # Surface mid-conversation metadata change rather than guessing (CP06)
-                if row_metadata and current_conv.resolved_metadata:
+                if not has_reset_marker and row_metadata and current_conv.resolved_metadata:
                     if not json_semantic_equal(current_conv.resolved_metadata, effective_turn_meta):
                         row_issues.append(
                             WorkbookRowIssue(
@@ -1455,6 +1611,8 @@ def parse_workbook_with_profile(
             candidate_links: list[tuple[int, TraceabilityLinkSpec]] = []
             if raw_row_key and raw_row_key in trace_by_row:
                 candidate_links.extend(trace_by_row[raw_row_key])
+            if row_trace_ref and row_trace_ref in trace_by_row:
+                candidate_links.extend(trace_by_row[row_trace_ref])
             if current_conv.conversation_key in trace_by_conv:
                 candidate_links.extend(trace_by_conv[current_conv.conversation_key])
             if expected_flow and expected_flow in trace_by_flow:

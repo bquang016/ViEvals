@@ -37,9 +37,16 @@ class Settings(BaseSettings):
     artifact_root: str = "./.vieval_data/artifacts"
     artifact_max_bytes: int = 10 * 1024 * 1024  # 10 MiB default cap (F04)
 
-    allowed_mock_endpoints: str = ""  # Fail-closed allowlist for Phase 1 mock HTTP targets (F01)
-    allow_external_cloud: bool = False  # Phase 2 $0 local-first guard (DR04-C, P2-AC33)
-    allowed_local_origins: str = ""  # Explicit authorized local/internal origins (P2.7, DR04-B)
+    allowed_mock_endpoints: str = ""
+    allow_external_cloud: bool = False
+    allowed_local_origins: str = (
+        "http://127.0.0.1:7860,http://127.0.0.1:8000,"
+        "http://localhost:7860,http://localhost:8000,"
+        "http://host.docker.internal:7860,http://host.docker.internal:8000"
+    )
+    allow_limited_live_execution: bool = False
+    allow_limited_live_judge: bool = False
+    live_judge_allowed_origins: str = ""
 
     @property
     def allowed_origins_list(self) -> list[str]:
@@ -48,6 +55,12 @@ class Settings(BaseSettings):
     @property
     def allowed_local_origins_list(self) -> list[str]:
         return [o.strip().rstrip("/") for o in self.allowed_local_origins.split(",") if o.strip()]
+
+    @property
+    def live_judge_allowed_origins_list(self) -> list[str]:
+        return [
+            o.strip().rstrip("/") for o in self.live_judge_allowed_origins.split(",") if o.strip()
+        ]
 
     @property
     def allowed_env_secret_refs_set(self) -> frozenset[str]:

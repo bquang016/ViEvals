@@ -22,7 +22,7 @@ import {
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { apiClient, normalizeApiError } from "../api/client";
 import type { components } from "../api/schema";
-import { useAppStore } from "../store/useAppStore";
+import { buildCanonicalTabId, useAppStore } from "../store/useAppStore";
 import { CaseBuilderModal } from "./datasets/CaseBuilderModal";
 import { getDatasetsCopy } from "./datasets/i18n";
 import {
@@ -70,9 +70,9 @@ function lifecycleTone(status: string): "pass" | "uncertain" | "neutral" {
 /**
  * Modular No-code First Datasets, Test Cases & Rules Workspace (P3.12, P3.1 R04-R06).
  */
-export function DatasetsView() {
+export function DatasetsView({ tabId }: { tabId?: string } = {}) {
   const queryClient = useQueryClient();
-  const { activeProjectId, locale } = useAppStore();
+  const { activeProjectId, locale, openTab, setTabDirty } = useAppStore();
   const t = getDatasetsCopy(locale);
   const { pushToast } = useToast();
 
@@ -106,6 +106,14 @@ export function DatasetsView() {
   const [publishConfirmOpen, setPublishConfirmOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [importPreview, setImportPreview] = useState<ImportPreviewResponse | null>(null);
+
+  // Track unsaved modal work on this tab so closing warns before discard (WS03/WS04)
+  useEffect(() => {
+    if (!tabId) return;
+    const isDirty = caseModalOpen || Boolean(editingModalCase) || importOpen;
+    setTabDirty(tabId, isDirty);
+    return () => setTabDirty(tabId, false);
+  }, [tabId, caseModalOpen, editingModalCase, importOpen, setTabDirty]);
 
   // No-code Dataset Variables & Resources state
   const [draftVarEntries, setDraftVarEntries] = useState<VisualObjectEntry[]>([]);
@@ -1048,7 +1056,7 @@ export function DatasetsView() {
                       onClick={() => setPublishConfirmOpen(true)}
                     >
                       <GitBranch className="h-3.5 w-3.5" />
-                      Publish Snapshot
+                      {t.publishSnapshot}
                     </Button>
                   ) : (
                     !activeDataset.current_draft_version_id && (
@@ -1060,9 +1068,27 @@ export function DatasetsView() {
                         disabled={newDraftMutation.isPending}
                       >
                         <Copy className="h-3.5 w-3.5" />
-                        New Draft (Copy-on-Write)
+                        {t.newDraftCow}
                       </Button>
                     )
+                  )}
+                  {activeVersion?.is_immutable && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      data-testid="dataset-next-go-runs"
+                      onClick={() =>
+                        openTab({
+                          id: buildCanonicalTabId("runs", activeProjectId),
+                          kind: "runs",
+                          titleKey: "navRuns",
+                          projectId: activeProjectId ?? undefined,
+                          closable: true,
+                        })
+                      }
+                    >
+                      {t.goToRunsCta} →
+                    </Button>
                   )}
                   {activeVersion && (
                     <a
@@ -1072,7 +1098,7 @@ export function DatasetsView() {
                       className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] px-2.5 text-xs font-medium text-[var(--ve-text-primary)] hover:bg-[var(--ve-bg-subtle)]"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      Export XLSX
+                      {t.exportXlsx}
                     </a>
                   )}
                 </div>
@@ -1758,12 +1784,12 @@ export function DatasetsView() {
         onOpenChange={(open) => {
           if (!open) setPublishConfirmOpen(false);
         }}
-        title="Publish Immutable Snapshot?"
-        description="Publishing freezes all test cases, turns, variables, default persona, and referenced persona/fixture/rule versions with a canonical SHA-256 hash."
+        title={t.publishConfirmTitle}
+        description={t.publishConfirmDesc}
       >
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={() => setPublishConfirmOpen(false)}>
-            Cancel
+            {t.cancel}
           </Button>
           <Button
             variant="primary"
@@ -1771,7 +1797,7 @@ export function DatasetsView() {
             disabled={publishMutation.isPending}
             onClick={() => publishMutation.mutate()}
           >
-            Confirm Publish
+            {t.confirmPublish}
           </Button>
         </div>
       </ModalDialog>

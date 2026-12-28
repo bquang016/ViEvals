@@ -80,13 +80,25 @@ describe("Phase 2 Official DR-05 Frontend UI", () => {
     store.toggleSidebar();
     expect(useAppStore.getState().sidebarCollapsed).toBe(true);
 
-    store.openTab({ id: "projects", kind: "projects", titleKey: "navProjects", closable: true });
-    expect(useAppStore.getState().tabs.map((t) => t.id)).toEqual(["overview", "projects"]);
-    expect(useAppStore.getState().activeTabId).toBe("projects");
+    store.setActiveSection("projects");
+    expect(useAppStore.getState().activeSection).toBe("projects");
+    expect(useAppStore.getState().tabs).toEqual([]);
 
-    store.closeTab("projects");
-    expect(useAppStore.getState().tabs.map((t) => t.id)).toEqual(["overview"]);
-    expect(useAppStore.getState().activeTabId).toBe("overview");
+    store.openTab({
+      id: "p:proj-1:runs:run-1",
+      kind: "runs",
+      titleKey: "navRuns",
+      label: "Run 1",
+      projectId: "proj-1",
+      resourceId: "run-1",
+      closable: true,
+    });
+    expect(useAppStore.getState().tabs.map((t) => t.id)).toEqual(["p:proj-1:runs:run-1"]);
+    expect(useAppStore.getState().activeTabId).toBe("p:proj-1:runs:run-1");
+
+    store.closeTab("p:proj-1:runs:run-1");
+    expect(useAppStore.getState().tabs).toEqual([]);
+    expect(useAppStore.getState().activeTabId).toBeNull();
   });
 
   it("prefers fresh browser CSRF cookie over stale in-memory token for multi-tab safety", () => {

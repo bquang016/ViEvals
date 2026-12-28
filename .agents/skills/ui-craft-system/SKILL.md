@@ -88,3 +88,34 @@ Applies to every view, including login, splash, onboarding, and marketing panels
 - [ ] Control heights are `28/32/36px` and consistent within a group; `cursor-pointer` and focus rings present.
 - [ ] Light and System (dark) modes checked; text meets WCAG AA. Report anything you could not verify.
 - [ ] Nothing from the section 6 anti-pattern list is present.
+
+## 8. Browser E2E Testing (Playwright): Reuse What Is Installed
+ 
+The network is slow. Never download or upgrade Playwright or its browsers when a usable copy exists.
+ 
+1. **Check without downloading**, in this order:
+   - Project: `npx --no-install playwright --version`
+   - Global: `playwright --version`
+   - Python projects: `python -m playwright --version`
+2. **If found, use that exact version.** No `@latest`, no `npm update`, no reinstall. A newer release is not a reason to upgrade.
+3. **Check browsers** with the same command prefix plus `install --list`. If the matching browser is missing but Google Chrome or Edge is installed, run with `channel: 'chrome'` or `channel: 'msedge'` instead of downloading.
+4. **Install only if no Playwright exists.** If `package.json` or the lockfile already pins a version, install from it (`npm ci`). Otherwise tell the user first, then add `@playwright/test` and install Chromium only (`npx playwright install chromium`).
+5. **If a download or run fails,** do not retry repeatedly or switch versions. Report the error and what was left untested.
+6. Report the Playwright version and browser used.
+
+## 9. Extending the UI Kit
+ 
+Try in this order: existing component -> composition of existing components -> new variant or prop -> new component.
+ 
+**Allowed without asking:**
+- A new optional variant or prop that leaves existing defaults and usages unchanged.
+- A new component, when no existing one or composition fits the feature.
+ 
+Every addition must live in the kit folder, use existing `--ve-*` tokens, follow this skill, cover its relevant states (hover, focus, disabled, loading, error), work in Light and Dark, and get an example in `/dev/ui-kit`.
+ 
+**Ask first:**
+- Changing the look, behavior, or API of an existing component, or removing one.
+- Adding or changing tokens.
+- Installing a new UI dependency.
+ 
+At the end, list each addition and why existing pieces did not fit.

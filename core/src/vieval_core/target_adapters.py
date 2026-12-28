@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from typing import Any, Literal
@@ -514,16 +515,28 @@ class RestTargetAdapter(TargetAdapter):
         session_id: str,
     ) -> TargetInvocationResult:
         start = time.perf_counter()
+        wire_req_bytes = (
+            b""
+            if self._config.http_method == "GET"
+            else json.dumps(rendered_body, ensure_ascii=False).encode("utf-8")
+        )
         try:
             if self._config.http_method == "GET":
                 resp = await client.get(self._validated_url, headers=headers)
             else:
-                resp = await client.post(self._validated_url, json=rendered_body, headers=headers)
+                resp = await client.post(
+                    self._validated_url,
+                    content=wire_req_bytes,
+                    headers={"Content-Type": "application/json", **headers},
+                )
             latency_ms = (time.perf_counter() - start) * 1000.0
+            wire_resp_bytes = bytes(resp.content)
 
             if 300 <= resp.status_code < 400:
                 return TargetInvocationResult(
                     status_code=resp.status_code,
+                    raw_request_bytes=wire_req_bytes,
+                    raw_response_bytes=wire_resp_bytes,
                     latency_ms=latency_ms,
                     session_id=session_id,
                     error_code="REDIRECT_BLOCKED",
@@ -543,6 +556,8 @@ class RestTargetAdapter(TargetAdapter):
                     status_code=resp.status_code,
                     response_text=resp.text,
                     response_json=body_json,
+                    raw_request_bytes=wire_req_bytes,
+                    raw_response_bytes=wire_resp_bytes,
                     latency_ms=latency_ms,
                     session_id=session_id,
                     error_code=f"HTTP_{resp.status_code}",
@@ -567,6 +582,8 @@ class RestTargetAdapter(TargetAdapter):
                 status_code=resp.status_code,
                 response_text=str(extracted_text) if extracted_text is not None else resp.text,
                 response_json=body_json,
+                raw_request_bytes=wire_req_bytes,
+                raw_response_bytes=wire_resp_bytes,
                 latency_ms=latency_ms,
                 session_id=session_id,
                 normalized_trace=(extracted_trace if isinstance(extracted_trace, dict) else None),
@@ -663,13 +680,16 @@ class LangflowTargetAdapter(TargetAdapter):
 
     @staticmethod
     def _extract_langflow_text(body: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
+        candidates: list[tuple[str, dict[str, Any] | None]] = []
         outputs = body.get("outputs")
-        if isinstance(outputs, list) and outputs:
-            first = outputs[0]
-            inner = first.get("outputs") if isinstance(first, dict) else None
-            if isinstance(inner, list) and inner:
-                entry = inner[0]
-                if isinstance(entry, dict):
+        if isinstance(outputs, list):
+            for group in outputs:
+                inner = group.get("outputs") if isinstance(group, dict) else None
+                if not isinstance(inner, list):
+                    continue
+                for entry in inner:
+                    if not isinstance(entry, dict):
+                        continue
                     results = entry.get("results") or {}
                     msg = results.get("message") if isinstance(results, dict) else None
                     text: str | None = None
@@ -680,7 +700,10 @@ class LangflowTargetAdapter(TargetAdapter):
                         if isinstance(art_msg, str):
                             text = art_msg
                     logs = entry.get("logs") if isinstance(entry.get("logs"), dict) else None
-                    return text, logs
+                    if text is not None:
+                        candidates.append((text, logs))
+        if len(candidates) == 1:
+            return candidates[0]
         return None, None
 
     async def invoke(
@@ -693,9 +716,18 @@ class LangflowTargetAdapter(TargetAdapter):
     ) -> TargetInvocationResult:
         eff_timeout = timeout_sec or self._config.timeout_sec
         headers = self._build_headers(idempotency_key=idempotency_key)
-        input_val = payload.get("input", payload.get("message", ""))
+        input_val = next(
+            (payload[key] for key in ("input_value", "text", "input", "message") if key in payload),
+            None,
+        )
+        if not isinstance(input_val, str) or not input_val.strip():
+            return TargetInvocationResult(
+                session_id=session_id,
+                error_code="LANGFLOW_INPUT_MISSING",
+                error_message="Langflow requires a non-empty text input.",
+            )
         lf_body: dict[str, Any] = {
-            "input_value": str(input_val),
+            "input_value": input_val,
             "input_type": self._config.input_type,
             "output_type": self._config.output_type,
             "session_id": session_id,
@@ -744,13 +776,21 @@ class LangflowTargetAdapter(TargetAdapter):
         session_id: str,
     ) -> TargetInvocationResult:
         start = time.perf_counter()
+        wire_req_bytes = json.dumps(lf_body, ensure_ascii=False).encode("utf-8")
         try:
-            resp = await client.post(self._validated_url, json=lf_body, headers=headers)
+            resp = await client.post(
+                self._validated_url,
+                content=wire_req_bytes,
+                headers={"Content-Type": "application/json", **headers},
+            )
             latency_ms = (time.perf_counter() - start) * 1000.0
+            wire_resp_bytes = bytes(resp.content)
 
             if 300 <= resp.status_code < 400:
                 return TargetInvocationResult(
                     status_code=resp.status_code,
+                    raw_request_bytes=wire_req_bytes,
+                    raw_response_bytes=wire_resp_bytes,
                     latency_ms=latency_ms,
                     session_id=session_id,
                     error_code="REDIRECT_BLOCKED",
@@ -770,6 +810,8 @@ class LangflowTargetAdapter(TargetAdapter):
                     status_code=resp.status_code,
                     response_text=resp.text,
                     response_json=body_json,
+                    raw_request_bytes=wire_req_bytes,
+                    raw_response_bytes=wire_resp_bytes,
                     latency_ms=latency_ms,
                     session_id=session_id,
                     error_code=f"HTTP_{resp.status_code}",
@@ -790,12 +832,16 @@ class LangflowTargetAdapter(TargetAdapter):
 
             return TargetInvocationResult(
                 status_code=resp.status_code,
-                response_text=text if text is not None else resp.text,
+                response_text=text,
                 response_json=body_json,
+                raw_request_bytes=wire_req_bytes,
+                raw_response_bytes=wire_resp_bytes,
                 latency_ms=latency_ms,
                 session_id=returned_session,
                 normalized_trace=trace_logs,
                 missing_evidence_flags=missing_flags,
+                error_code="LANGFLOW_OUTPUT_MISSING" if text is None else None,
+                error_message="Langflow returned no chat output." if text is None else None,
             )
         except NetworkPolicyError:
             raise

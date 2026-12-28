@@ -1,14 +1,18 @@
 # ViEvals — Product & Delivery Roadmap (Phase 0–9)
 
-> **Phiên bản:** 1.2 (Cập nhật phân tách Phase 4.0 / 4.1 / 4.2 đã được người dùng phê duyệt; giữ nguyên baseline Phase 0 và nghiệm thu Phase 0–3)  
+> **Phiên bản:** 1.3 (**OJT-Aligned MVP** — Cập nhật theo phê duyệt của người dùng sau Phase 4.1 Conditional Acceptance tại `642971656e15790f6662f5f7990347d1fd5c9e3e`; giữ nguyên baseline Phase 0 và toàn bộ các phase đã nghiệm thu P0–P4.0)  
 > **Tham chiếu quyết định:** `P12`, `P15`, `DT03–DT11`, `EX02`, `EX13`, `EX15`, `AR21`, `EV01–EV08`, `MET01–MET05`, `HV01–HV02`, `FIN09–FIN25`, `RES01–RES12`, `GUX01–GUX08`, `ADD-P40-ROADMAP-V12`, `PD01–PD06`.  
-> **Trạng thái tiến độ trên `dev` (2026-12-23):**
+> **Trạng thái tiến độ (2026-12-24):**
 > - **P0 / P0.1:** Accepted.
 > - **P1 / P1 Remediation:** Accepted & tích hợp trên `dev` (`L06` Verified subject to regression).
 > - **P2 & P2.1 UI Kit:** **P2 Conditionally Accepted** (single-user local MVP, chưa production-ready; technical debt OCC bắt buộc xử lý trước multi-user/live cloud tại `update_provider`/`rotate_provider_key_encryption`) & **P2.1 Accepted**, tích hợp trên `dev` (`2ddefac` → `8ed8b2e`).
-> - **P3 (3.0 / 3.1 / 3.2 / 3.2.1 / 3.2.1-HOTFIX):** **Independent Audit GO (local-first MVP)** tại audited feature HEAD `5384355` (`H01–H03 PASS`, `IA321-01/02 resolved`; giữ `P31-AC01–P31-AC20`, `GUX01–GUX08`), đã tích hợp vào `dev` (`e0d5a8c` → `cce0257`, **chưa production-ready**; `$0` / 0 live cloud calls; `L01–L05`/`DR-04`/`DR-06` giữ Pending).
-> - **P4.0 / P4.0.1 (QA/QC Format & Integration Preparation):** **Independent Audit Conditional GO (local-first synthetic MVP)** tại audited feature HEAD `e32cabb` (`CP01–CP10`, `P40-AC01–P40-AC33`, `H01–H06`, `F01–F03`, `IA400`/`IA402`/`IA403` resolved; bảo toàn user commits `0d7c3d0`, `ec3da7f`, `54b0811`), đã tích hợp vào `dev` (`4fb8259`, **chờ independent integration audit**; **chưa production-ready**; chỉ chuẩn bị định dạng workbook nhiều sheet, Import Profile, Metadata Schema, Precondition/Session Boundary Compilation, Traceability, Target Payload Dry-Preview, và hợp đồng P4.2/P7; chưa chạy P4.1/P4.2 runtime; `$0` / 0 live cloud calls; giữ nguyên 161 baseline decisions, P2 provider OCC debt, `L01–L05`/`DR-04`/`DR-06` Pending, `L06` Verified subject to regression).
-> **Lưu ý:** Lộ trình dưới đây định nghĩa thứ tự phụ thuộc kỹ thuật và mốc nghiệm thu; khung thời gian cụ thể tuân theo lịch trình OJT/mentor thực tế và không tự động chuyển phase khi chưa có phê duyệt của người dùng (`FIN22`).
+> - **P3 (3.0–3.2.1-HOTFIX):** **Accepted (local-first MVP)** trên `dev` (`e0d5a8c` → `cce0257`, từ audited feature HEAD `5384355`).
+> - **P4.0 / P4.0.1 (QA/QC Format & Integration Preparation):** **Accepted (local-first synthetic MVP)** trên `dev` (`8b3a701`, từ audited feature HEAD `e32cabb`).
+> - **P4.1 (Execution Engine & Background Workers + UX Simplification v1.1 + Multi-Tab Workspace):** **Conditionally Accepted (Audited Mock Scope)** tại `642971656e15790f6662f5f7990347d1fd5c9e3e` & gói UX/Workspace (`18dcd50202e51509e43e9d1b8118819374e919c6`).
+- **P4.2 (Trace Integration & Evidence Collection + Integrity Remediation + Final Trace Ownership Hotfix):** **Accepted** tại `adc3a73271aba8e49ba58c1e598fd33b4622220d` trên `feature/phase-4.2-trace-collection` (`$0` / 0 live calls, Judge OFF).
+- **P4.3 (`VIEVALS-P04.3-FOODGO-LIVE-E2E` — Controlled FoodGo Live E2E Validation):** **Conditionally Accepted** (từ baseline `adc3a73`, triển khai cờ opt-in `VIEVALS_ALLOW_LIMITED_LIVE_EXECUTION=False` mặc định, xác thực 12 case / 15 lượt FoodGo qua PG16 + Redis 7 + Dramatiq OS worker + `LangflowTargetAdapter` + Playwright UI; ghi nhận điều kiện: actual token/cost `unknown`, upper estimate `<= $1.00` không phải hard USD proof, 30 outbound calls tích lũy vs 15 lượt trong JSON evidence, và các giới hạn gói ZIP đã chấp nhận không remediation live; Judge OFF, Langfuse OFF; chưa merge `dev`/`main`, chưa deploy/archive).
+- **P5 (`VIEVALS-P05-HYBRID-EVALUATION-ENGINE` — Hybrid Evaluation Engine & Optional Mock Judge):** Triển khai trên `feature/phase-5-hybrid-evaluation` từ clean baseline `40d6764` (**Pending Independent Acceptance**; `$0` / 0 live cloud calls; Judge mặc định **OFF**; `L01` verified offline; PG16 `0001→0009` 43 bảng & `0008→0009` 39/39 legacy tables SHA-256 match; FoodGo offline 12 cases/15 turns + IT Helpdesk synthetic + 100/1.000 offline stress + Redis `FLUSHALL` recovery + Playwright UI).
+> **Lưu ý:** Cần phân biệt rõ **mục tiêu OJT (Target Goals)** với **kết quả đã đạt (Achieved Results)**. Không tự động chuyển phase khi chưa có phê duyệt của người dùng (`FIN22`).
 
 ---
 
@@ -33,6 +37,7 @@
 | **P4.0** | **QA/QC Format & Integration Preparation** | P3 (dev `cce0257`) | Multi-sheet Excel importer (chọn sheet/header, provenance), versioned Import Profiles, template 6 cột có thể cấu hình (không hardcode Core), alias conflict guard (`custom_precond`/`custom_preconds`), No-code Metadata Schema Profiles (nested/array/null, round-trip JSON, precedence `case > dataset > target`), Precondition & Session Boundary Compilation (cấu hình marker ví dụ `$RESET`, continuation theo thứ tự dòng, `_USER_METADATA_*` lookup từ `PRECONDITIONS`), many-to-many Traceability mapping, Target Payload Dry-Preview (0 network), lossless draft + blocking publish guard, immutable execution-ready snapshot, 2 bộ mock synthetic độc lập (FoodGo-style + IT Helpdesk JSON), tài liệu hợp đồng mở rộng P4.2 & P7. | Core/API/PG16/Vitest/Playwright No-code E2E upload→publish, import+preview 100/1000 cases, full regression, `$0` / 0 live calls. |
 | **P4.1** | **Execution Engine & Workers** | P4.0 | Execution queue/worker (Dramatiq/Redis), song song giữa hội thoại / tuần tự trong hội thoại, session isolation & reset calls, repeats, retry & side-effect safety, `BLOCKED`, pause/resume/cancel, durable outbox & lease fencing (`L02`), budget & `Unknown` cost, run snapshot, SSE durable replay/poll (`L03`), rerun, offline import. | **Mock stress test 100 & 1.000 case (`FIN12`)**, worker crash/recovery & session isolation tests (`FIN13`). |
 | **P4.2** | **Trace Collector & Extraction Runtime (`TC01–TC14`)** | P4.1 | Trace connector tách biệt khỏi target adapter (mocked Langfuse trước), correlation, no-code extraction (VD `prompt_chars`, `card_items`, `turn_facts`, `flow`, `last_turn_tools`, trường cấu hình tùy ý), raw + normalized evidence/provenance/status, bounded polling/retry/refetch không replay target, missing evidence tách biệt (không ghi đè expected), offline trace import, immutable evidence, secret/redaction/access controls. | Mocked trace API tests, correlation/polling/redaction tests, malformed raw payload preservation, `$0` / 0 live calls. |
+| **P4.3** | **Controlled FoodGo Live E2E Validation (`R01–R09`)** | P4.2 (`adc3a73`) | Cờ opt-in `VIEVALS_ALLOW_LIMITED_LIVE_EXECUTION` (mặc định `False`) + nhánh worker live HTTP/secret (`AesGcmSecretStore`, `NetworkPolicy` allowlist, bắt buộc `max_requests`); kiểm chứng tích hợp E2E cục bộ với FoodGo (Langflow 1.14.1 + Mock Tools + Gemini `gemini-3.5-flash`) qua PG16, Redis 7, Dramatiq OS worker và UI thực tế trước Phase 5; không hardcode FoodGo, Judge OFF, Langfuse OFF. | Offline dry-run 15/15 + stop-condition (`max_requests=2`), 12 case / 15 lượt live (`15/15 completed`, `$RESET` & multi-turn verified), tổng tích lũy ≤ `$1.00` (actual `unknown`, worst-case upper bound `$0.7584`/`$0.9480`), Playwright UI, Ruff/mypy/Pytest pass (**Independently Accepted**). |
 | **P5** | Hybrid Evaluation & Optional Judge | P4.1 / P4.2 + Duyệt live budget (`FIN14`) | Evaluation queue, plugin interface, deterministic-first, Optional Judge (mặc định tắt), preflight key/model check, `NOT_EVALUATED` khi thiếu required evidence (`L01`), JSON schema validation, retry/`EVALUATION_ERROR`, injection defense, multi-provider + same-model disclosure, majority vote, re-evaluation. | Offline/mock eval tests, bộ test Judge prompt injection (`EV12`), live smoke test trong ngân sách duyệt riêng (`FIN14`). |
 | **P6** | Blind Review & Judge Calibration | P5 | Blind Review Queue (ẩn AI tới khi submit), immutable human review history (`L04`), random + stratified sampling tách mẫu critical/FAIL, Agreement / Confusion Matrix / False Pass-Fail metrics, tách Calibration vs Held-out. | Thực thi blind review ~20 case độc lập; xác minh ngưỡng OJT `>= 80%` và báo cáo giới hạn mẫu (`HV06`, `RES10`). |
 | **P7** | Reports, Regression & OJT Delivery | P6 + Chốt ngưỡng `DR-06` | Báo cáo case/turn (AI vs QC-final), xuất báo cáo 13 cột chuẩn hóa + trường trace cấu hình được (tách biệt sau thực thi), Latency/Error/Stability metrics, Project Quality Gate (`L05`), So sánh 2 run + cảnh báo không tương đương, chứng minh reuse FoodGo + IT Helpdesk JSON AI target, đóng gói bàn giao `FIN24`. | End-to-end verification toàn bộ MVP gate; không hardcode kết quả benchmark. |
@@ -41,7 +46,29 @@
 
 ---
 
-## 2.1. Workstream Linh Hoạt: Onboarding Dự Án Công Ty Thực Tế (`FIN25`, `R10`, `ADD-R10`)
+## 2.1. Ưu Tiên OJT-Aligned MVP, Mốc Thời Gian & Chính Sách Kiểm Thử Theo Rủi Ro (Roadmap v1.3)
+
+### Thứ tự ưu tiên OJT MVP (từ sau P4.1)
+1. **P4.2 — Trace Collector (MVP):** Thu thập và chuẩn hóa bằng chứng trace tách biệt khỏi target adapter (mock trước, không ép Langfuse live).
+2. **P5 — Evaluation MVP (`PASS` / `FAIL` / `Error` / `N/A`):** Ngữ nghĩa đánh giá deterministic-first rõ ràng; **Optional LLM Judge mặc định TẮT** và chỉ bật kiểm chứng OJT khi có phê duyệt ngân sách/phạm vi riêng (`FIN14`).
+3. **P6 — Basic Blind Review:** Hàng đợi blind review cơ bản, ẩn nhãn AI đến khi QA chấm xong; **mục tiêu OJT (Target Goal, chưa đạt ở P4.1):** Agreement `>= 80%` trên `~20` case do QA đánh giá độc lập.
+4. **P7 — Report, Regression & OJT Delivery:** Báo cáo tổng hợp, so sánh regression giữa các run và gói bàn giao OJT (`FIN24`).
+5. **Trì hoãn sau OJT (Post-MVP / Deferred):** Calibration nâng cao, tính năng enterprise/multi-user RBAC đầy đủ, và *advanced autonomous durable fixture recovery* (đã ghi nhận nợ kỹ thuật tại P4.1 M03).
+
+### Mốc kế hoạch OJT (Target Milestones — phân biệt với kết quả đã đạt)
+- **30/12 – 08/01:** Hoàn thiện công cụ cốt lõi OJT MVP (P4.1 UX + P4.2 + P5 + P6 cơ bản).
+- **11/01 – 15/01:** Kiểm chứng thực tế (verify) & xuất báo cáo chất lượng / blind review.
+- **18/01 – 22/01:** Chạy kiểm thử hồi quy (regression) và chốt ổn định bản phát hành OJT.
+- **25/01 – 28/01:** Đóng gói và bàn giao đầy đủ tài liệu/mã nguồn/bằng chứng OJT (`FIN24`).
+
+### Chính sách Quality Gates theo rủi ro (Risk-Based Verification)
+- **Trong quá trình sửa:** Chạy nhanh các bộ test mục tiêu (targeted unit/component/regression tests) cho đúng vùng thay đổi.
+- **Khi chốt SHA cuối:** Chạy đầy đủ các gate chịu tác động (Ruff, mypy, full Pytest, frontend lint/typecheck/Vitest/build, Playwright thực tế cho luồng UI/SSE bị ảnh hưởng, và PG16 targeted validation khi chạm DB/execution).
+- **Không chạy lặp máy móc** migration từ đầu hoặc stress 100/1.000 case chỉ vì sửa nhãn/UX khi schema/queue/execution contract không thay đổi và bằng chứng trước đó vẫn hợp lệ — nhưng **bắt buộc ghi rõ phân tích tác động** và lý do tái sử dụng bằng chứng; nếu có thay đổi contract hoặc phát hiện regression, phải chạy lại gate tương ứng.
+
+---
+
+## 2.2. Workstream Linh Hoạt: Onboarding Dự Án Công Ty Thực Tế (`FIN25`, `R10`, `ADD-R10`)
 
 - **Không bắt buộc chờ tới Phase 9:** Khi dự án AI nội bộ của công ty sẵn sàng về **quyền truy cập, tài liệu kỹ thuật, data policy** và phù hợp với adapter hiện có (REST/Langflow), việc tích hợp được kích hoạt như một **Onboarding Workstream song song** sau khi có đủ nền tảng Project/Target/Execution (Phase 2–4).
 - **Ràng buộc bắt buộc (`FIN25`):** Tuyệt đối không tự ý mở rộng scope, không tiếp cận dữ liệu/secret công ty khi chưa có phê duyệt tường minh; mọi adapter đặc thù ngoài REST/Langflow chỉ lập Intent Contract riêng sau khi có tài liệu thực tế.

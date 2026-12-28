@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
+    Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -819,4 +824,564 @@ class DatasetIntegrationConfig(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+# --- Phase 4.1: Execution Engine, Outbox, Lease Fencing, Budget & Durable Events ---
+
+
+class PreflightToken(Base):
+    """Short-lived preflight token bound to exact run config fingerprint (P4.1 R02, R08)."""
+
+    __tablename__ = "preflight_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    config_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    preflight_result_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_by_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class Run(Base):
+    """Execution Run with immutable snapshot, lifecycle state machine & rerun lineage (P4.1)."""
+
+    __tablename__ = "runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    parent_run_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("runs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    run_mode: Mapped[str] = mapped_column(String(16), default="mock", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="draft", nullable=False, index=True)
+    dataset_version_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("dataset_versions.id", ondelete="RESTRICT"), nullable=False
+    )
+    target_version_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("target_versions.id", ondelete="RESTRICT"), nullable=True
+    )
+    suite_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("suites.id", ondelete="SET NULL"), nullable=True
+    )
+    config_snapshot_json: Mapped[str] = mapped_column(Text, nullable=False)
+    snapshot_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    offline_provenance_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    judge_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    unknown_cost_opt_in: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    concurrency_limit: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
+    request_timeout_sec: Mapped[float] = mapped_column(Float, default=30.0, nullable=False)
+    max_safe_retries: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    lease_duration_sec: Mapped[int] = mapped_column(Integer, default=90, nullable=False)
+    lease_heartbeat_sec: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    repeats: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    total_cases: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_turns: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    completed_cases: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    completed_turns: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    error_turns: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    blocked_turns: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    uncertain_turns: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    cancelled_turns: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_event_seq: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class RunBudgetLedger(Base):
+    """Atomic per-run concurrency, request & monetary budget ledger (P4.1 R17-R19)."""
+
+    __tablename__ = "run_budget_ledgers"
+
+    run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    cost_classification: Mapped[str] = mapped_column(
+        String(32), default="synthetic_zero", nullable=False
+    )
+    execution_budget_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), nullable=True)
+    evaluation_budget_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), nullable=True)
+    total_budget_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), nullable=True)
+    max_requests: Mapped[int] = mapped_column(Integer, default=1000, nullable=False)
+    max_concurrency: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
+    active_concurrency: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    peak_concurrency: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reserved_execution_usd: Mapped[Decimal] = mapped_column(
+        Numeric(12, 6), default=Decimal("0"), nullable=False
+    )
+    actual_execution_usd: Mapped[Decimal] = mapped_column(
+        Numeric(12, 6), default=Decimal("0"), nullable=False
+    )
+    reserved_evaluation_usd: Mapped[Decimal] = mapped_column(
+        Numeric(12, 6), default=Decimal("0"), nullable=False
+    )
+    actual_evaluation_usd: Mapped[Decimal] = mapped_column(
+        Numeric(12, 6), default=Decimal("0"), nullable=False
+    )
+    uncertain_reserved_usd: Mapped[Decimal] = mapped_column(
+        Numeric(12, 6), default=Decimal("0"), nullable=False
+    )
+    reserved_requests: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    completed_requests: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    unknown_cost_requests_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class CaseExecution(Base):
+    """Expanded conversation/case instance per (run, case, repeat) with isolated session."""
+
+    __tablename__ = "case_executions"
+    __table_args__ = (
+        UniqueConstraint(
+            "run_id", "test_case_id", "repeat_index", name="uq_case_exec_run_case_repeat"
+        ),
+        UniqueConstraint("session_id", name="uq_case_exec_session_id"),
+        Index("idx_case_exec_run_status", "run_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("runs.id", ondelete="CASCADE"), nullable=False
+    )
+    test_case_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("test_cases.id", ondelete="RESTRICT"), nullable=False
+    )
+    external_case_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    conversation_key: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    repeat_index: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    session_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    reset_policy_applied: Mapped[str] = mapped_column(
+        String(64), default="isolated_new", nullable=False
+    )
+    fixture_status: Mapped[str] = mapped_column(String(32), default="not_required", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class TurnExecution(Base):
+    """Per-turn logical execution with monotonic lease fencing, evidence refs & idempotency."""
+
+    __tablename__ = "turn_executions"
+    __table_args__ = (
+        UniqueConstraint("case_execution_id", "turn_index", name="uq_turn_exec_case_turn"),
+        UniqueConstraint("idempotency_key", name="uq_turn_exec_idempotency_key"),
+        Index("idx_turn_exec_lease", "status", "lease_expires_at"),
+        Index("idx_turn_exec_run_status", "run_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("runs.id", ondelete="CASCADE"), nullable=False
+    )
+    case_execution_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("case_executions.id", ondelete="CASCADE"), nullable=False
+    )
+    test_turn_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("test_turns.id", ondelete="RESTRICT"), nullable=False
+    )
+    turn_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    request_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    lease_owner: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    lease_epoch: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    stale_job_flag: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    session_continuity_status: Mapped[str] = mapped_column(
+        String(32), default="unknown", nullable=False
+    )
+    resolved_input_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    request_metadata_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    response_preview: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    parse_status: Mapped[str] = mapped_column(String(32), default="not_applicable", nullable=False)
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    response_size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    usage_metadata_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), nullable=True)
+    cost_classification: Mapped[str] = mapped_column(
+        String(32), default="synthetic_zero", nullable=False
+    )
+    raw_request_artifact_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("artifact_refs.id", ondelete="SET NULL"), nullable=True
+    )
+    raw_response_artifact_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("artifact_refs.id", ondelete="SET NULL"), nullable=True
+    )
+    trace_ref_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    trace_status: Mapped[str] = mapped_column(String(32), default="not_configured", nullable=False)
+    external_verdict_raw: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    external_verdict_provenance: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    blocked_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class TurnAttempt(Base):
+    """Per-attempt raw request/response evidence and outcome history (P4.1 R12, R20)."""
+
+    __tablename__ = "turn_attempts"
+    __table_args__ = (
+        UniqueConstraint("turn_execution_id", "attempt_no", name="uq_turn_attempt_no"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    turn_execution_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("turn_executions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    attempt_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    lease_epoch: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    worker_id: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    request_correlation_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_version_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    session_id: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    response_size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    parse_status: Mapped[str] = mapped_column(String(32), default="not_applicable", nullable=False)
+    raw_request_artifact_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("artifact_refs.id", ondelete="SET NULL"), nullable=True
+    )
+    raw_response_artifact_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("artifact_refs.id", ondelete="SET NULL"), nullable=True
+    )
+    usage_metadata_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    finished_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class OutboxEvent(Base):
+    """Transactional durable outbox committed atomically with run/turn state (P4.1 L02, R10)."""
+
+    __tablename__ = "outbox_events"
+    __table_args__ = (
+        UniqueConstraint("dedupe_key", name="uq_outbox_dedupe_key"),
+        Index("idx_outbox_unpublished", "published_at", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("runs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    queue_name: Mapped[str] = mapped_column(String(64), default="execution_jobs", nullable=False)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    dedupe_key: Mapped[str] = mapped_column(String(160), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    publish_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class RunEvent(Base):
+    """Durable commit-ordered run event stream for SSE replay & polling catchup (P4.1 L03, R23)."""
+
+    __tablename__ = "run_events"
+    __table_args__ = (
+        UniqueConstraint("run_id", "run_event_seq", name="uq_run_events_run_seq"),
+        Index("idx_run_events_run_seq", "run_id", "run_event_seq"),
+    )
+
+    event_seq: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("runs.id", ondelete="CASCADE"), nullable=False
+    )
+    run_event_seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class TraceConnector(Base):
+    """Project-scoped Trace Connector decoupled from TargetAdapter (P4.2 R01-R02, TC01)."""
+
+    __tablename__ = "trace_connectors"
+    __table_args__ = (
+        Index("idx_trace_connectors_project_active", "project_id", "is_active"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    connector_type: Mapped[str] = mapped_column(
+        String(32), default="langfuse_mock", nullable=False
+    )
+    base_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    secret_ref_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("encrypted_secrets.id", ondelete="SET NULL"), nullable=True
+    )
+    config_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class TraceExtractionProfile(Base):
+    """Versioned No-code + Optional JSONPath Trace Extraction Profile (P4.2 R04-R05)."""
+
+    __tablename__ = "trace_extraction_profiles"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id",
+            "profile_key",
+            "version_number",
+            name="uq_trace_profile_project_key_ver",
+        ),
+        Index("idx_trace_profiles_project_key", "project_id", "profile_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    profile_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    config_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    config_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class TurnTraceEvidence(Base):
+    """Immutable per-turn trace evidence snapshot preserving full collection history (P4.2 R07, R12)."""
+
+    __tablename__ = "turn_trace_evidences"
+    __table_args__ = (
+        UniqueConstraint(
+            "turn_execution_id",
+            "collection_attempt_no",
+            name="uq_turn_trace_evidence_attempt",
+        ),
+        Index("idx_turn_trace_evidence_run_current", "run_id", "is_current"),
+        Index("idx_turn_trace_evidence_turn_current", "turn_execution_id", "is_current"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("runs.id", ondelete="CASCADE"), nullable=False
+    )
+    case_execution_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("case_executions.id", ondelete="CASCADE"), nullable=False
+    )
+    turn_execution_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("turn_executions.id", ondelete="CASCADE"), nullable=False
+    )
+    collection_attempt_no: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    is_current: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    provenance: Mapped[str] = mapped_column(String(64), default="none", nullable=False)
+    connector_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("trace_connectors.id", ondelete="SET NULL"), nullable=True
+    )
+    extraction_profile_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("trace_extraction_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    extraction_profile_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    matched_trace_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    correlation_proof_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    raw_trace_artifact_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("artifact_refs.id", ondelete="SET NULL"), nullable=True
+    )
+    raw_trace_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    parse_status: Mapped[str] = mapped_column(String(32), default="unavailable", nullable=False)
+    normalized_evidence_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    normalized_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    missing_evidence_flags_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    redaction_summary_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    poll_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    idempotent_noop: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class EvaluatorProfile(Base):
+    """Project-scoped versioned evaluator/rubric profile (Phase 5 R01, R05, EV09)."""
+
+    __tablename__ = "evaluator_profiles"
+    __table_args__ = (
+        UniqueConstraint("project_id", "name", "version_number", name="uq_evaluator_profile_ver"),
+        Index("idx_evaluator_profiles_project", "project_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    judge_enabled_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    config_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    config_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class EvaluationJob(Base):
+    """Durable background evaluation job separated from target execution (Phase 5 R09, R10)."""
+
+    __tablename__ = "evaluation_jobs"
+    __table_args__ = (
+        UniqueConstraint("run_id", "evaluation_attempt_no", name="uq_eval_job_run_attempt"),
+        Index("idx_eval_jobs_run_current", "run_id", "is_current"),
+        Index("idx_eval_jobs_status", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("runs.id", ondelete="CASCADE"), nullable=False
+    )
+    evaluator_profile_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("evaluator_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    evaluation_attempt_no: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    is_current: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="queued", nullable=False)
+    frozen_config_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    config_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    judge_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    judge_provider_profile_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    judge_model_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    same_model_disclosure: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    lease_owner: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    lease_epoch: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    summary_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class EvaluationResult(Base):
+    """Immutable per-criterion / turn / case / conversation evaluation evidence (Phase 5 R10)."""
+
+    __tablename__ = "evaluation_results"
+    __table_args__ = (
+        Index("idx_eval_results_job_scope", "evaluation_job_id", "scope"),
+        Index("idx_eval_results_run_turn", "run_id", "turn_execution_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    evaluation_job_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("evaluation_jobs.id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("runs.id", ondelete="CASCADE"), nullable=False
+    )
+    case_execution_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("case_executions.id", ondelete="CASCADE"), nullable=True
+    )
+    turn_execution_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("turn_executions.id", ondelete="CASCADE"), nullable=True
+    )
+    scope: Mapped[str] = mapped_column(String(32), nullable=False)
+    criterion_code: Mapped[str] = mapped_column(String(120), nullable=False)
+    evaluator_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    evaluator_version: Mapped[str] = mapped_column(String(32), default="1.0.0", nullable=False)
+    requirement_level: Mapped[str] = mapped_column(String(32), default="required", nullable=False)
+    verdict: Mapped[str] = mapped_column(String(32), nullable=False)
+    numeric_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    categorical_label: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    reason_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    evidence_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    provenance_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
     )

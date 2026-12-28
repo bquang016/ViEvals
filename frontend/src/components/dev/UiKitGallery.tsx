@@ -300,12 +300,15 @@ export function UiKitGallery() {
             <FormField label="JSON Textarea (IBM Plex Mono)" htmlFor="gal-json">
               <Textarea id="gal-json" rows={2} mono defaultValue='{"synthetic": true}' />
             </FormField>
-            <Checkbox
-              label="Enable optional deterministic check"
-              description="LLM Judge stays OFF by default (FIN05)."
-              checked={checked}
-              onChange={(e) => setChecked(e.target.checked)}
-            />
+            <div className="space-y-2 pt-1">
+              <Checkbox
+                label="Enable optional deterministic check"
+                description="LLM Judge stays OFF by default (FIN05)."
+                checked={checked}
+                onChange={(e) => setChecked(e.target.checked)}
+              />
+              <Checkbox label="Disabled custom checkbox" disabled />
+            </div>
           </Card>
 
           <Card className="space-y-3 p-4">

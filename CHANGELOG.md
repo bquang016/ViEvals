@@ -2,6 +2,103 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 5.3 — Live UAT Stabilization & Final Closeout (`C01–C04`, `AC01–AC04`)] - 2026-12-28 (`feature/phase-5-hybrid-evaluation`)
+
+### Accepted Conditionally (`VIEVALS-P05.3-FINAL-CLOSEOUT` @ `5330496` kế thừa `6e6a213`)
+- **Closeout Phase 5.3:** Hoàn tất UX tiếng Việt Simple First / Advanced Optional (`QuickTestWizard.tsx`, `RunsView.tsx`, `EvaluationPanels.tsx`, `TraceEvidencePanels.tsx`), honest trace guidance (`LIVE_TRACE_SOURCE_REQUIRED`), regression Judge negative/invalid-NA/missing-tool-trace (`test_p53_c03_judge_negative_fail_error_invalid_na_and_missing_tool_trace`), và hướng dẫn QC 1 trang `docs/guide/FOODGO_UAT.md`.
+- **4 Nợ kỹ thuật (Conditional Acceptance Debts):**
+  1. **Live trace correlation:** FoodGo hiện chưa có Langfuse/session-correlated trace source; cần xác thực trace correlation thật khi có nguồn hỗ trợ.
+  2. **Negative live Judge:** Mới xác minh negative/error/invalid-N/A qua offline/mock regression; chưa chạy negative live Judge có phí.
+  3. **Full regression/worker evidence:** Cần bảo toàn và đối chiếu full PG16/Redis/Dramatiq worker evidence khi tổng hợp bàn giao.
+  4. **Phân biệt PASS kỹ thuật vs PASS nghiệp vụ ở Phase 7:** Không coi technical HTTP 200 / execution pass là business PASS.
+
+## [Phase 5 — Hybrid Evaluation Engine & Optional Mock Judge (`R00–R14`, `P5-AC00–P5-AC08`, `EV01–EV15`, `L01`)] - 2026-12-24 (`feature/phase-5-hybrid-evaluation`)
+
+### Added (`VIEVALS-P05-HYBRID-EVALUATION-ENGINE` — Pending Independent Acceptance)
+- **Core Hybrid Evaluation Engine (`core/src/vieval_core/evaluation_engine.py`):** Độc lập FastAPI/SQLAlchemy (`test_core_isolation.py` pass); `EvaluatorRegistry` hỗ trợ Exact Match, Contains, Safe Regex (chặn ReDoS), JSONPath, JSON Schema, Tool/Trace Evidence (bám chặt P4.2 normalized trace, `L01` trả `NOT_EVALUATED` khi thiếu trace bắt buộc), Conversation `$RESET` isolation, và `MockLlmJudgeEvaluator` (mặc định **OFF**, `LIVE_JUDGE_LOCKED_P5=True`, JSON Schema validation, prompt-injection defense `EV12`, majority vote `EV14`, same-model disclosure `EV13`); bảng chân trị tổng hợp turn → case → run với critical-fail dominance và `Pass Rate = PASS / (PASS + FAIL)` (`MET09`).
+- **Database Migration `0009` & Durable Evaluation Worker (`0009_phase5_hybrid_evaluation.py`, `evaluation_service.py`, `routers/evaluations.py`, `actors.py`, `main.py`):** 3 bảng forward-only (`evaluator_profiles`, `evaluation_jobs`, `evaluation_results`), REST `/api/v1` CRUD/templates/dry-test/evaluate/overview, Dramatiq `EVALUATION_QUEUE` worker với lease fencing, idempotency, autonomous reconciler phục hồi sau Redis `FLUSHALL`, lịch sử bất biến và **0 chatbot replay**.
+- **No-Code Evaluation UI (`EvaluationPanels.tsx`, `RunsView.tsx`):** 100% UI Kit & `--ve-*` tokens: `EvaluationConfigModal` (template tiếng Việt, danh sách tiêu chí no-code, toggle Judge OFF mặc định, chế độ JSON lossless), `RunEvaluationSummaryBar` (`PASS`/`FAIL`/`NOT_EVAL`/`N/A`/`ERR`/`Pass Rate`), và `TurnEvaluationSection` tách biệt khỏi Input/Expected/Observed/Trace.
+- **Verification (`$0` / 0 live calls):** PG16 fresh `0001→0009` (43 bảng) & populated `0008→0009` (39/39 bảng cũ khớp SHA-256), real Dramatiq worker (`PID=19680`), đánh giá offline FoodGo (12 cases/15 turns), IT Helpdesk synthetic (PASS/FAIL/malformed/injection/exec-error), Redis `FLUSHALL` recovery, stress 100 cases (`0.523s`) & 1.000 cases (`1.029s`), Playwright `msedge` UI, Ruff/mypy/Pytest/tsc/ESLint/Vitest/Vite build đều pass.
+
+## [Phase 4.3 — Controlled FoodGo Live E2E & Limited Live Execution Opt-in (`R01–R09`, `P43-AC01–P43-AC05`)] - 2026-12-24 (`feature/phase-4.2-trace-collection`)
+
+### Added & Verified (`VIEVALS-P04.3-FOODGO-LIVE-E2E` — Conditional Accepted)
+- **Narrowly Scoped Limited Live Execution Opt-in (Default OFF):**
+  - `backend/src/vieval_backend/config.py`: Bổ sung cờ opt-in fail-closed `VIEVALS_ALLOW_LIMITED_LIVE_EXECUTION` (mặc định **`False`**, giữ nguyên khóa live mặc định và bảo toàn toàn bộ test `$0`).
+  - `backend/src/vieval_backend/execution_service.py`: Chỉ cho phép `run_mode="live"` khi `VIEVALS_ALLOW_LIMITED_LIVE_EXECUTION=true` **và** có giới hạn cứng `policy.max_requests` (`LIVE_MAX_REQUESTS_REQUIRED`), giữ nguyên yêu cầu `unknown_cost_opt_in` & `NetworkPolicy`.
+  - `worker/src/vieval_worker/execution_worker.py`: Thêm nhánh live HTTP dispatch cho `LangflowTargetAdapter`/`RestTargetAdapter`, resolve `secret_ref_id` qua `AesGcmSecretStore` (`resolve_scoped_target_secret`) và chặn SSRF/origin ngoài allowlist (`NETWORK_POLICY_BLOCKED`). Không hardcode FoodGo vào mã nguồn sản phẩm.
+- **Controlled FoodGo Live E2E Verification (`<= $1.00`, Judge OFF, Langfuse OFF):**
+  - Offline dry-run 12 case / 15 lượt (`$0`, 0 live call) và chứng minh hard stop-condition (`max_requests=2` → `2 completed / 13 blocked`).
+  - Thực thi qua **PG16 + Redis 7 + Real Dramatiq OS Worker (`PID=37592`)** với `LangflowTargetAdapter` → FoodGo Langflow 1.14.1 (`:7860`) → FoodGo Mock Tools (`:8000`) + Gemini (`gemini-3.5-flash`): **12/12 case, 15/15 lượt `completed`**, 0 lỗi, 0 retry, xác minh `FG-10` multi-turn continuity, `FG-11` `$RESET` session isolation, `FG-07..09` guardrails (~184–221ms, skip LLM), `FG-12` 422 error handling, idempotent 1 attempt/turn.
+  - Tổng tích lũy 2 lần chạy có kiểm soát: 30 outbound calls (24 LLM-bearing + 6 guardrail skip LLM), 0 retry, actual token/cost = `unknown`, trần ước tính xấu nhất = `$0.7584` (24 LLM turns) / `$0.9480` (30 turns) **≤ `$1.00`**.
+  - Xác minh UI ViEvals thực tế bằng Playwright (`msedge`, `$0`) kèm 4 ảnh chụp màn hình; Quality Gates: Ruff 0 lỗi, mypy 0 lỗi, Pytest 3/3 P4.3 + 8/8 P4.2 + 14/14 P4.1 passed.
+- **Known Limitations:** Token/cost thực tế từ FoodGo là `unknown` (ràng buộc bằng `max_requests` + trần ước tính); Langfuse không bật trên FoodGo (`not_configured` / `unavailable_not_enabled`); nhãn UI dropdown `live` trong `RunsView.tsx` giữ nguyên ngoài phạm vi Phase 4.3.
+
+## [Phase 4.2 Trace Integration & Evidence Collection (`R01–R12`, `TC01–TC14`)] - 2026-12-24 (`feature/phase-4.2-trace-collection`)
+
+### Added (`VIEVALS-P04.2`)
+- **Database & Migration (`0008_phase42_trace_collection.py`):** Bổ sung 3 bảng forward-only `trace_connectors`, `trace_extraction_profiles` (versioned bất biến), và `turn_trace_evidences` (lịch sử snapshot bất biến theo `collection_attempt_no` + `is_current`). Xác minh trên PG16 cô lập: fresh `0001→0008` (39 bảng) & populated `0007→0008` (36/36 bảng cũ khớp 100% SHA-256).
+- **Core Trace Collector (`core/src/vieval_core/trace_collector.py`):** Độc lập hoàn toàn với FastAPI & `TargetAdapter`; hỗ trợ `MockLangfuseTraceConnector` (`$0`, khóa live cloud `LIVE_TRACE_LOCKED_P42=True`), `NoTraceConnector`, tương quan chặt `correlate_trace_candidates` (cấm suy diễn từ `user_id`, cô lập `$RESET`), safe pure-Python JSONPath `evaluate_jsonpath`, no-code presets (Langfuse & IT Helpdesk JSON độc lập), bảo toàn nguyên vẹn `malformed_json`, redaction secret/PII và parser import JSON/JSONL offline.
+- **Backend API & Async Worker (`trace_service.py`, `routers/traces.py`, `actors.py`, `execution_worker.py`):** CRUD project-scoped Trace Connectors & Versioned Extraction Profiles, zero-network dry-test extract, gắn `trace_config` bất biến vào Run snapshot, thu thập & poll có giới hạn qua Dramatiq (`run_trace_collection_job`) + Outbox reconciler, re-fetch từng lượt/toàn run **không replay chatbot** (idempotent & giữ lịch sử cũ), và offline JSON/JSONL trace import preview/commit.
+- **Frontend UI (`TraceEvidencePanels.tsx`, `RunsView.tsx`):** Xây dựng 100% trên UI Kit & `--ve-*` tokens: `TraceConfigModal` (No-code + custom JSONPath + lossless JSON toggle), `OfflineTraceImportModal`, Run Trace Summary badge, nút Re-fetch không gọi lại bot, và `TurnTraceEvidenceSection` tiếng Việt tách biệt `Expected` vs `Observed` vs `Evaluation` kèm mục chẩn đoán nâng cao thu gọn mặc định.
+- **Verification & Docs:** Pytest **132/132**, Ruff 0 lỗi, mypy 0 lỗi, `tsc --noEmit` 0 lỗi, ESLint 0 lỗi, Vitest **34/34**, Vite build pass, Playwright `1.66.1` (`msedge`) **4/4**, PG16 + Redis 7 + real Dramatiq worker 100 cases (`35.032s`, `95 collected` / `5 missing`) & 1.000 cases (`131.148s`, `990 collected` / `10 missing`, 0 lost/duplicate). Bổ sung `docs/guides/PHASE_42_TRACE_UAT_GUIDE.md` và bảng đối chiếu `TC01–TC14` tại `docs/planning/ACCEPTANCE_CRITERIA.md`.
+
+## [Phase 4.1 Multi-Tab QA Workspace & Large-Table Ergonomics (`WS00–WS07`)] - 2026-12-24 (`feature/phase-4.1-execution-engine`)
+
+### Added & Changed (`VIEVALS-P04.1-WORKSPACE-UX`)
+- **`WS00` (Mobbin MCP Research):** Nghiên cứu 4 sản phẩm tham chiếu (Bolt.new, GitLab, Stripe, Mixpanel) cho multi-tab workspace kiểu IDE và bảng dữ liệu lớn.
+- **`WS01–WS04` (IDE-Inspired Multi-Tab Bar & State Preservation):** Mở rộng thanh tab hiện có trong `App.tsx` với định danh canonical theo dự án (`buildCanonicalTabId`), mở chi tiết Run trong tab riêng, chống trùng tab, điều hướng bàn phím, ghim/bỏ ghim (Pin/Unpin), menu tràn tab & đóng hàng loạt (`Close Others` / `Close All` bảo vệ tab đã ghim), giữ nguyên filter/scroll từng tab khi chuyển đổi, tạm dừng SSE/polling ở tab nền, và hộp thoại xác nhận bảo vệ tab đang có thay đổi chưa lưu (`dirty`).
+- **`WS05` (Safe Per-User/Project Persistence):** Khôi phục metadata tab tối thiểu theo `userId` + `projectId` trong `localStorage` (tuyệt đối không lưu credentials, raw payload hay draft chưa lưu), cô lập hoàn toàn giữa các dự án.
+- **`WS06` (Large-Table Ergonomics):** Bổ sung sticky `<thead>` và cuộn ngang/dọc mượt trên `DataTable` và bảng `RunsView` cho bộ dữ liệu 100–1.000 dòng.
+- **`WS07`:** Tích hợp liền mạch với `UX Simplification v1.1` (SHA `4b6fbda`), cập nhật hướng dẫn UAT & tài liệu nghiệm thu hợp nhất.
+
+## [Phase 4.1 UX Simplification & Manual Fixture Safety Guard (`UX00–UX07`)] - 2026-12-24 (`feature/phase-4.1-execution-engine`)
+
+### Added & Changed (`VIEVALS-P04.1-UX-SIMPLIFICATION-V1.1`)
+- **`UX00` (Mobbin MCP Research):** Hoàn tất nghiên cứu 5 sản phẩm tham chiếu thực tế qua Mobbin MCP (Braintrust, Vercel, Postman, Snowflake/Fibery, n8n/Adaline), ánh xạ pattern tái sử dụng sang `UX01–UX07` và bảo toàn bản sắc neutral zinc (`--ve-*`) của ViEvals.
+- **`UX01–UX03` (Vietnamese Localization & Basic-First Forms):** Việt hóa nhất quán hành trình cốt lõi (`Datasets`, `ImportWizardModal`, `CaseBuilderModal`, `RunsView`, giữ chế độ EN); ưu tiên câu hỏi & hành vi kỳ vọng lên đầu, thu gọn tùy chọn nâng cao bằng progressive disclosure, tách bạch Expected Behavior / Expected Output JSON / Assertions, và bảo toàn lossless Form ↔ JSON round-trip.
+- **`UX04–UX06` (Input / Expected / Actual Inspector & Collapsed Diagnostics):** Chi tiết lượt trong `RunsView` tách rõ **Đầu vào đã gửi (Input)**, **Kỳ vọng (Expected)** từ snapshot bất biến hiện có (hoặc hiển thị trung thực `"Không có dữ liệu kỳ vọng"` khi thiếu, không thay đổi API, không giả lập PASS/FAIL), và **Phản hồi thực tế (Actual Output)**; thu gọn mặc định chi tiết chẩn đoán (snapshot hash, IDs, cost classification, event stream, attempt history); bổ sung nút chuyển tiếp trực tiếp từ phiên bản Dataset đã xuất bản sang `Runs`.
+- **Safety Fix (Manual Fixture Teardown Guard):** Chặn tuyệt đối fixture `manual_required`/`manual_acknowledged` tự động gọi `setup` hoặc `teardown` trên cả `execution_service.py` (`admit_fixture_hook`, `record_fixture_hook_skipped`) và `execution_worker.py`; bảo toàn trạng thái `manual_acknowledged` và request ledger; bổ sung regression test `test_manual_acknowledged_fixture_never_invokes_auto_setup_or_teardown`.
+- **Docs (Roadmap v1.3 OJT-Aligned MVP & Beginner UAT Guide):** Cập nhật `docs/product/ROADMAP.md` (v1.3, Conditional Acceptance Phase 4.1 tại `6429716`, mốc OJT 30/12–28/01, chính sách Risk-Based Quality Gates), `docs/planning/ACCEPTANCE_CRITERIA.md` (Mục 24), và `docs/guides/PHASE_41_DEMO_UAT_GUIDE.md` cho QA/QC junior tiếng Việt.
+
+## [Phase 4.1 MVP-First Closeout (`IA412-01–IA412-06`)] - 2026-12-24 (`feature/phase-4.1-execution-engine`)
+
+### Fixed (`VIEVALS-P04.1-MVP-CLOSEOUT`, `M01–M06`)
+- **`M01` (`IA412-02`):** Sửa cancel before send (`mark_turn_running`) và in-flight drain (`commit_turn_outcome`) luôn chốt terminal `CaseExecution`, tính lại bộ đếm case/turn từ DB (`_recompute_run_counters`), đối soát `reserved_requests` khi sweep stale lease trước send, và bảo toàn durable retry deadline (`TurnAttempt.finished_at`) qua pause/resume/stale recovery.
+- **`M02` (`IA412-03`):** Đọc đúng cấu trúc P4.0 `frozen_snapshot_json` (`schema`/`mapping`) và fail-closed khi mapping sai; bảo toàn valid empty compiled payload `{}`; tách trusted internal compiled-state vào `config_snapshot["compiled_execution_contract"]` (loại bỏ marker khỏi user `request_metadata`); deep-merge nested metadata; hỗ trợ `$RESET` mở session cô lập mới và tiếp nối multi-turn cùng session khi không reset.
+- **`M03` (`IA412-04`):** Đồng bộ `effective_max_requests` giữa preflight và create (tính cả auto fixture hooks); chặn rõ ràng fixture yêu cầu autonomous recovery hoặc có side-effect không chắc chắn (`MANUAL_FIXTURE_ACK_REQUIRED`); ghi trạng thái bền vững `setup_skipped`/`teardown_skipped`/`fixture_uncertain` kèm `RunEvent` thay vì bỏ qua âm thầm; ghi nhận nợ kỹ thuật được phê duyệt cho advanced autonomous durable fixture recovery trong `docs/planning/ACCEPTANCE_CRITERIA.md`.
+- **`M04` (`IA412-05`):** Bắt `raw_request_bytes`/`raw_response_bytes` (`resp.content`) thật trong `RestTargetAdapter`/`LangflowTargetAdapter` và ghi `usage_metadata["evidence_provenance"]` phân biệt rõ `raw_wire` / `normalized_reconstructed` / `synthetic` / `unavailable`.
+- **`M05` (`IA412-01`, `IA412-06` — `L02`/`L03`):** Nâng cấp `scripts/verify_phase41_dramatiq_real_workers.py` đo thời gian thực (0 hằng số `1.0s`) và chụp bằng chứng PG16 in-flight `lease_owner`/`lease_epoch`/PID trước khi hard-kill worker; bổ sung Playwright E2E trình duyệt thật nối trực tiếp FastAPI + PG16 thật xác minh toàn bộ chuỗi sự kiện `1..N` qua SSE disconnect/reconnect.
+- **`M06`:** Bổ sung hướng dẫn Demo/UAT từng bước theo góc nhìn sản phẩm tại `docs/guides/PHASE_41_DEMO_UAT_GUIDE.md`.
+
+## [Phase 4.1.1 Runtime Integrity Hotfix (`IA411-01–IA411-06`)] - 2026-12-24 (`feature/phase-4.1-execution-engine`)
+
+### Fixed (`VIEVALS-P04.1.1-RUNTIME-INTEGRITY-HOTFIX`, `H01–H06`, `H-AC01–H-AC14`)
+- **`H01` (`IA411-01`):** Khởi chạy thực tế entrypoint `python -m vieval_worker.main` (cấu hình Redis broker, bật daemon reconciler tự trị và quản lý tiến trình con `dramatiq`); bỏ hoàn toàn mọi lời gọi `reconcile_durable_execution` từ harness kiểm thử; xác minh tự phục hồi sau Redis `FLUSHALL` và abrupt worker kill.
+- **`H02` (`IA411-02` — `L02`):** Đánh giá `now` **sau** khi chiếm row locks trong `mark_turn_running`, `heartbeat_turn_lease`, `commit_turn_outcome` để loại bỏ race hết hạn khi chờ lock; mở biên cấu hình `lease_duration_sec >= 2`, `lease_heartbeat_sec >= 1` và chứng minh invocation dài hơn lease gốc (`4.2s > 2s`, `>= 3` heartbeats) hoàn tất an toàn.
+- **`H03` (`IA411-03`):** Ép `retry_wait` -> `cancelled` trong cả `commit_turn_outcome` và `sweep_stale_leases` khi `run.status == "cancelled"` (chống orphan turn); enforce durable exponential backoff trên `retry_wait` trong `claim_turn_lease_detailed`.
+- **`H04` (`IA411-04`):** `run_preflight` và `create_run_from_preflight` nạp fail-closed P4.0 `DatasetIntegrationConfig.frozen_snapshot_json` (`resolve_layered_metadata` + `render_target_payload_dry_preview`), chặn preflight/create nếu thiếu hoặc sai mapping; worker gửi bất biến payload `_payload_compiled_by_p40` không ghi đè `metadata` lúc runtime.
+- **`H05` (`IA411-05`):** Thêm `admit_fixture_hook` kiểm tra lease fence & dự phòng `max_requests` trước khi chạy fixture setup/teardown (không đếm đúp khi ghi outcome); thêm `parse_status="unavailable"` cho lỗi transport không có raw response bytes thay vì tự tổng hợp JSON giả.
+- **`H06` (`IA411-06` — `L03`):** Bổ sung Playwright E2E trình duyệt thật (`frontend/e2e/phase41_runs.spec.ts`) chứng minh SSE disconnect `503` -> multi-page `/events/history` catchup `2.050` events (11 trang) không mất/trùng sự kiện và parity no-code modal/JSON.
+
+## [Phase 4.1 Audit Remediation (`IA410-01–IA410-08`)] - 2026-12-23 (`feature/phase-4.1-execution-engine`)
+
+### Fixed (`VIEVALS-P04.1-AUDIT-REMEDIATION`, `R01–R08`)
+- **`R01` (`IA410-01`):** Tách `ClaimLeaseOutcome(status="saturated")` vs `"not_claimable"`, thêm delayed re-admission trực tiếp trên Dramatiq actor `run_turn_execution_job`, thêm `reconcile_durable_execution` + background reconciler thread trong `worker/main.py`, cache pooled SQLAlchemy engine theo DB URL; xác minh trên tiến trình OS `dramatiq vieval_worker.actors` thật (100 cases saturation 6 workers > cap 3, 1.000 cases, Redis `FLUSHALL` recovery).
+- **`R02` (`IA410-02` — `L02`):** Thêm `populate_existing=True` trên `_lock_row`, kiểm tra `now < lease_expires_at` ở pre-send/heartbeat/commit trước sweep, bật daemon heartbeat thread hoạt động thực tế trong `execute_turn_job` (chứng minh PG16 concurrent claim race + active heartbeat).
+- **`R03` (`IA410-03`):** Thêm `LifecycleAdmissionBlockedError` guard sau lease trước send, tính `uncertain_reserved_usd` vào `execution_budget_cap_usd` không double-count, giới hạn retry khi sweep (`STALE_LEASE_RETRIES_EXHAUSTED`).
+- **`R04`/`R05` (`IA410-04`/`IA410-05`):** Dùng trực tiếp P4.0 `resolve_layered_metadata` & `render_target_payload_dry_preview`, bỏ heuristic tên/FoodGo hardcode (mặc định `"generic_synthetic"`), fixture `"setup_pending"` -> chạy hook thật, `session_continuity_status` xác minh theo response thực tế, bảo toàn wire bytes & optional `trace_ref_id`.
+- **`R06`/`R07` (`IA410-06`/`IA410-07` — `L03` & `GUX01–08`):** SSE terminal xả đủ mọi page (`2.003/2.003` events trên 1.000 cases), frontend contiguous cursor + multi-page catchup, sửa lỗi `max_safe_retries=0` và parity no-code cho budget caps/selected cases/evaluator refs/lossless extra JSON.
+
+## [Phase 4.1 — Execution Engine & Background Workers] - 2026-12-23 (`feature/phase-4.1-execution-engine`)
+
+### Added (`VIEVALS-P04.1`, `R01–R26`, `P41-AC01–P41-AC36`, `P41-D01–P41-D10`, `ST01–ST17`)
+- **Trạng thái:** Triển khai trên `feature/phase-4.1-execution-engine` từ accepted baseline `dev=8b3a701` (**Pending Independent Audit; chưa production-ready**; `L02`/`L03` chờ independent verification; mock/offline only, `$0` / 0 live calls, Judge OFF).
+- **Core Execution Engine (`core/src/vieval_core/execution_engine.py`):** Phê duyệt mặc định `P41-D01–P41-D10`, state machine lifecycle idempotent, `decide_execution_retry` chống blind replay side-effect (`UNCERTAIN`), `classify_target_cost` (`Unknown` không bao giờ là `$0`), `SyntheticTargetExecutor` hỗ trợ độc lập FoodGo-style & IT Helpdesk JSON (`#NEW_TICKET_SESSION`) với cô lập session theo `session_id`, redaction preview, bảo toàn malformed raw JSON, và bộ parser offline response (`JSON`/`JSONL`/`CSV`/`XLSX`).
+- **Database Migration `0007` & Execution Service (`backend/alembic/versions/0007_phase41_execution_engine.py`, `models.py`, `execution_service.py`):** 8 bảng forward-only (`preflight_tokens`, `runs`, `run_budget_ledgers`, `case_executions`, `turn_executions`, `turn_attempts`, `outbox_events`, `run_events`); zero-network preflight token/fingerprint, immutable run snapshot (không plaintext secret), transactional outbox (`L02`), monotonic `lease_epoch` fencing (`StaleLeaseFenceError`), atomic concurrency/request/budget reservation, stale lease sweeper, rerun lineage (`parent_run_id`), và commit-ordered `run_events` (`SELECT ... FOR UPDATE` — `L03`).
+- **Worker & REST/SSE API (`worker/src/vieval_worker/execution_worker.py`, `actors.py`, `backend/src/vieval_backend/routers/runs.py`):** Dramatiq `run_turn_execution_job` với app-owned retry (`max_retries=0`), REST `/api/v1` runs/lifecycle/case-executions/turns/offline preview & import, Durable SSE `Last-Event-ID` replay + `/events/history` polling catchup.
+- **Runs Workspace UI (`frontend/src/components/RunsView.tsx`, `App.tsx`, `useAppStore.ts`):** Màn hình Runs Workspace dùng 100% UI Kit/`--ve-*`, No-code Run Form + lossless Advanced JSON toggle (`GUX01–08`), Preflight summary, Pause/Resume/Cancel/Rerun, SSE Live + 2s Polling fallback dedup, Conversation Turn & Attempt History inspector, Offline Import wizard (không hiển thị pass-rate trước P5).
+
 ## [Phase 4.0 / 4.0.1 Closeout & Integration into `dev`] - 2026-12-23 (`dev`)
 
 ### Acceptance Closeout & Merge (`VIEVALS-P04.0-CLOSEOUT-INTEGRATION`, `CL01–CL07`)

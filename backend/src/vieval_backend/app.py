@@ -17,13 +17,16 @@ from vieval_backend.routers import (
     auth,
     dataset_resources,
     datasets,
+    evaluations,
     health,
     integration_prep,
     mock_jobs,
     providers,
     resources,
+    runs,
     secrets,
     targets,
+    traces,
 )
 from vieval_core.artifacts import LocalFilesystemArtifactStore
 from vieval_core.logging import configure_structured_logging, correlation_id_ctx
@@ -93,5 +96,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(datasets.router, prefix=api_prefix)
     app.include_router(dataset_resources.router, prefix=api_prefix)
     app.include_router(integration_prep.router, prefix=api_prefix)
+    app.include_router(runs.router, prefix=api_prefix)
+    app.include_router(traces.router, prefix=api_prefix)
+    app.include_router(evaluations.router, prefix=api_prefix)
 
     return app

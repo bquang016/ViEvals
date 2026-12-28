@@ -100,6 +100,24 @@ class ProviderHealthCheckOutcome(BaseModel):
     provenance: Literal["mock_transport", "local_authorized"] = "mock_transport"
 
 
+class JudgeCompletionResult(BaseModel):
+    """Structured completion outcome from an authorized Live LLM-as-Judge call (P5.1 R02-R03)."""
+
+    ok: bool
+    raw_text: str | None = None
+    parsed_json: dict[str, Any] | None = None
+    http_status: int | None = None
+    latency_ms: float = 0.0
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+    cost_usd: float | None = None
+    cost_classification: Literal["actual", "unknown"] = "unknown"
+    error_code: str | None = None
+    error_message: str | None = None
+    provenance: Literal["mock_transport", "live_authorized"] = "live_authorized"
+
+
 def _is_judge_eligible_by_id(model_id: str) -> bool:
     lower = model_id.lower()
     return not any(tok in lower for tok in _NON_JUDGE_MODEL_TOKENS)
@@ -879,3 +897,242 @@ class DynamicProviderClient:
             ),
             discovery,
         )
+
+    async def complete_structured_judge(
+        self,
+        *,
+        model_id: str,
+        system_prompt: str,
+        untrusted_payload: str,
+        max_output_tokens: int = 512,
+        timeout_sec: float = 25.0,
+    ) -> JudgeCompletionResult:
+        """Execute one bounded structured Judge completion over an authorized provider (P5.1)."""
+        import json as _json
+        import re as _re
+
+        start = time.perf_counter()
+        prov_label: Literal["mock_transport", "live_authorized"] = (
+            "mock_transport" if is_mock_async_client(self._external_client) else "live_authorized"
+        )
+        if (
+            not is_mock_async_client(self._external_client)
+            and not self._policy.allow_external_cloud
+        ):
+            return JudgeCompletionResult(
+                ok=False,
+                error_code="LIVE_JUDGE_POLICY_BLOCKED",
+                error_message="External live judge call blocked by NetworkPolicy.",
+                provenance=prov_label,
+            )
+
+        url = _join_inference_url(self._provider_type, self._base_url, model_id)
+        try:
+            validate_destination_url(url, policy=self._policy, resolver=self._resolver)
+        except NetworkPolicyError as exc:
+            return JudgeCompletionResult(
+                ok=False,
+                error_code="LIVE_JUDGE_POLICY_BLOCKED",
+                error_message=str(exc),
+                provenance=prov_label,
+            )
+
+        capped_tokens = max(64, min(2048, int(max_output_tokens)))
+        if self._provider_type == "anthropic":
+            body: dict[str, Any] = {
+                "model": model_id,
+                "max_tokens": capped_tokens,
+                "temperature": 0,
+                "system": system_prompt,
+                "messages": [{"role": "user", "content": untrusted_payload}],
+            }
+        elif self._provider_type == "gemini":
+            body = {
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": [{"role": "user", "parts": [{"text": untrusted_payload}]}],
+                "generationConfig": {
+                    "temperature": 0,
+                    "maxOutputTokens": capped_tokens,
+                    "responseMimeType": "application/json",
+                },
+            }
+        else:
+            body = {
+                "model": model_id,
+                "temperature": 0,
+                "max_tokens": capped_tokens,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": untrusted_payload},
+                ],
+            }
+
+        headers = {**self._auth_headers(), "Content-Type": "application/json"}
+        owns_client = self._external_client is None
+        client = (
+            self._external_client
+            if self._external_client is not None
+            else build_safe_async_client(
+                timeout_sec=timeout_sec,
+                policy=self._policy,
+                resolver=self._resolver,
+            )
+        )
+        try:
+            resp = await client.post(url, headers=headers, json=body, timeout=timeout_sec)
+            latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            if resp.status_code in {401, 403}:
+                return JudgeCompletionResult(
+                    ok=False,
+                    http_status=resp.status_code,
+                    latency_ms=latency_ms,
+                    error_code="LIVE_JUDGE_AUTH_FAILED",
+                    error_message=f"Provider rejected credentials (HTTP {resp.status_code}).",
+                    provenance=prov_label,
+                )
+            if resp.status_code == 429:
+                return JudgeCompletionResult(
+                    ok=False,
+                    http_status=429,
+                    latency_ms=latency_ms,
+                    error_code="LIVE_JUDGE_RATE_LIMITED",
+                    error_message="Provider rate limit reached (HTTP 429).",
+                    provenance=prov_label,
+                )
+            if resp.status_code < 200 or resp.status_code >= 300:
+                return JudgeCompletionResult(
+                    ok=False,
+                    http_status=resp.status_code,
+                    latency_ms=latency_ms,
+                    error_code="LIVE_JUDGE_HTTP_ERROR",
+                    error_message=f"Provider returned HTTP {resp.status_code}.",
+                    provenance=prov_label,
+                )
+
+            payload = resp.json()
+            raw_text: str | None = None
+            in_tok: int | None = None
+            out_tok: int | None = None
+            tot_tok: int | None = None
+
+            if isinstance(payload, dict):
+                if self._provider_type == "anthropic":
+                    blocks = payload.get("content") or []
+                    if isinstance(blocks, list):
+                        parts = [
+                            b.get("text", "")
+                            for b in blocks
+                            if isinstance(b, dict) and b.get("type") == "text"
+                        ]
+                        raw_text = "\n".join(p for p in parts if p).strip() or None
+                    usage = payload.get("usage")
+                    if isinstance(usage, dict):
+                        in_tok = usage.get("input_tokens")
+                        out_tok = usage.get("output_tokens")
+                elif self._provider_type == "gemini":
+                    cands = payload.get("candidates") or []
+                    if isinstance(cands, list) and cands and isinstance(cands[0], dict):
+                        parts = (cands[0].get("content") or {}).get("parts") or []
+                        if isinstance(parts, list):
+                            raw_text = (
+                                "\n".join(
+                                    str(p.get("text", ""))
+                                    for p in parts
+                                    if isinstance(p, dict) and p.get("text")
+                                ).strip()
+                                or None
+                            )
+                    um = payload.get("usageMetadata")
+                    if isinstance(um, dict):
+                        in_tok = um.get("promptTokenCount")
+                        out_tok = um.get("candidatesTokenCount")
+                        tot_tok = um.get("totalTokenCount")
+                else:
+                    choices = payload.get("choices") or []
+                    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                        msg = choices[0].get("message") or {}
+                        if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+                            raw_text = msg["content"].strip() or None
+                    usage = payload.get("usage")
+                    if isinstance(usage, dict):
+                        in_tok = usage.get("prompt_tokens")
+                        out_tok = usage.get("completion_tokens")
+                        tot_tok = usage.get("total_tokens")
+
+            if tot_tok is None and isinstance(in_tok, int) and isinstance(out_tok, int):
+                tot_tok = in_tok + out_tok
+
+            if not raw_text:
+                return JudgeCompletionResult(
+                    ok=False,
+                    http_status=resp.status_code,
+                    latency_ms=latency_ms,
+                    input_tokens=in_tok if isinstance(in_tok, int) else None,
+                    output_tokens=out_tok if isinstance(out_tok, int) else None,
+                    total_tokens=tot_tok if isinstance(tot_tok, int) else None,
+                    error_code="LIVE_JUDGE_EMPTY_RESPONSE",
+                    error_message="Provider returned empty completion text.",
+                    provenance=prov_label,
+                )
+
+            cleaned = raw_text.strip()
+            fence_match = _re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=_re.DOTALL)
+            if fence_match:
+                cleaned = fence_match.group(1)
+            else:
+                first_brace = cleaned.find("{")
+                last_brace = cleaned.rfind("}")
+                if first_brace != -1 and last_brace > first_brace:
+                    cleaned = cleaned[first_brace : last_brace + 1]
+
+            try:
+                parsed_obj = _json.loads(cleaned)
+                if not isinstance(parsed_obj, dict):
+                    raise ValueError("Judge JSON root must be an object.")
+            except Exception as exc:
+                return JudgeCompletionResult(
+                    ok=False,
+                    raw_text=raw_text[:2000],
+                    http_status=resp.status_code,
+                    latency_ms=latency_ms,
+                    input_tokens=in_tok if isinstance(in_tok, int) else None,
+                    output_tokens=out_tok if isinstance(out_tok, int) else None,
+                    total_tokens=tot_tok if isinstance(tot_tok, int) else None,
+                    error_code="LIVE_JUDGE_MALFORMED_JSON",
+                    error_message=f"Judge output is not valid JSON object: {exc}",
+                    provenance=prov_label,
+                )
+
+            return JudgeCompletionResult(
+                ok=True,
+                raw_text=raw_text[:2000],
+                parsed_json=parsed_obj,
+                http_status=resp.status_code,
+                latency_ms=latency_ms,
+                input_tokens=in_tok if isinstance(in_tok, int) else None,
+                output_tokens=out_tok if isinstance(out_tok, int) else None,
+                total_tokens=tot_tok if isinstance(tot_tok, int) else None,
+                cost_usd=None,
+                cost_classification="unknown",
+                provenance=prov_label,
+            )
+        except httpx.TimeoutException:
+            return JudgeCompletionResult(
+                ok=False,
+                latency_ms=round((time.perf_counter() - start) * 1000.0, 2),
+                error_code="LIVE_JUDGE_TIMEOUT",
+                error_message="Live judge request timed out.",
+                provenance=prov_label,
+            )
+        except httpx.RequestError as exc:
+            return JudgeCompletionResult(
+                ok=False,
+                latency_ms=round((time.perf_counter() - start) * 1000.0, 2),
+                error_code="LIVE_JUDGE_UNREACHABLE",
+                error_message=f"Live judge transport error: {type(exc).__name__}",
+                provenance=prov_label,
+            )
+        finally:
+            if owns_client:
+                await client.aclose()

@@ -25,6 +25,7 @@ from vieval_core.mock_adapters import (
     decide_mock_retry_action,
 )
 from vieval_worker.broker import EVALUATION_QUEUE, EXECUTION_QUEUE
+from vieval_worker.execution_worker import execute_trace_collection_job, execute_turn_job
 
 logger = logging.getLogger("vieval_worker.actors")
 
@@ -186,3 +187,80 @@ def run_mock_execution_job(job_id: str) -> None:
 def run_mock_evaluation_job(job_id: str) -> None:
     configure_structured_logging()
     execute_mock_evaluation_job(job_id)
+
+
+def dispatch_outbox_to_dramatiq(queue_name: str, payload: dict[str, Any]) -> None:
+    """Dispatch an OutboxEvent payload to the corresponding Dramatiq Redis actor (P4.1/P4.2)."""
+    if queue_name == EXECUTION_QUEUE and payload.get("kind") == "execute_turn":
+        run_turn_execution_job.send(str(payload["turn_execution_id"]))
+        return
+    if queue_name == EXECUTION_QUEUE and payload.get("kind") == "collect_trace":
+        run_trace_collection_job.send(
+            str(payload["turn_execution_id"]),
+            int(payload.get("poll_attempt", 1)),
+            payload.get("connector_override_id"),
+            payload.get("profile_override_id"),
+            payload.get("trace_job_epoch"),
+        )
+        return
+    if queue_name == EVALUATION_QUEUE and payload.get("kind") == "evaluate_run":
+        run_evaluation_job.send(str(payload["evaluation_job_id"]))
+        return
+    raise ValueError(f"Unsupported outbox queue/kind: {queue_name}/{payload.get('kind')}")
+
+
+@dramatiq.actor(queue_name=EXECUTION_QUEUE, max_retries=0)
+def run_turn_execution_job(turn_execution_id: str) -> None:
+    """Phase 4.1 Dramatiq actor with app-owned retry, fencing & saturation re-admission."""
+    configure_structured_logging()
+    res = execute_turn_job(turn_execution_id, dispatch_fn=dispatch_outbox_to_dramatiq)
+    if res.get("status") == "saturated":
+        # Bounded jittered delayed re-admission directly on the Dramatiq actor (R01, IA410-01)
+        run_turn_execution_job.send_with_options(args=(turn_execution_id,), delay=150)
+
+
+@dramatiq.actor(queue_name=EXECUTION_QUEUE, max_retries=0)
+def run_trace_collection_job(
+    turn_execution_id: str,
+    poll_attempt: int = 1,
+    connector_override_id: str | None = None,
+    profile_override_id: str | None = None,
+    trace_job_epoch: int | None = None,
+) -> None:
+    """Phase 4.2 Dramatiq actor for bounded async trace polling & re-fetch (no target replay)."""
+    configure_structured_logging()
+    res = execute_trace_collection_job(
+        turn_execution_id,
+        poll_attempt=poll_attempt,
+        trace_job_epoch=trace_job_epoch,
+        connector_override_id=connector_override_id,
+        profile_override_id=profile_override_id,
+    )
+    if res.get("status") == "retry_poll":
+        run_trace_collection_job.send_with_options(
+            args=(
+                turn_execution_id,
+                int(res["next_poll_attempt"]),
+                res.get("connector_override_id", connector_override_id),
+                res.get("profile_override_id", profile_override_id),
+                res.get("trace_job_epoch", trace_job_epoch),
+            ),
+            delay=int(res.get("delay_ms", 250)),
+        )
+
+
+@dramatiq.actor(queue_name=EVALUATION_QUEUE, max_retries=0)
+def run_evaluation_job(evaluation_job_id: str) -> None:
+    """Phase 5 Dramatiq actor for durable hybrid evaluation (zero target/chatbot replay)."""
+    configure_structured_logging()
+    from vieval_backend.evaluation_service import execute_evaluation_job_sync
+    from vieval_worker.execution_worker import default_worker_id
+
+    sf = _get_session_factory()
+    with sf() as db:
+        res = execute_evaluation_job_sync(
+            db,
+            evaluation_job_id=evaluation_job_id,
+            worker_id=default_worker_id(),
+        )
+    logger.info("Finished evaluation job %s -> %s", evaluation_job_id, res.get("status"))

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, ModalDialog, Select, SemanticBadge } from "../ui";
+import { Button, Checkbox, ModalDialog, Select, SemanticBadge } from "../ui";
 import { getDatasetsCopy } from "./i18n";
 import type {
   FixtureResponse,
@@ -17,24 +17,27 @@ export type DatasetVariablesPolicy =
   | "merge_prefer_existing"
   | "keep_existing";
 
-const CANONICAL_MAPPING_FIELDS = [
+const PRIMARY_MAPPING_FIELDS = [
   "external_case_key",
   "title",
-  "lifecycle_status",
-  "business_domain",
-  "dataset_default_persona_ref",
-  "dataset_variables",
-  "persona_ref",
-  "fixture_ref",
   "turn_index",
-  "input_type",
   "input_payload",
   "expected_behavior",
+] as const;
+
+const ADVANCED_MAPPING_FIELDS = [
+  "lifecycle_status",
+  "business_domain",
+  "input_type",
   "expected_output",
   "structured_assertions",
   "variables",
+  "persona_ref",
+  "fixture_ref",
   "case_rule_refs",
   "turn_rule_refs",
+  "dataset_default_persona_ref",
+  "dataset_variables",
 ] as const;
 
 interface ImportWizardModalProps {
@@ -205,12 +208,12 @@ export function ImportWizardModal({
           />
           {fileName && (
             <p className="font-mono text-[11px] text-[var(--ve-text-muted)]">
-              Selected: {fileName}
+              {t.selectedFile(fileName)}
             </p>
           )}
         </div>
 
-        {/* Step 2: Visual Column Mapping Dropdowns */}
+        {/* Step 2: Visual Column Mapping Dropdowns (Primary first, Advanced collapsed — UX02) */}
         {detectedCols.length > 0 && (
           <div className="space-y-2 rounded-md border border-[var(--ve-border-default)] p-3">
             <div className="flex items-center justify-between">
@@ -229,7 +232,7 @@ export function ImportWizardModal({
               </Button>
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {CANONICAL_MAPPING_FIELDS.map((canonical) => {
+              {PRIMARY_MAPPING_FIELDS.map((canonical) => {
                 const currentVal =
                   columnMapping[canonical] ?? preview?.applied_mapping?.[canonical] ?? "";
                 return (
@@ -250,7 +253,7 @@ export function ImportWizardModal({
                         setColumnMapping(next);
                       }}
                     >
-                      <option value="">-- unmapped --</option>
+                      <option value="">{t.unmappedOption}</option>
                       {detectedCols.map((col) => (
                         <option key={col} value={col}>
                           {col}
@@ -261,6 +264,44 @@ export function ImportWizardModal({
                 );
               })}
             </div>
+            <details className="rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-2.5 py-2">
+              <summary className="cursor-pointer text-[11px] font-medium text-[var(--ve-text-secondary)]">
+                {t.advancedMappingToggle(ADVANCED_MAPPING_FIELDS.length)}
+              </summary>
+              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {ADVANCED_MAPPING_FIELDS.map((canonical) => {
+                  const currentVal =
+                    columnMapping[canonical] ?? preview?.applied_mapping?.[canonical] ?? "";
+                  return (
+                    <div key={canonical} className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor={`map-${canonical}`}
+                        className="truncate font-mono text-[11px] text-[var(--ve-text-secondary)]"
+                      >
+                        {canonical}
+                      </label>
+                      <Select
+                        id={`map-${canonical}`}
+                        controlSize="sm"
+                        aria-label={`Map column for ${canonical}`}
+                        value={currentVal}
+                        onChange={(e) => {
+                          const next = { ...columnMapping, [canonical]: e.target.value };
+                          setColumnMapping(next);
+                        }}
+                      >
+                        <option value="">{t.unmappedOption}</option>
+                        {detectedCols.map((col) => (
+                          <option key={col} value={col}>
+                            {col}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                  );
+                })}
+              </div>
+            </details>
           </div>
         )}
 
@@ -284,18 +325,18 @@ export function ImportWizardModal({
             className="space-y-3 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-3"
           >
             <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
-              <span>Rows: {preview.total_rows}</span>
+              <span>{t.rowsTotal(preview.total_rows)}</span>
               <SemanticBadge variant="dot" tone="pass">
-                {`${preview.valid_case_count} valid`}
+                {t.validBadge(preview.valid_case_count)}
               </SemanticBadge>
               {preview.invalid_row_count > 0 && (
                 <SemanticBadge variant="dot" tone="fail">
-                  {`${preview.invalid_row_count} invalid`}
+                  {t.invalidBadge(preview.invalid_row_count)}
                 </SemanticBadge>
               )}
               {preview.duplicate_count > 0 && (
                 <SemanticBadge variant="dot" tone="uncertain">
-                  {`${preview.duplicate_count} duplicate(s)`}
+                  {t.duplicateBadge(preview.duplicate_count)}
                 </SemanticBadge>
               )}
               {preview.imported_default_persona_ref && (
@@ -340,7 +381,7 @@ export function ImportWizardModal({
                     setDefaultPersonaPolicy(e.target.value as DefaultPersonaPolicy)
                   }
                 >
-                  <option value="apply_if_unset">-- Select explicit action --</option>
+                  <option value="apply_if_unset">{t.selectActionOption}</option>
                   <option value="keep_existing">{t.keepExistingDefault}</option>
                   <option value="overwrite_default">{t.overwriteDefaultPersona}</option>
                 </Select>
@@ -381,7 +422,7 @@ export function ImportWizardModal({
                     setDatasetVariablesPolicy(e.target.value as DatasetVariablesPolicy)
                   }
                 >
-                  <option value="apply_if_unset">-- Select explicit action --</option>
+                  <option value="apply_if_unset">{t.selectActionOption}</option>
                   <option value="keep_existing">{t.keepExistingVars}</option>
                   <option value="overwrite_variables">{t.overwriteVars}</option>
                   <option value="merge_prefer_imported">{t.mergePreferImportedVars}</option>
@@ -464,20 +505,18 @@ export function ImportWizardModal({
               <ul className="max-h-28 space-y-1 overflow-auto text-[11px] text-[var(--ve-danger-text)]">
                 {(preview.row_errors ?? []).map((err, idx) => (
                   <li key={idx}>
-                    Row {err.row_number} [{err.code}]: {err.message}
+                    {t.rowErrorPrefix(err.row_number, err.code)}: {err.message}
                   </li>
                 ))}
               </ul>
             )}
 
-            <label className="flex cursor-pointer items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={skipDuplicates}
-                onChange={(e) => setSkipDuplicates(e.target.checked)}
-              />
-              {t.skipDuplicates}
-            </label>
+            <Checkbox
+              label={t.skipDuplicates}
+              className="items-center"
+              checked={skipDuplicates}
+              onChange={(e) => setSkipDuplicates(e.target.checked)}
+            />
 
             <Button
               type="button"
@@ -503,6 +542,8 @@ export function ImportWizardModal({
             >
               {t.confirmCommitValid(preview.valid_case_count)}
             </Button>
+
+            <p className="text-[11px] text-[var(--ve-text-muted)]">{t.nextStepAfterImport}</p>
           </div>
         )}
       </div>

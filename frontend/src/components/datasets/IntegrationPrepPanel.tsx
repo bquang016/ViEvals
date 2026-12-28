@@ -88,11 +88,14 @@ const PAYLOAD_SOURCE_KINDS: Array<PayloadFieldMapping["source_kind"]> = [
 
 const CANONICAL_COLUMN_KEYS: ReadonlyArray<{ key: string; label: string }> = [
   { key: "raw_row_key", label: "Row / Case Key" },
+  { key: "conversation_key", label: "Conversation Key" },
+  { key: "turn_index", label: "Turn Index" },
   { key: "section_name", label: "Section / Title" },
   { key: "preconditions_raw", label: "Preconditions" },
   { key: "input_payload", label: "Input Sample" },
   { key: "expected_behavior", label: "Expected Behavior" },
   { key: "expected_flow", label: "Expected Flow" },
+  { key: "traceability_ref", label: "Traceability Ref" },
 ];
 
 function emptyMetadataField(name: string): MetadataFieldSpec {
@@ -104,6 +107,27 @@ function emptyMetadataField(name: string): MetadataFieldSpec {
     has_default: false,
     description: "",
   };
+}
+
+function formatWorkbookIssueHint(code: string, message: string, isVi: boolean): string {
+  if (!isVi) return message;
+  const upper = code.toUpperCase();
+  if (upper.includes("MISSING_INITIAL_BOUNDARY")) {
+    return `${message} — Cách sửa: thêm $RESET ở dòng đầu hoặc bật chính sách mở hội thoại mới trong Cấu hình nâng cao.`;
+  }
+  if (upper.includes("UNRESOLVED_PRECONDITION")) {
+    return `${message} — Cách sửa: kiểm tra lại khóa precondition trong sheet PRECONDITIONS hoặc khai báo thêm trong Cấu hình nâng cao.`;
+  }
+  if (upper.includes("MISSING_REQUIRED")) {
+    return `${message} — Cách sửa: bổ sung dữ liệu cho cột bắt buộc (input_payload) hoặc kiểm tra ánh xạ cột.`;
+  }
+  if (upper.includes("DUPLICATE")) {
+    return `${message} — Cách sửa: đảm bảo mỗi case_key/conversation_key không bị trùng lặp bất hợp lệ.`;
+  }
+  if (upper.includes("JSON")) {
+    return `${message} — Cách sửa: kiểm tra lại cú pháp JSON hợp lệ trong ô dữ liệu hoặc sheet PRECONDITIONS.`;
+  }
+  return message;
 }
 
 /**
@@ -140,6 +164,12 @@ export function IntegrationPrepPanel({
   const [missingBoundaryPolicy, setMissingBoundaryPolicy] = useState<
     "require_explicit_policy" | "start_new_conversation" | "error"
   >("require_explicit_policy");
+  const [boundaryMode, setBoundaryMode] = useState<
+    "marker_in_column" | "explicit_conversation_id" | "row_per_case"
+  >("marker_in_column");
+  const [useMetadataSchema, setUseMetadataSchema] = useState(true);
+  const [autoDetectedFormat, setAutoDetectedFormat] = useState<string | null>(null);
+  const [showAdvancedConfig, setShowAdvancedConfig] = useState(false);
   const [columnMappings, setColumnMappings] = useState<Record<string, string[]>>({
     raw_row_key: ["id"],
     section_name: ["section_name"],
@@ -260,6 +290,49 @@ export function IntegrationPrepPanel({
         data.sheet_names[0] ||
         "";
       setSelectedSheet(pick);
+
+      // R05/R06: Auto-detect structured multi-turn UAT workbook format (case_key/conversation_key + input_payload)
+      const pickedSheetInfo = (data.sheets ?? []).find((s) => s.sheet_name === pick);
+      const headerSet = new Set(
+        (pickedSheetInfo?.detected_headers ?? []).map((h) => h.trim().toLowerCase()),
+      );
+      if (
+        headerSet.has("input_payload") &&
+        (headerSet.has("case_key") || headerSet.has("conversation_key"))
+      ) {
+        setSelectedProfileId("");
+        setProfileDirty(false);
+        setWorkingProfileConfig(null);
+        setProfileKey("structured_uat_workbook_v1");
+        setProfileName("Structured Multi-Turn UAT Workbook");
+        setBoundaryMode("explicit_conversation_id");
+        setMissingBoundaryPolicy("start_new_conversation");
+        setResetMarkersText("$RESET");
+        setPrecondSheetsText("PRECONDITIONS, _PRECONDITIONS");
+        setTraceSheetsText("Traceability");
+        setColumnMappings({
+          conversation_key: ["conversation_key", "conversation_id", "conv_key"],
+          raw_row_key: ["case_key", "external_case_key", "id"],
+          turn_index: ["turn_index", "turn_no", "turn"],
+          section_name: ["category", "section_name"],
+          preconditions_raw: ["precondition", "preconditions", "custom_preconds", "custom_precond"],
+          input_payload: ["input_payload", "input", "prompt"],
+          expected_behavior: ["expected_behavior", "expected"],
+          expected_flow: ["expected_flow", "flow"],
+          traceability_ref: ["traceability_ref", "trace_ref"],
+        });
+        setSelectedSchemaId("");
+        setUseMetadataSchema(false);
+        setSelectedPayloadId("");
+        setWorkingPayloadConfig(null);
+        setAutoDetectedFormat(
+          isVi
+            ? "Đã tự động nhận diện định dạng Workbook UAT chuẩn (đa lượt, 3 sheet)"
+            : "Auto-detected Structured Multi-Turn UAT Workbook format (3 sheets)",
+        );
+      } else {
+        setAutoDetectedFormat(null);
+      }
     },
     onError: (e: unknown) => setErrorMsg(normalizeApiError(e).message),
   });
@@ -312,7 +385,7 @@ export function IntegrationPrepPanel({
       unmapped_behavior: "preserve_raw",
       transforms: ["trim", "normalize_newlines"],
       session_boundary_policy: {
-        mode: "marker_in_column",
+        mode: boundaryMode,
         reset_markers: markers,
         marker_match_mode: "token",
         missing_initial_boundary_policy: missingBoundaryPolicy,
@@ -488,7 +561,8 @@ export function IntegrationPrepPanel({
             import_profile_id: useSavedProfile ? selectedProfileId : undefined,
             profile_config: useSavedProfile ? undefined : buildCurrentProfileConfig(),
             metadata_schema_id: useSavedSchema ? selectedSchemaId : undefined,
-            metadata_schema_config: useSavedSchema ? undefined : buildCurrentMetadataSchema(),
+            metadata_schema_config:
+              useSavedSchema || !useMetadataSchema ? undefined : buildCurrentMetadataSchema(),
             payload_mapping_id: useSavedPayload ? selectedPayloadId : undefined,
             payload_mapping_config: useSavedPayload
               ? undefined
@@ -521,7 +595,8 @@ export function IntegrationPrepPanel({
             import_profile_id: useSavedProfile ? selectedProfileId : undefined,
             profile_config: useSavedProfile ? undefined : buildCurrentProfileConfig(),
             metadata_schema_id: useSavedSchema ? selectedSchemaId : undefined,
-            metadata_schema_config: useSavedSchema ? undefined : buildCurrentMetadataSchema(),
+            metadata_schema_config:
+              useSavedSchema || !useMetadataSchema ? undefined : buildCurrentMetadataSchema(),
             payload_mapping_id: useSavedPayload ? selectedPayloadId : undefined,
             payload_mapping_config: useSavedPayload
               ? undefined
@@ -538,11 +613,11 @@ export function IntegrationPrepPanel({
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["dataset-cases"] });
       void queryClient.invalidateQueries({ queryKey: ["dataset-versions"] });
-      void queryClient.invalidateQueries({
-        queryKey: ["integration-prep", "version-config", activeVersion?.id],
-      });
+      void queryClient.invalidateQueries({ queryKey: ["integration-prep", "version-config"] });
       pushToast({
-        title: isVi ? "Đã lưu Draft workbook (lossless)" : "Saved lossless workbook draft",
+        title: isVi
+          ? "Đã lưu bản nháp workbook — sẵn sàng Xuất bản (Publish)"
+          : "Saved lossless workbook draft — ready to publish",
         tone: "success",
       });
     },
@@ -589,6 +664,10 @@ export function IntegrationPrepPanel({
     setMissingBoundaryPolicy(
       prof.session_boundary_policy?.missing_initial_boundary_policy ?? "require_explicit_policy",
     );
+    setBoundaryMode(prof.session_boundary_policy?.mode ?? "marker_in_column");
+    setUseMetadataSchema(true);
+    setAutoDetectedFormat(null);
+    setShowAdvancedConfig(true);
 
     setSelectedSchemaId("");
     setSchemaDirty(false);
@@ -699,6 +778,46 @@ export function IntegrationPrepPanel({
           </div>
         </div>
 
+        {autoDetectedFormat && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-2.5 py-2">
+            <SemanticBadge tone="pass" variant="soft">
+              {autoDetectedFormat}
+            </SemanticBadge>
+            <Button
+              size="sm"
+              variant="secondary"
+              data-testid="p40-quick-preview-btn"
+              loading={compilePreviewMutation.isPending}
+              disabled={!contentB64 || !selectedSheet}
+              onClick={() => compilePreviewMutation.mutate()}
+            >
+              <UiIcon icon={Play} size="xs" />
+              {isVi ? "1. Xem trước" : "1. Preview"}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              data-testid="p40-quick-commit-btn"
+              loading={commitDraftMutation.isPending}
+              disabled={isImmutable || !contentB64 || !selectedSheet}
+              onClick={() => commitDraftMutation.mutate()}
+            >
+              {isVi ? "2. Lưu bản nháp" : "2. Save draft"}
+            </Button>
+            {!isImmutable && versionCfg?.can_publish && (
+              <Button
+                size="sm"
+                variant="accent"
+                data-testid="p40-quick-publish-btn"
+                onClick={onRequestPublish}
+              >
+                <UiIcon icon={CheckCircle2} size="xs" />
+                {isVi ? "3. Xuất bản Snapshot" : "3. Publish snapshot"}
+              </Button>
+            )}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-end gap-3">
           <FormField label={isVi ? "Chọn file .xlsx" : "Upload .xlsx Workbook"}>
             <label className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--ve-bg-subtle)]">
@@ -758,7 +877,27 @@ export function IntegrationPrepPanel({
         </div>
       </Card>
 
+      {/* Advanced configuration toggle (collapsed by default for normal QC workflow — H01) */}
+      <div className="flex items-center justify-between">
+        <Button
+          size="sm"
+          variant="ghost"
+          data-testid="p40-toggle-advanced"
+          onClick={() => setShowAdvancedConfig((v) => !v)}
+        >
+          <UiIcon icon={SlidersHorizontal} size="sm" />
+          {showAdvancedConfig
+            ? isVi
+              ? "Ẩn cấu hình nâng cao (Profile, Metadata Schema)"
+              : "Hide advanced config (Profile, Metadata Schema)"
+            : isVi
+              ? "Hiện cấu hình nâng cao (Profile, Metadata Schema)"
+              : "Show advanced config (Profile, Metadata Schema)"}
+        </Button>
+      </div>
+
       {/* Step 2 & 3: Import Profile & No-code Metadata Schema (Responsive, zero overflow/clipping) */}
+      {showAdvancedConfig && (
       <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-2">
         <Card className="min-w-0 space-y-3 overflow-visible p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1481,6 +1620,7 @@ export function IntegrationPrepPanel({
           )}
         </Card>
       </div>
+      )}
 
       {/* Step 4 & 5: Compilation Preview, Traceability, Payload Mapping & Zero-Network Dry Preview */}
       <Card className="min-w-0 space-y-3 overflow-visible p-4">
@@ -1724,7 +1864,8 @@ export function IntegrationPrepPanel({
                 <ul className="space-y-1 font-mono text-[11px]">
                   {(compilation.row_issues ?? []).slice(0, 10).map((iss, i) => (
                     <li key={i}>
-                      [{iss.severity}] Row {iss.row_number} ({iss.code}): {iss.message}
+                      [{iss.severity}] {isVi ? "Dòng" : "Row"} {iss.row_number} ({iss.code}):{" "}
+                      {formatWorkbookIssueHint(iss.code, iss.message, isVi)}
                     </li>
                   ))}
                 </ul>
@@ -1755,10 +1896,15 @@ export function IntegrationPrepPanel({
                     {(conv.turns ?? []).map((trn) => (
                       <div key={trn.turn_index} className="space-y-0.5">
                         <div className="truncate">
-                          <span className="font-mono font-semibold">T{trn.turn_index}</span> (row{" "}
-                          {trn.source_row_number}):{" "}
+                          <span className="font-mono font-semibold">T{trn.turn_index}</span> (
+                          {isVi ? "dòng" : "row"} {trn.source_row_number}):{" "}
                           {String((trn.input_payload as Record<string, unknown>)?.text ?? "")}
                         </div>
+                        {trn.expected_behavior && (
+                          <div className="truncate pl-3 text-[11px] text-[var(--ve-text-muted)]">
+                            {isVi ? "Kỳ vọng:" : "Expected:"} {trn.expected_behavior}
+                          </div>
+                        )}
                         {(trn.traceability_links?.length ?? 0) > 0 && (
                           <div
                             className="flex flex-wrap items-center gap-1 pl-3 text-[10px] text-[var(--ve-text-muted)]"

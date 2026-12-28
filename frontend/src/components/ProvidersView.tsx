@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { HeartPulse, MoreHorizontal, Plus, RefreshCw } from "lucide-react";
+import { HeartPulse, Link2, MoreHorizontal, Plus, RefreshCw } from "lucide-react";
 import { useMemo, useState } from "react";
 import { apiClient, normalizeApiError } from "../api/client";
 import type { components } from "../api/schema";
@@ -10,6 +10,7 @@ import { DataTable, ErrorBanner, PageHeader } from "./shared";
 import {
   Button,
   Card,
+  Checkbox,
   DropdownMenu,
   FormField,
   Input,
@@ -27,7 +28,7 @@ const colHelper = createColumnHelper<ProviderRow>();
 
 export function ProvidersView() {
   const queryClient = useQueryClient();
-  const { locale } = useAppStore();
+  const { locale, activeProjectId } = useAppStore();
   const { pushToast } = useToast();
   const t = messages[locale];
 
@@ -35,8 +36,44 @@ export function ProvidersView() {
   const [editOpen, setEditOpen] = useState(false);
   const [disableConfirmOpen, setDisableConfirmOpen] = useState(false);
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
+  const [autoLinkProject, setAutoLinkProject] = useState(true);
   const [feeModalOpen, setFeeModalOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const formatProviderActionError = (
+    status: string,
+    errorCode?: string | null,
+    errorMessage?: string | null,
+  ): string => {
+    if (status === "policy_blocked") {
+      if (errorCode === "LIVE_JUDGE_OPT_IN_REQUIRED") {
+        return `${errorCode}: ${t.providerPolicyOptInRequired}`;
+      }
+      if (errorCode === "PROVIDER_ORIGIN_NOT_ALLOWED") {
+        return `${errorCode}: ${t.providerPolicyOriginNotAllowed}`;
+      }
+      return `${errorCode ?? "PROVIDER_POLICY_BLOCKED"}: ${t.providerPolicySsrfBlocked}`;
+    }
+    if (status === "auth_failed") {
+      return `${errorCode ?? "AUTH_FAILED"}: ${t.providerAuthFailed}`;
+    }
+    if (status === "timeout") {
+      return `${errorCode ?? "TIMEOUT"}: ${t.providerTimeout}`;
+    }
+    if (status === "unreachable") {
+      return `${errorCode ?? "UNREACHABLE"}: ${t.providerUnreachable}`;
+    }
+    if (status === "rate_limited") {
+      return `${errorCode ?? "RATE_LIMITED"}: ${t.providerRateLimited}`;
+    }
+    if (status === "unsupported" || status === "empty" || status === "malformed_response") {
+      return `${errorCode ?? status.toUpperCase()}: ${t.providerUnsupportedOrEmpty}`;
+    }
+    if (status === "stale") {
+      return `${errorCode ?? "CATALOG_STALE"}: ${t.providerCatalogStaleHint}`;
+    }
+    return `${errorCode ?? status}: ${errorMessage ?? ""}`.trim();
+  };
 
   const [editName, setEditName] = useState("");
   const [editBaseUrl, setEditBaseUrl] = useState("");
@@ -92,6 +129,52 @@ export function ProvidersView() {
     },
   });
 
+  const projectAllowlistQuery = useQuery({
+    queryKey: ["project-allowlist", activeProjectId],
+    enabled: Boolean(activeProjectId),
+    queryFn: async () => {
+      if (!activeProjectId) return [];
+      const { data, error } = await apiClient.GET(
+        "/api/v1/projects/{project_id}/provider-allowlist",
+        { params: { path: { project_id: activeProjectId } } },
+      );
+      if (error || !data) throw normalizeApiError(error);
+      return data;
+    },
+  });
+
+  const linkToProjectMutation = useMutation({
+    mutationFn: async ({
+      providerProfileId,
+      modelId,
+    }: {
+      providerProfileId: string;
+      modelId?: string | null;
+    }) => {
+      if (!activeProjectId) return;
+      const { error } = await apiClient.POST(
+        "/api/v1/projects/{project_id}/provider-allowlist",
+        {
+          params: { path: { project_id: activeProjectId } },
+          body: {
+            provider_profile_id: providerProfileId,
+            allowed_model_ids: modelId ? [modelId] : null,
+          },
+        },
+      );
+      if (error) throw normalizeApiError(error);
+    },
+    onSuccess: () => {
+      pushToast({ tone: "success", title: t.providerInlineAllowlistDone });
+      void queryClient.invalidateQueries({ queryKey: ["project-allowlist", activeProjectId] });
+      void queryClient.invalidateQueries({ queryKey: ["projects"] });
+    },
+    onError: (err: unknown) => {
+      const norm = normalizeApiError(err);
+      setErrorMsg(`${norm.code}: ${norm.message}`);
+    },
+  });
+
   const createMutation = useMutation({
     mutationFn: async () => {
       setErrorMsg(null);
@@ -118,6 +201,9 @@ export function ProvidersView() {
       setSelectedProviderId(created.id);
       void queryClient.invalidateQueries({ queryKey: ["providers"] });
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
+      if (created.is_enabled && created.secret_source !== "none") {
+        refreshModelsMutation.mutate(created.id);
+      }
     },
     onError: (err: unknown) => {
       const norm = normalizeApiError(err);
@@ -135,7 +221,18 @@ export function ProvidersView() {
       if (error || !data) throw normalizeApiError(error);
       return data;
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
+      if (res.status === "ok") {
+        setErrorMsg(null);
+        const eligibleCount = (res.models ?? []).filter((m) => m.judge_eligible).length;
+        pushToast({
+          tone: "success",
+          title: t.providerDiscoverySuccess,
+          description: `${res.models?.length ?? 0} model(s) · ${eligibleCount} judge_eligible`,
+        });
+      } else {
+        setErrorMsg(formatProviderActionError(res.status, res.error_code, res.error_message));
+      }
       void queryClient.invalidateQueries({ queryKey: ["provider-models", selectedProviderId] });
       void queryClient.invalidateQueries({ queryKey: ["providers"] });
     },
@@ -158,8 +255,18 @@ export function ProvidersView() {
       if (error || !data) throw normalizeApiError(error);
       return data;
     },
-    onSuccess: () => {
+    onSuccess: (updated) => {
       void queryClient.invalidateQueries({ queryKey: ["providers"] });
+      if (
+        autoLinkProject &&
+        activeProjectId &&
+        !(projectAllowlistQuery.data ?? []).some((a) => a.provider_profile_id === updated.id)
+      ) {
+        linkToProjectMutation.mutate({
+          providerProfileId: updated.id,
+          modelId: updated.selected_model_id,
+        });
+      }
     },
     onError: (err: unknown) => {
       const norm = normalizeApiError(err);
@@ -254,8 +361,18 @@ export function ProvidersView() {
       if (error || !data) throw normalizeApiError(error);
       return data;
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
       setFeeModalOpen(false);
+      if (res.status === "healthy") {
+        setErrorMsg(null);
+        pushToast({
+          tone: "success",
+          title: t.providerHealthHealthy,
+          description: `${res.mode} · ${res.latency_ms}ms`,
+        });
+      } else {
+        setErrorMsg(formatProviderActionError(res.status, res.error_code, res.error_message));
+      }
       void queryClient.invalidateQueries({ queryKey: ["providers"] });
       void queryClient.invalidateQueries({ queryKey: ["provider-health", selectedProviderId] });
       void queryClient.invalidateQueries({ queryKey: ["provider-models", selectedProviderId] });
@@ -267,11 +384,16 @@ export function ProvidersView() {
   });
 
   const selectedProvider = (providersQuery.data ?? []).find((p) => p.id === selectedProviderId);
+  const isLinkedToActiveProject = Boolean(
+    selectedProvider &&
+      activeProjectId &&
+      (projectAllowlistQuery.data ?? []).some((a) => a.provider_profile_id === selectedProvider.id),
+  );
 
   const columns = useMemo(
     () => [
       colHelper.accessor("name", {
-        header: "Name",
+        header: t.providerColName,
         cell: (info) => (
           <div>
             <div className="font-medium">{info.getValue()}</div>
@@ -284,11 +406,11 @@ export function ProvidersView() {
         ),
       }),
       colHelper.accessor("provider_type", {
-        header: "Type",
+        header: t.providerColType,
         cell: (info) => <span className="font-mono">{info.getValue()}</span>,
       }),
       colHelper.accessor("selected_model_id", {
-        header: "Model",
+        header: t.providerColModel,
         cell: (info) => (
           <div className="font-mono text-[11px]">
             {info.getValue() ?? "—"}
@@ -311,7 +433,7 @@ export function ProvidersView() {
         ),
       }),
       colHelper.accessor("last_health_status", {
-        header: "Health",
+        header: t.providerColHealth,
         cell: (info) => (
           <SemanticBadge
             variant="dot"
@@ -328,7 +450,7 @@ export function ProvidersView() {
         ),
       }),
     ],
-    [],
+    [t],
   );
 
   const modelOptions = useMemo(
@@ -365,15 +487,16 @@ export function ProvidersView() {
             loading={providersQuery.isLoading}
             selectedRowId={selectedProviderId}
             getRowId={(r) => r.id}
-            onRowClick={(r) => setSelectedProviderId(r.id)}
+            onRowClick={(r) => {
+              setErrorMsg(null);
+              setSelectedProviderId(r.id);
+            }}
           />
         </div>
 
         <Card className="space-y-4 p-4 lg:col-span-6">
           {!selectedProvider ? (
-            <p className="text-xs text-[var(--ve-text-muted)]">
-              Select a provider profile to refresh discovered models or run health checks.
-            </p>
+            <p className="text-xs text-[var(--ve-text-muted)]">{t.providerSelectPrompt}</p>
           ) : (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ve-border-subtle)] pb-3">
@@ -381,7 +504,7 @@ export function ProvidersView() {
                   <div className="flex items-center gap-2">
                     <h2 className="text-sm font-semibold">{selectedProvider.name}</h2>
                     {!selectedProvider.is_enabled && (
-                      <SemanticBadge tone="blocked">Disabled</SemanticBadge>
+                      <SemanticBadge tone="blocked">{t.providerDisabledBadge}</SemanticBadge>
                     )}
                     <SemanticBadge tone="neutral" variant="outline">
                       {selectedProvider.data_classification}
@@ -424,12 +547,12 @@ export function ProvidersView() {
                     items={[
                       {
                         id: "edit-provider",
-                        label: "Edit Profile / Key / Policy",
+                        label: t.providerEditProfileAction,
                         onSelect: () => openEditProvider(selectedProvider),
                       },
                       {
                         id: "rotate-key",
-                        label: "Rotate Key Encryption",
+                        label: t.providerRotateKeyAction,
                         disabled: selectedProvider.secret_source !== "encrypted_db",
                         onSelect: () => rotateKeyMutation.mutate(selectedProvider.id),
                       },
@@ -452,15 +575,15 @@ export function ProvidersView() {
                       },
                       {
                         id: "probe",
-                        label: "Minimal Inference Probe",
+                        label: t.providerMinimalProbeAction,
                         disabled: !selectedProvider.is_enabled,
                         onSelect: () => setFeeModalOpen(true),
                       },
                       {
                         id: "toggle-enable",
                         label: selectedProvider.is_enabled
-                          ? "Disable Provider"
-                          : "Enable Provider",
+                          ? t.providerDisableAction
+                          : t.providerEnableAction,
                         danger: selectedProvider.is_enabled,
                         onSelect: () => {
                           if (selectedProvider.is_enabled) {
@@ -478,7 +601,7 @@ export function ProvidersView() {
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium">
-                    Dynamic Model Catalog{" "}
+                    {t.providerCatalogTitle}{" "}
                     {catalogQuery.data?.provenance && (
                       <span className="font-mono text-[10px] text-[var(--ve-text-muted)]">
                         ({t.mockCatalogNote}: {catalogQuery.data.provenance})
@@ -486,9 +609,14 @@ export function ProvidersView() {
                     )}
                   </span>
                   {catalogQuery.data?.is_stale && (
-                    <SemanticBadge tone="blocked">Stale — Refresh Required</SemanticBadge>
+                    <SemanticBadge tone="blocked">{t.providerCatalogStaleBadge}</SemanticBadge>
                   )}
                 </div>
+                {catalogQuery.data?.is_stale && (
+                  <p className="text-[11px] text-[var(--ve-text-muted)]">
+                    {t.providerCatalogStaleHint}
+                  </p>
+                )}
 
                 <SearchableCombobox
                   ariaLabel="Provider discovered models"
@@ -504,12 +632,44 @@ export function ProvidersView() {
                     })
                   }
                 />
+
+                {activeProjectId && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-2.5 py-2 text-xs">
+                    <Checkbox
+                      checked={autoLinkProject}
+                      onChange={(e) => setAutoLinkProject(e.target.checked)}
+                      label={t.providerAutoAllowlistLabel}
+                    />
+                    {isLinkedToActiveProject ? (
+                      <SemanticBadge tone="pass" variant="soft">
+                        {t.providerInlineAllowlistLinked}
+                      </SemanticBadge>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        data-testid="inline-allowlist-btn"
+                        disabled={!selectedProvider.is_enabled}
+                        loading={linkToProjectMutation.isPending}
+                        onClick={() =>
+                          linkToProjectMutation.mutate({
+                            providerProfileId: selectedProvider.id,
+                            modelId: selectedProvider.selected_model_id,
+                          })
+                        }
+                      >
+                        <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        {t.providerInlineAllowlistBtn}
+                      </Button>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="border-t border-[var(--ve-border-subtle)] pt-3">
-                <p className="mb-2 text-xs font-medium">Health Check History</p>
+                <p className="mb-2 text-xs font-medium">{t.providerHealthHistoryTitle}</p>
                 {(healthHistoryQuery.data ?? []).length === 0 ? (
-                  <p className="text-xs text-[var(--ve-text-muted)]">Not checked yet.</p>
+                  <p className="text-xs text-[var(--ve-text-muted)]">{t.providerNotCheckedYet}</p>
                 ) : (
                   <div className="space-y-1.5">
                     {(healthHistoryQuery.data ?? []).slice(0, 4).map((h) => (
@@ -519,6 +679,7 @@ export function ProvidersView() {
                       >
                         <span className="font-mono">
                           {h.mode} · {h.verification_level} · {h.latency_ms}ms ({h.provenance})
+                          {h.error_code ? ` · ${h.error_code}` : ""}
                         </span>
                         <SemanticBadge tone={h.status === "healthy" ? "pass" : "fail"}>
                           {h.status}
@@ -541,7 +702,7 @@ export function ProvidersView() {
           }}
           className="space-y-3"
         >
-          <FormField label="Profile Name" htmlFor="prov-name" required>
+          <FormField label={t.providerProfileName} htmlFor="prov-name" required>
             <Input
               id="prov-name"
               name="provider_name"
@@ -575,9 +736,9 @@ export function ProvidersView() {
                   setSecretSource(e.target.value as "none" | "encrypted_db" | "env_ref")
                 }
               >
-                <option value="none">No Key (Local / Judge OFF)</option>
-                <option value="encrypted_db">Encrypted DB (AES-256-GCM)</option>
-                <option value="env_ref">Env Ref (Allowlist)</option>
+                <option value="none">{t.providerSecretNone}</option>
+                <option value="encrypted_db">{t.providerSecretEncrypted}</option>
+                <option value="env_ref">{t.providerSecretEnv}</option>
               </Select>
             </FormField>
           </div>
@@ -587,7 +748,7 @@ export function ProvidersView() {
               mono
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
-              placeholder="Optional override (required for openai_compatible)"
+              placeholder={t.providerBaseUrlPlaceholder}
             />
           </FormField>
           {secretSource === "encrypted_db" && (
@@ -627,8 +788,8 @@ export function ProvidersView() {
       <ModalDialog
         open={editOpen}
         onOpenChange={setEditOpen}
-        title="Edit Provider Profile"
-        description="Changing endpoint or credentials invalidates the cached model catalog."
+        title={t.providerEditTitle}
+        description={t.providerEditDesc}
       >
         <form
           onSubmit={(e) => {
@@ -650,7 +811,7 @@ export function ProvidersView() {
           }}
           className="space-y-3"
         >
-          <FormField label="Profile Name" htmlFor="edit-prov-name" required>
+          <FormField label={t.providerProfileName} htmlFor="edit-prov-name" required>
             <Input
               id="edit-prov-name"
               name="edit_provider_name"
@@ -684,7 +845,7 @@ export function ProvidersView() {
                 <option value="external_restricted">external_restricted</option>
               </Select>
             </FormField>
-            <FormField label="Credentials" htmlFor="edit-prov-src">
+            <FormField label={t.providerCredentialsLabel} htmlFor="edit-prov-src">
               <Select
                 id="edit-prov-src"
                 className="w-full"
@@ -695,10 +856,10 @@ export function ProvidersView() {
                   )
                 }
               >
-                <option value="unchanged">Keep existing</option>
-                <option value="none">Remove key (none)</option>
-                <option value="encrypted_db">Replace Encrypted DB key</option>
-                <option value="env_ref">Switch to Env Ref</option>
+                <option value="unchanged">{t.providerKeepExistingKey}</option>
+                <option value="none">{t.providerRemoveKey}</option>
+                <option value="encrypted_db">{t.providerReplaceEncryptedKey}</option>
+                <option value="env_ref">{t.providerSwitchToEnvRef}</option>
               </Select>
             </FormField>
           </div>
@@ -739,12 +900,8 @@ export function ProvidersView() {
       <ModalDialog
         open={disableConfirmOpen}
         onOpenChange={setDisableConfirmOpen}
-        title="Disable Provider Profile"
-        description={
-          selectedProvider
-            ? `Disable "${selectedProvider.name}"? Its cached model catalog will be invalidated and health checks will be blocked until re-enabled.`
-            : undefined
-        }
+        title={t.providerDisableTitle}
+        description={selectedProvider ? t.providerDisableConfirm : undefined}
       >
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" size="sm" onClick={() => setDisableConfirmOpen(false)}>
@@ -756,7 +913,7 @@ export function ProvidersView() {
             loading={updateProviderMutation.isPending}
             onClick={() => updateProviderMutation.mutate({ is_enabled: false })}
           >
-            Disable Provider
+            {t.providerDisableAction}
           </Button>
         </div>
       </ModalDialog>

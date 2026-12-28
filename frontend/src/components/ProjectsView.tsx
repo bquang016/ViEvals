@@ -349,11 +349,11 @@ export function ProjectsView() {
         ),
       }),
       colHelper.accessor("target_count", {
-        header: "Targets",
+        header: locale === "vi" ? "Số Target" : "Targets",
         cell: (info) => <span className="font-mono tabular-nums">{info.getValue()}</span>,
       }),
       colHelper.accessor("allowed_provider_count", {
-        header: "Providers",
+        header: locale === "vi" ? "Số Provider" : "Providers",
         cell: (info) => <span className="font-mono tabular-nums">{info.getValue()}</span>,
       }),
       colHelper.display({
@@ -367,7 +367,7 @@ export function ProjectsView() {
               onClick={() => setAllowlistProjectId(info.row.original.id)}
             >
               <Shield className="h-3.5 w-3.5" />
-              Allowlist
+              {locale === "vi" ? "Quyền Provider" : "Allowlist"}
             </Button>
             <DropdownMenu
               triggerLabel={`Actions for ${info.row.original.name}`}
@@ -389,12 +389,12 @@ export function ProjectsView() {
                 },
                 {
                   id: "edit-project",
-                  label: "Edit Project",
+                  label: locale === "vi" ? "Chỉnh sửa dự án" : "Edit project",
                   onSelect: () => openEditProject(info.row.original),
                 },
                 {
                   id: "allowlist",
-                  label: "Provider Allowlist",
+                  label: locale === "vi" ? "Danh sách Provider được phép" : "Provider allowlist",
                   onSelect: () => setAllowlistProjectId(info.row.original.id),
                 },
                 {
@@ -409,7 +409,7 @@ export function ProjectsView() {
         ),
       }),
     ],
-    [t, setActiveProjectId, openTab, archiveMutation],
+    [t, locale, setActiveProjectId, openTab],
   );
 
   return (
