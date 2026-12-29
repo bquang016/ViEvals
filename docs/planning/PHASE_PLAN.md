@@ -65,21 +65,24 @@ flowchart LR
 - **Phạm vi:** Evaluation queue tách riêng (`AR12`), plugin interface (`EV02`), deterministic evaluators chạy trước (`EV08`), LLM-as-a-Judge tùy chọn mặc định tắt (`FIN05`, `RES03`), preflight kiểm tra Judge key/model/budget (`FIN03`, `FIN04`), xử lý `NOT_EVALUATED` khi Judge tắt có required semantic (`FIN06`), structured JSON schema validation + retry + `EVALUATION_ERROR` (`EV10`, `EV11`), judge prompt injection defense & test suite (`EV12`), multi-provider & same-model disclosure (`EV13`), majority vote (`EV14`), re-evaluation trên response cũ không ghi đè lịch sử (`RES11`), capability-based metrics cho Chatbot/Agent/RAG/Workflow (`MET01–MET06`).
 - **Exit Gate:** Chạy hoàn chỉnh deterministic-only run và Judge-enabled run (offline/mock trước, live smoke sau khi duyệt ngân sách); pass bộ test judge injection và các case `N/A`/`NOT_EVALUATED`/`EVALUATION_ERROR`.
 
-### Phase 6 — Blind Human Review & Judge Calibration
+### Phase 6 — Blind Human Review & Judge Calibration *(Completed & Merged into `dev` at `9f2e772`)*
 - **Tiền điều kiện:** Phase 5 pass.
-- **Phạm vi:** Review queue với chế độ Blind Review (`UX15`, `HV01`), lưu riêng human verdict/reason/history không ghi đè AI verdict gốc (`HV02`, `RES11`), chọn mẫu random + stratified theo nghiệp vụ và tách riêng mẫu ưu tiên critical/FAIL (`HV03`), tính toán Agreement, confusion matrix, false pass/false fail kèm mẫu số (`HV04`), quản lý tách biệt calibration set và held-out set (`HV05`).
-- **Exit Gate:** Hoàn tất kiểm chứng blind review khoảng 20 case trên tập đánh giá độc lập; đạt mục tiêu OJT `Agreement >= 80%` (`HV06`, `RES10`) kèm báo cáo false pass và giới hạn cỡ mẫu.
+- **Phạm vi:** Review queue với chế độ Blind Review (`UX15`, `HV01`), lưu riêng human verdict/reason/history không ghi đè AI verdict gốc (`HV02`, `RES11`), chọn mẫu random + stratified theo nghiệp vụ và tách riêng mẫu ưu tiên critical/FAIL (`HV03`), tính toán Agreement, confusion matrix, false pass/false fail kèm mẫu số (`HV04`), quản lý tách biệt calibration set và held-out set (`HV05`). **Giữ nguyên Phase 6 OJT Gate & Agreement metrics trong Roadmap v2.0.**
+- **Exit Gate:** Hoàn tất kiểm chứng blind review, UAT remediation (`P6.2`, `P6.3`), và baseline stabilization (`P7.1` tại `84bd8dd`, merged `dev` `9f2e772`).
 
-### Phase 7 — Reports, Regression Comparison & OJT MVP Delivery
-- **Tiền điều kiện:** Phase 6 pass.
-- **Phạm vi:** Báo cáo tổng hợp theo case và turn (`MET09`, `RES12`), phân biệt AI verdict vs QC-final, performance & stability metrics (`MET07`, `MET08`), Project Quality Gate (`MET11`), so sánh 2 run trên cùng dataset với cảnh báo điều kiện không tương đương (`UX17`, `MET12`), xuất báo cáo Excel/JSON (`DT03`), chứng minh tái sử dụng trên FoodGo + target JSON AI độc lập (`FIN09`, `P15`), hoàn thiện gói bàn giao OJT (`FIN24`: README, hướng dẫn sử dụng, dataset mẫu, báo cáo quality/calibration, demo, limitations).
-- **Exit Gate (MVP Gate):** Đáp ứng toàn bộ `FIN09–FIN14` và `FIN24`; người dùng phê duyệt hoàn thành MVP OJT.
+### Phase 7 — Reporting, Custom Excel Export & OJT MVP Delivery *(Roadmap v2.0 — OJT-First)*
+- **Supersession (`ADD-P72-ROADMAP-V20`):** Hoãn Project Quality/Release Gate (`L05`, `MET11`, `DR-06` threshold) và Regression Diff / Run Comparison (`UX17`, `MET12`) sang Post-MVP Backlog; bỏ bắt buộc xây IT Helpdesk và demo 2 target (`FIN09`/`DR-06` revised cho MVP — demo trên FoodGo hoặc target hiện có). Giữ nguyên Phase 6 OJT Gate/metrics và gói bàn giao `FIN24`.
+- **P7.1 — Baseline Stabilization & P0–6 Audit (Completed):** Commit/push baseline, audit P0–6, sửa SSRF `LiveTraceConnector` (`F-01`) & Ruff (`F-02`), 178/178 Pytest & 52/52 Vitest, merge vào `dev` (`9f2e772`).
+- **P7.2 — Roadmap v2.0 & Reporting / Custom Export Design (Current):** Chuẩn hóa Roadmap v2.0, tạo nhánh `feature/phase-7-reporting-export`, hoàn tất thiết kế Reporting Dashboard, Custom Report Template Engine + Excel `.xlsx` Export (preset 13 cột mentor, không hardcode core), API/ERD/schema proposal, UI wireframes tiếng Việt và kế hoạch 13 AC cho P7.3–7.4. Dừng ở design review.
+- **P7.3 — Reporting Dashboard & Custom Report Template / Excel Export Implementation:** Triển khai backend + frontend + migration (chỉ sau khi duyệt P7.2), xác minh 13 AC (gồm 0 gọi target/Judge khi report/export, quy mô 100–1.000 dòng, Unicode/JSON/formula injection prevention).
+- **P7.4 — OJT MVP Delivery (`FIN24`):** Hoàn thiện README, hướng dẫn cài đặt & sử dụng, dataset mẫu, báo cáo quality/calibration, tài liệu Limitations trung thực và demo E2E trên FoodGo hoặc target hiện có.
+- **Exit Gate (MVP Gate):** Đáp ứng đủ 13 AC P7.3–7.4 và gói `FIN24`; người dùng phê duyệt hoàn thành MVP OJT.
 
-### Phase 8 — Intelligent Test Generation, Document Workflow & CI (Post-MVP)
-- **Phạm vi:** Document management đầy đủ & liên kết rule nâng cao (`UX18`), Playground chat & lưu turn thành testcase (`UX07`, `UX08`), AI đề xuất testcase từ tài liệu (`P07`), AI near-duplicate detection (`DT14`), Bug tracker cơ bản (`UX16`), thiết lập CI/CD pipeline tự động (`DEV06`, `DEV07`, `RES08`).
+### Phase 8 — Intelligent QC Automation *(Post-MVP Backlog — Non-Binding)*
+- **Phạm vi:** Regression Diff / Run Comparison (`UX17`, `MET12`), Project Quality/Release Gate (`L05`, `MET11`), Document management đầy đủ (`UX18`), Playground chat & lưu turn thành testcase (`UX07`, `UX08`), AI đề xuất testcase (`P07`), AI near-duplicate detection (`DT14`), Bug tracker cơ bản (`UX16`). Chỉ triển khai theo nhu cầu thực tế sau OJT.
 
-### Phase 9 — Enterprise Hardening, Multi-user RBAC & Extended Adapters (Post-MVP)
-- **Phạm vi:** Multi-user RBAC đầy đủ (`SEC02`, `P04`), triển khai server nội bộ có security review (`P06`, `RES04`), Streaming & Browser/Custom adapters (`P08`, `FIN11`), multimodal inputs (`DT02`), S3-compatible artifact storage (`AR20`), OpenTelemetry export đầy đủ (`AR21`, `AR22`), DeepEval/Ragas plugin sau đánh giá license (`AR19`).
+### Phase 9 — Integration & Operational Scaling *(Post-MVP Backlog — Non-Binding)*
+- **Phạm vi:** CI/CD tự động (`DEV06`, `DEV07`, `RES08`), Multi-user RBAC đầy đủ (`SEC02`, `P04`), triển khai server nội bộ có security review (`P06`, `RES04`), Streaming & Browser/Custom adapters (`P08`, `FIN11`), multimodal inputs (`DT02`), S3-compatible artifact storage (`AR20`), OpenTelemetry export đầy đủ (`AR21`, `AR22`), DeepEval/Ragas plugin sau đánh giá license (`AR19`). Chỉ triển khai theo nhu cầu thực tế sau OJT.
 
 ### Onboarding Workstream Linh Hoạt — Dự Án Công Ty (`FIN25`, `R10`, `ADD-R10`)
 - Có thể kích hoạt sớm (ví dụ tuần 2–3) ngay khi có đủ quyền truy cập, tài liệu kỹ thuật, data policy và adapter phù hợp (REST/Langflow), không bắt buộc chờ tới Phase 9. Không tự mở scope hoặc tiếp cận dữ liệu công ty khi chưa được phê duyệt.
