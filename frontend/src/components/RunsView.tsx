@@ -387,6 +387,10 @@ export function RunsView({
     queryKey: ["run-evaluations", selectedRunId],
     queryFn: () => apiFetch<RunEvaluationOverview>(`/api/v1/runs/${selectedRunId}/evaluations`),
     enabled: Boolean(selectedRunId),
+    refetchInterval: (query) => {
+      const st = query.state.data?.latest_job?.status;
+      return st === "queued" || st === "running" ? 2000 : false;
+    },
   });
 
   const casesQuery = useQuery({
@@ -1307,6 +1311,15 @@ export function RunsView({
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  data-testid="run-detail-open-trace-config"
+                  onClick={() => setTraceConfigOpen(true)}
+                >
+                  <Settings2 className="mr-1 h-3 w-3" />
+                  {isVi ? "Cấu hình Trace" : "Configure Trace"}
+                </Button>
                 {runDetail.status === "draft" && (
                   <Button
                     size="sm"
@@ -2327,11 +2340,41 @@ export function RunsView({
                   [{iss.code}] {iss.message}
                 </div>
               ))}
-              {preflightResult.warnings.map((w, idx) => (
-                <div key={idx} className="text-[11px] text-[var(--ve-status-warning)]">
-                  [{w.code}] {w.message}
-                </div>
-              ))}
+              {preflightResult.warnings.map((w, idx) => {
+                const isUnknownCost = w.code === "UNKNOWN_COST_NO_HARD_MONETARY_CAP";
+                const dynamicCap =
+                  preflightResult.effective_max_requests ??
+                  Number(w.message.match(/(\d+)\s+requests?/i)?.[1] ?? 0);
+                const primaryMsg = isUnknownCost
+                  ? isVi
+                    ? `Chưa xác định được chi phí từ chatbot. Lượt chạy này được giới hạn tối đa ${dynamicCap} yêu cầu.`
+                    : `Chatbot monetary cost is unknown. This run is capped at ${dynamicCap} requests.`
+                  : w.message;
+                return (
+                  <div
+                    key={idx}
+                    className="space-y-1 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-elevated)] px-2.5 py-1.5 text-[11px]"
+                  >
+                    <div
+                      data-testid="preflight-warning-primary"
+                      className="text-[var(--ve-warning-text)]"
+                    >
+                      {primaryMsg}
+                    </div>
+                    <details
+                      data-testid="preflight-warning-technical"
+                      className="text-[10px] text-[var(--ve-text-muted)]"
+                    >
+                      <summary className="cursor-pointer select-none">
+                        {isVi ? "Chi tiết kỹ thuật" : "Technical diagnostic"}
+                      </summary>
+                      <div className="mt-1 font-mono">
+                        [{w.code}] {w.message}
+                      </div>
+                    </details>
+                  </div>
+                );
+              })}
             </div>
           )}
 

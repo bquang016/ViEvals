@@ -3,11 +3,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
 import { Activity, GitCommitHorizontal, Pencil, Plus, Wifi } from "lucide-react";
 import { useMemo, useState } from "react";
-import { apiClient, normalizeApiError } from "../api/client";
+import { apiClient, apiFetch, normalizeApiError } from "../api/client";
 import type { components } from "../api/schema";
 import { messages } from "../i18n/messages";
 import { useAppStore } from "../store/useAppStore";
-import { TraceConfigModal } from "./runs/TraceEvidencePanels";
+import { TraceConfigModal, type TraceConnectorItem } from "./runs/TraceEvidencePanels";
 import { DataTable, EmptyState, ErrorBanner, PageHeader } from "./shared";
 import {
   Button,
@@ -121,6 +121,13 @@ export function TargetsView() {
       2,
     ),
   );
+
+  const traceConnectorsQuery = useQuery<TraceConnectorItem[]>({
+    queryKey: ["trace-connectors", activeProjectId],
+    enabled: Boolean(activeProjectId),
+    queryFn: () =>
+      apiFetch<TraceConnectorItem[]>(`/api/v1/projects/${activeProjectId}/trace-connectors`),
+  });
 
   const targetsQuery = useQuery({
     queryKey: ["targets", activeProjectId],
@@ -400,6 +407,49 @@ export function TargetsView() {
       />
 
       <ErrorBanner message={errorMsg} />
+      <div data-testid="targets-trace-status-banner">
+        <Card className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            {traceConnectorsQuery.isError ? (
+              <SemanticBadge tone="fail" variant="dot">
+                {locale === "vi" ? "Lỗi tải cấu hình Trace" : "Trace config load error"}
+              </SemanticBadge>
+            ) : (traceConnectorsQuery.data?.length ?? 0) > 0 ? (
+              <SemanticBadge tone="pass" variant="dot">
+                {locale === "vi"
+                  ? `Đã cấu hình Trace (${traceConnectorsQuery.data?.length ?? 0} kết nối)`
+                  : `Trace configured (${traceConnectorsQuery.data?.length ?? 0} connectors)`}
+              </SemanticBadge>
+            ) : (
+              <SemanticBadge tone="neutral" variant="dot">
+                {locale === "vi" ? "Chưa cấu hình Trace" : "Trace not configured"}
+              </SemanticBadge>
+            )}
+            <span className="text-[var(--ve-text-secondary)]">
+              {traceConnectorsQuery.isError
+                ? locale === "vi"
+                  ? "Không thể tải danh sách kết nối Trace. Nhấn Cấu hình Trace để kiểm tra lại."
+                  : "Could not load trace connectors. Open Configure trace to retry."
+                : (traceConnectorsQuery.data?.length ?? 0) > 0
+                  ? locale === "vi"
+                    ? "Kết nối Trace sẵn sàng gán khi tạo lượt chạy mới và chấm tiêu chí tool_trace."
+                    : "Trace connectors are ready to attach to new runs for tool_trace evaluation."
+                  : locale === "vi"
+                    ? "Chưa có nguồn Trace (Langfuse/OTel) cho dự án này. Bạn vẫn chạy kiểm thử bình thường; cấu hình Trace khi cần chấm tool_trace."
+                    : "No trace source (Langfuse/OTel) configured yet. Configure trace when evaluating tool_trace criteria."}
+            </span>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            data-testid="targets-trace-banner-cta"
+            onClick={() => setTraceConfigOpen(true)}
+          >
+            <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+            {t.targetTraceConfigBtn}
+          </Button>
+        </Card>
+      </div>
       {connFeedback && (
         <div
           data-testid="target-conn-feedback"

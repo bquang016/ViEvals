@@ -1920,10 +1920,51 @@ export function QuickTestWizard() {
                       : "Preflight blocked"}
                 </SemanticBadge>
                 <span className="font-mono tabular-nums text-[var(--ve-text-secondary)]">
-                  {preflightPreview.expanded_cases} cases · {preflightPreview.planned_turns} turns ·{" "}
-                  {preflightPreview.cost_classification}
+                  {preflightPreview.expanded_cases} {isVi ? "ca" : "cases"} ·{" "}
+                  {preflightPreview.planned_turns} {isVi ? "lượt" : "turns"} ·{" "}
+                  {preflightPreview.cost_classification === "unknown"
+                    ? isVi
+                      ? `Chưa rõ chi phí (tối đa ${preflightPreview.effective_max_requests} yêu cầu)`
+                      : `Unknown cost (max ${preflightPreview.effective_max_requests} requests)`
+                    : preflightPreview.cost_classification}
                 </span>
               </div>
+              {(preflightPreview.warnings ?? []).length > 0 && (
+                <div className="space-y-1">
+                  {(preflightPreview.warnings ?? []).map((w, idx) => {
+                    const isUnknownCost = w.code === "UNKNOWN_COST_NO_HARD_MONETARY_CAP";
+                    const dynamicCap =
+                      preflightPreview.effective_max_requests ??
+                      Number(w.message.match(/(\d+)\s+requests?/i)?.[1] ?? 0);
+                    const primaryMsg = isUnknownCost
+                      ? isVi
+                        ? `Chưa xác định được chi phí từ chatbot. Lượt chạy này được giới hạn tối đa ${dynamicCap} yêu cầu.`
+                        : `Chatbot monetary cost is unknown. This run is capped at ${dynamicCap} requests.`
+                      : w.message;
+                    return (
+                      <div
+                        key={idx}
+                        className="rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-elevated)] px-2.5 py-1.5 text-[11px]"
+                      >
+                        <div
+                          data-testid="wiz-preflight-warning-primary"
+                          className="text-[var(--ve-warning-text)]"
+                        >
+                          {primaryMsg}
+                        </div>
+                        <details className="text-[10px] text-[var(--ve-text-muted)]">
+                          <summary className="cursor-pointer select-none">
+                            {isVi ? "Chi tiết kỹ thuật" : "Technical diagnostic"}
+                          </summary>
+                          <div className="mt-1 font-mono">
+                            [{w.code}] {w.message}
+                          </div>
+                        </details>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
               {(preflightPreview.manual_fixture_cases?.length ?? 0) > 0 && (
                 <Checkbox
                   checked={manualFixtureAck}

@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Code2,
@@ -53,7 +52,7 @@ interface IntegrationPrepPanelProps {
   dataset: DatasetResponse;
   activeVersion: DatasetVersionResponse | undefined;
   locale: string;
-  onRequestPublish: () => void;
+  onRequestPublish?: () => void;
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -141,7 +140,6 @@ export function IntegrationPrepPanel({
   dataset,
   activeVersion,
   locale,
-  onRequestPublish,
 }: IntegrationPrepPanelProps) {
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
@@ -733,16 +731,18 @@ export function IntegrationPrepPanel({
             </span>
           </div>
           {!isImmutable && (
-            <Button
-              size="sm"
-              variant="primary"
-              data-testid="p40-publish-btn"
-              disabled={!versionCfg.can_publish}
-              onClick={onRequestPublish}
+            <span
+              data-testid="p40-publish-guidance"
+              className="text-[11px] text-[var(--ve-text-muted)]"
             >
-              <UiIcon icon={CheckCircle2} size="sm" />
-              {isVi ? "Xuất bản phiên bản" : "Publish snapshot"}
-            </Button>
+              {versionCfg.can_publish
+                ? isVi
+                  ? 'Dùng nút "Xuất bản Snapshot" ở thanh trên để chốt phiên bản cố định.'
+                  : 'Use "Publish Snapshot" in the header above to freeze an immutable version.'
+                : isVi
+                  ? "Cần xử lý hết lỗi blocking trước khi xuất bản Snapshot."
+                  : "Resolve all blocking issues before publishing a snapshot."}
+            </span>
           )}
         </Card>
       )}
