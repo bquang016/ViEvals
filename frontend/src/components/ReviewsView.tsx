@@ -89,12 +89,46 @@ interface HumanReviewHistoryItem {
   submitted_at: string;
 }
 
+interface AiCriterionDetail {
+  criterion_code: string;
+  scope: string;
+  turn_index: number | null;
+  requirement_level: string;
+  verdict: string;
+  score: number | null;
+  reason: string | null;
+  reason_code: string | null;
+}
+
 interface AiComparison {
   evaluation_job_id: string | null;
+  comparison_basis?: string;
   ai_verdict: string | null;
   ai_reason: string | null;
   ai_score: number | null;
   agreed_with_human: boolean | null;
+  qc_blind_verdict?: string | null;
+  qc_final_verdict?: string | null;
+  hybrid_final?: {
+    verdict: string | null;
+    score: number | null;
+    reason: string | null;
+    source: string;
+  };
+  llm_judge?: {
+    available: boolean;
+    verdict: string | null;
+    score: number | null;
+    reason: string | null;
+    model_id: string | null;
+    judge_mode: string | null;
+    items: AiCriterionDetail[];
+  };
+  rules?: {
+    available: boolean;
+    verdict: string | null;
+    items: AiCriterionDetail[];
+  };
   frozen: boolean;
 }
 
@@ -537,18 +571,25 @@ export function ReviewsView() {
                 {t.reviewsMetricsTitle}
               </h2>
             </div>
-            <SemanticBadge
-              variant="soft"
-              tone={
-                metrics.ojt_gate.status === "pass"
-                  ? "pass"
-                  : metrics.ojt_gate.status === "fail"
-                    ? "fail"
-                    : "not_evaluated"
-              }
-            >
-              OJT Gate: {metrics.ojt_gate.status.toUpperCase()}
-            </SemanticBadge>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono text-[11px] tabular-nums text-[var(--ve-text-muted)]">
+                {locale === "vi"
+                  ? `${metrics.ojt_gate.observed_comparable_cases}/${metrics.ojt_gate.min_comparable_cases} ca đối chiếu độc lập · ngưỡng ≥ ${Math.round(metrics.ojt_gate.target_agreement * 100)}%`
+                  : `${metrics.ojt_gate.observed_comparable_cases}/${metrics.ojt_gate.min_comparable_cases} independent comparable cases · target ≥ ${Math.round(metrics.ojt_gate.target_agreement * 100)}%`}
+              </span>
+              <SemanticBadge
+                variant="soft"
+                tone={
+                  metrics.ojt_gate.status === "pass"
+                    ? "pass"
+                    : metrics.ojt_gate.status === "fail"
+                      ? "fail"
+                      : "not_evaluated"
+                }
+              >
+                OJT Gate: {metrics.ojt_gate.status.toUpperCase()}
+              </SemanticBadge>
+            </div>
           </div>
 
           {metrics.blind_locked || !metrics.random_stratified || !metrics.priority_critical_fail ? (
@@ -743,19 +784,35 @@ export function ReviewsView() {
                 ) : (
                   <div
                     data-testid="blind-unlocked-comparison"
-                    className="rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-3 space-y-1.5"
+                    className="rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-3 space-y-2.5"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-[var(--ve-text-primary)] flex items-center gap-1.5">
                         <UiIcon icon={ShieldCheck} size="sm" />
                         {t.reviewsAiComparisonTitle}
                       </span>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {selectedItem.ai_comparison?.qc_blind_verdict && (
+                          <SemanticBadge
+                            variant="outline"
+                            tone={verdictTone(selectedItem.ai_comparison.qc_blind_verdict)}
+                          >
+                            QC Blind: {selectedItem.ai_comparison.qc_blind_verdict}
+                          </SemanticBadge>
+                        )}
+                        {selectedItem.ai_comparison?.qc_final_verdict && (
+                          <SemanticBadge
+                            variant="outline"
+                            tone={verdictTone(selectedItem.ai_comparison.qc_final_verdict)}
+                          >
+                            QC-Final: {selectedItem.ai_comparison.qc_final_verdict}
+                          </SemanticBadge>
+                        )}
                         <SemanticBadge
                           variant="soft"
                           tone={verdictTone(selectedItem.ai_comparison?.ai_verdict)}
                         >
-                          AI: {selectedItem.ai_comparison?.ai_verdict ?? "N/A"}
+                          Hybrid: {selectedItem.ai_comparison?.ai_verdict ?? "N/A"}
                         </SemanticBadge>
                         {selectedItem.ai_comparison?.agreed_with_human !== null &&
                           selectedItem.ai_comparison?.agreed_with_human !== undefined && (
@@ -774,11 +831,120 @@ export function ReviewsView() {
                           )}
                       </div>
                     </div>
-                    {selectedItem.ai_comparison?.ai_reason && (
-                      <p className="text-xs text-[var(--ve-text-muted)]">
-                        {selectedItem.ai_comparison.ai_reason}
-                      </p>
+
+                    {/* 1. LLM Judge source (distinct from Rule & Hybrid) */}
+                    <div
+                      data-testid="ai-comparison-llm-judge"
+                      className="rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-canvas)] p-2.5 space-y-1.5 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-[var(--ve-text-primary)]">
+                          {locale === "vi" ? "Kết quả LLM Judge" : "LLM Judge result"}
+                          {selectedItem.ai_comparison?.llm_judge?.model_id && (
+                            <span className="ml-1.5 font-mono text-[11px] font-normal text-[var(--ve-text-muted)]">
+                              ({selectedItem.ai_comparison.llm_judge.model_id}
+                              {selectedItem.ai_comparison.llm_judge.judge_mode
+                                ? ` · ${selectedItem.ai_comparison.llm_judge.judge_mode}`
+                                : ""}
+                              )
+                            </span>
+                          )}
+                        </span>
+                        {selectedItem.ai_comparison?.llm_judge?.available ? (
+                          <div className="flex items-center gap-1.5">
+                            <SemanticBadge
+                              variant="soft"
+                              tone={verdictTone(selectedItem.ai_comparison.llm_judge.verdict)}
+                            >
+                              {selectedItem.ai_comparison.llm_judge.verdict ?? "N/A"}
+                            </SemanticBadge>
+                            {selectedItem.ai_comparison.llm_judge.score !== null &&
+                              selectedItem.ai_comparison.llm_judge.score !== undefined && (
+                                <span className="font-mono text-[11px] tabular-nums text-[var(--ve-text-secondary)]">
+                                  {locale === "vi" ? "Điểm" : "Score"}:{" "}
+                                  {selectedItem.ai_comparison.llm_judge.score.toFixed(2)}
+                                </span>
+                              )}
+                          </div>
+                        ) : (
+                          <SemanticBadge variant="outline" tone="not_evaluated">
+                            {locale === "vi" ? "Không có dữ liệu LLM Judge" : "LLM Judge unavailable"}
+                          </SemanticBadge>
+                        )}
+                      </div>
+                      {selectedItem.ai_comparison?.llm_judge?.available ? (
+                        <div className="space-y-1">
+                          {(selectedItem.ai_comparison.llm_judge.items ?? []).map((it, idx) => (
+                            <div
+                              key={`${it.criterion_code}-${idx}`}
+                              className="text-xs text-[var(--ve-text-secondary)]"
+                            >
+                              <span className="font-mono text-[11px] text-[var(--ve-text-muted)]">
+                                [{it.criterion_code}
+                                {it.turn_index ? ` · T${it.turn_index}` : ` · ${it.scope}`}]
+                              </span>{" "}
+                              {it.reason || "—"}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-[var(--ve-text-muted)]">
+                          {locale === "vi"
+                            ? "Lần chấm này không có kết quả tiêu chí LLM Judge cho ca này."
+                            : "No LLM Judge criterion result was recorded for this case."}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* 2. Deterministic Rule criteria */}
+                    {selectedItem.ai_comparison?.rules?.available && (
+                      <div
+                        data-testid="ai-comparison-rules"
+                        className="rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-canvas)] p-2.5 space-y-1 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[var(--ve-text-primary)]">
+                            {locale === "vi" ? "Kết quả Quy tắc (Deterministic)" : "Deterministic rule checks"}
+                          </span>
+                          <SemanticBadge
+                            variant="soft"
+                            tone={verdictTone(selectedItem.ai_comparison.rules.verdict)}
+                          >
+                            {selectedItem.ai_comparison.rules.verdict ?? "N/A"}
+                          </SemanticBadge>
+                        </div>
+                        <div className="space-y-1">
+                          {(selectedItem.ai_comparison.rules.items ?? []).map((it, idx) => (
+                            <div
+                              key={`${it.criterion_code}-${idx}`}
+                              className="flex flex-wrap items-baseline gap-1.5 text-[11px] text-[var(--ve-text-secondary)]"
+                            >
+                              <SemanticBadge variant="outline" tone={verdictTone(it.verdict)}>
+                                {it.verdict}
+                              </SemanticBadge>
+                              <span className="font-mono text-[var(--ve-text-muted)]">
+                                {it.criterion_code}
+                                {it.turn_index ? ` (T${it.turn_index})` : ""}:
+                              </span>
+                              <span>{it.reason || "—"}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
                     )}
+
+                    {/* 3. Hybrid Final Aggregate */}
+                    <div
+                      data-testid="ai-comparison-hybrid"
+                      className="text-[11px] text-[var(--ve-text-muted)]"
+                    >
+                      <span className="font-medium text-[var(--ve-text-secondary)]">
+                        {locale === "vi" ? "Tổng hợp Hybrid (nguồn đối chiếu):" : "Hybrid final (comparison basis):"}
+                      </span>{" "}
+                      {selectedItem.ai_comparison?.hybrid_final?.reason ??
+                        selectedItem.ai_comparison?.ai_reason ??
+                        "—"}
+                    </div>
                   </div>
                 )}
 
@@ -961,6 +1127,27 @@ export function ReviewsView() {
         </button>
         {showAdvanced && (
           <div className="mt-3 space-y-3 border-t border-[var(--ve-border-subtle)] pt-3">
+            <div
+              data-testid="calibration-heldout-guide"
+              className="rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-2.5 text-xs text-[var(--ve-text-secondary)] space-y-1"
+            >
+              <p>
+                <strong className="text-[var(--ve-text-primary)]">
+                  {locale === "vi" ? "Calibration (Tập hiệu chuẩn):" : "Calibration set:"}
+                </strong>{" "}
+                {locale === "vi"
+                  ? "Dùng để tinh chỉnh rubric/prompt của AI Judge dựa trên đối chiếu với QC."
+                  : "Used to tune AI Judge rubrics and prompts against QC reviews."}
+              </p>
+              <p>
+                <strong className="text-[var(--ve-text-primary)]">
+                  {locale === "vi" ? "Held-out (Tập kiểm chứng độc lập):" : "Held-out set:"}
+                </strong>{" "}
+                {locale === "vi"
+                  ? "Giữ tách biệt để kiểm tra lại sau khi chỉnh rubric; hệ thống tự động chặn trùng case/hội thoại giữa Calibration và Held-out (chống rò rỉ dữ liệu)."
+                  : "Kept strictly separate to validate after tuning; overlapping cases/conversations between Calibration and Held-out are blocked automatically (anti-leakage)."}
+              </p>
+            </div>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
               <FormField label={locale === "vi" ? "Tên tập" : "Set name"}>
                 <Input

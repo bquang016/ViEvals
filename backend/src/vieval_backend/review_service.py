@@ -104,6 +104,174 @@ def _resolve_case_ai_verdict(
     return agg_verdict, ("; ".join(reasons[:3]) if reasons else None), avg_score
 
 
+def _resolve_case_ai_breakdown(
+    db: Session,
+    *,
+    evaluation_job_id: str | None,
+    case_execution_id: str,
+) -> dict[str, Any]:
+    """Read frozen AI results separated by LLM Judge, Deterministic Rules, and Hybrid Final.
+
+    Read-only: never mutates EvaluationResult or EvaluationJob. Must ONLY be attached
+    to API responses when blind_unlocked is True (BUG-021).
+    """
+    hybrid_verdict, hybrid_reason, hybrid_score = _resolve_case_ai_verdict(
+        db,
+        evaluation_job_id=evaluation_job_id,
+        case_execution_id=case_execution_id,
+    )
+    if not evaluation_job_id:
+        return {
+            "hybrid_final": {
+                "verdict": None,
+                "score": None,
+                "reason": None,
+                "source": "hybrid_case_aggregate",
+            },
+            "llm_judge": {
+                "available": False,
+                "verdict": None,
+                "score": None,
+                "reason": None,
+                "model_id": None,
+                "judge_mode": None,
+                "items": [],
+            },
+            "rules": {
+                "available": False,
+                "verdict": None,
+                "items": [],
+            },
+        }
+
+    rows = (
+        db.execute(
+            select(EvaluationResult)
+            .where(
+                EvaluationResult.evaluation_job_id == evaluation_job_id,
+                EvaluationResult.case_execution_id == case_execution_id,
+            )
+            .order_by(EvaluationResult.created_at.asc())
+        )
+        .scalars()
+        .all()
+    )
+    turn_index_map: dict[str, int] = {
+        tid: idx
+        for tid, idx in db.execute(
+            select(TurnExecution.id, TurnExecution.turn_index).where(
+                TurnExecution.case_execution_id == case_execution_id
+            )
+        ).all()
+    }
+
+    llm_items: list[dict[str, Any]] = []
+    rule_items: list[dict[str, Any]] = []
+    llm_model_id: str | None = None
+    llm_mode: str | None = None
+
+    for r in rows:
+        prov = _safe_json_loads(r.provenance_json, {})
+        if not isinstance(prov, dict):
+            prov = {}
+        turn_idx = turn_index_map.get(r.turn_execution_id) if r.turn_execution_id else None
+        if r.evaluator_kind == "llm_judge":
+            if llm_model_id is None and isinstance(prov.get("judge_model_id"), str):
+                llm_model_id = prov.get("judge_model_id")
+            if llm_mode is None and isinstance(prov.get("judge_mode"), str):
+                llm_mode = prov.get("judge_mode")
+            llm_items.append(
+                {
+                    "criterion_code": r.criterion_code,
+                    "scope": r.scope,
+                    "turn_index": turn_idx,
+                    "requirement_level": r.requirement_level,
+                    "verdict": r.verdict,
+                    "score": r.numeric_score,
+                    "reason": r.reason,
+                    "reason_code": r.reason_code,
+                }
+            )
+        elif r.criterion_code not in ("__case_aggregate__", "__turn_aggregate__"):
+            rule_items.append(
+                {
+                    "criterion_code": r.criterion_code,
+                    "scope": r.scope,
+                    "turn_index": turn_idx,
+                    "requirement_level": r.requirement_level,
+                    "verdict": r.verdict,
+                    "score": r.numeric_score,
+                    "reason": r.reason,
+                    "reason_code": r.reason_code,
+                }
+            )
+
+    llm_verdict: str | None = None
+    llm_score: float | None = None
+    llm_reason: str | None = None
+    if llm_items:
+        agg_llm = aggregate_case_verdict(
+            [
+                {
+                    "verdict": it["verdict"],
+                    "requirement_level": it["requirement_level"],
+                    "reason": it["reason"],
+                }
+                for it in llm_items
+            ]
+        )
+        llm_verdict = (
+            str(agg_llm.get("verdict") or llm_items[-1]["verdict"])
+            if isinstance(agg_llm, dict)
+            else str(agg_llm)
+        )
+        llm_scores = [float(it["score"]) for it in llm_items if it["score"] is not None]
+        llm_score = round(sum(llm_scores) / len(llm_scores), 4) if llm_scores else None
+        llm_reasons = [str(it["reason"]).strip() for it in llm_items if it.get("reason")]
+        llm_reason = " | ".join(llm_reasons) if llm_reasons else None
+
+    rule_verdict: str | None = None
+    if rule_items:
+        agg_rule = aggregate_case_verdict(
+            [
+                {
+                    "verdict": it["verdict"],
+                    "requirement_level": it["requirement_level"],
+                    "reason": it["reason"],
+                }
+                for it in rule_items
+            ]
+        )
+        rule_verdict = (
+            str(agg_rule.get("verdict") or rule_items[-1]["verdict"])
+            if isinstance(agg_rule, dict)
+            else str(agg_rule)
+        )
+
+    return {
+        "hybrid_final": {
+            "verdict": hybrid_verdict,
+            "score": hybrid_score,
+            "reason": hybrid_reason,
+            "source": "hybrid_case_aggregate",
+        },
+        "llm_judge": {
+            "available": bool(llm_items),
+            "verdict": llm_verdict,
+            "score": llm_score,
+            "reason": llm_reason,
+            "model_id": llm_model_id,
+            "judge_mode": llm_mode,
+            "items": llm_items,
+        },
+        "rules": {
+            "available": bool(rule_items),
+            "verdict": rule_verdict,
+            "items": rule_items,
+        },
+    }
+
+
 def _has_user_blind_review(
     db: Session,
     *,
@@ -281,21 +449,40 @@ def serialize_queue_item(
 
     ai_comparison: dict[str, Any] | None = None
     if blind_unlocked:
-        ai_verdict, ai_reason, ai_score = _resolve_case_ai_verdict(
+        breakdown = _resolve_case_ai_breakdown(
             db,
             evaluation_job_id=item.evaluation_job_id,
             case_execution_id=item.case_execution_id,
         )
-        human_v = latest_review.human_verdict if latest_review else None
+        hybrid_info = breakdown["hybrid_final"]
+        ai_verdict = hybrid_info["verdict"]
+        ai_reason = hybrid_info["reason"]
+        ai_score = hybrid_info["score"]
+        original_blind_rev = next((r for r in reviews if r.is_original_blind), None)
+        qc_final_rev = next(
+            (r for r in reversed(reviews) if r.review_kind == "qc_final"),
+            None,
+        )
+        human_v = (
+            original_blind_rev.human_verdict
+            if original_blind_rev is not None
+            else (latest_review.human_verdict if latest_review else None)
+        )
         agreed: bool | None = None
         if human_v in ("PASS", "FAIL") and ai_verdict in ("PASS", "FAIL"):
             agreed = human_v == ai_verdict
         ai_comparison = {
             "evaluation_job_id": item.evaluation_job_id,
+            "comparison_basis": "hybrid_case_aggregate",
             "ai_verdict": ai_verdict,
             "ai_reason": ai_reason,
             "ai_score": ai_score,
             "agreed_with_human": agreed,
+            "qc_blind_verdict": original_blind_rev.human_verdict if original_blind_rev else None,
+            "qc_final_verdict": qc_final_rev.human_verdict if qc_final_rev else None,
+            "hybrid_final": breakdown["hybrid_final"],
+            "llm_judge": breakdown["llm_judge"],
+            "rules": breakdown["rules"],
             "frozen": True,
         }
 
