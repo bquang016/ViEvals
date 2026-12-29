@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import base64
 import io
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import openpyxl
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from vieval_backend.app import create_app
 from vieval_backend.config import Settings
@@ -224,6 +225,103 @@ def test_bug017_case_cannot_complete_while_turn3_pending(tmp_path: Path) -> None
     assert item_done["status"] == "completed"
     assert item_done["total_turns"] == 3
     assert item_done["completed_turns"] == 3
+
+
+def test_bug017_missing_turn3_row_2_of_2_cannot_bypass_guard(tmp_path: Path) -> None:
+    """BUG-017 P1: Absent turn-3 row (2/2 existing rows completed) MUST NOT bypass guard."""
+    app, client, headers = _make_app_and_client(tmp_path)
+    _, run_id = _seed_multiturn_run(client, headers)
+
+    with app.state.session_factory() as db:
+        run = db.get(Run, run_id)
+        assert run is not None
+        ce = db.execute(select(CaseExecution).where(CaseExecution.run_id == run_id)).scalar_one()
+        # Delete turn 3 execution row so only turns 1 & 2 exist and both are completed
+        db.execute(
+            delete(TurnExecution).where(
+                TurnExecution.case_execution_id == ce.id,
+                TurnExecution.turn_index == 3,
+            )
+        )
+        remaining_turns = (
+            db.execute(select(TurnExecution).where(TurnExecution.case_execution_id == ce.id))
+            .scalars()
+            .all()
+        )
+        assert len(remaining_turns) == 2
+        for t in remaining_turns:
+            t.status = "completed"
+        now = datetime.now(UTC)
+        ce.status = "completed"
+        ce.completed_at = now
+        run.status = "completed"
+        run.completed_at = now
+        db.flush()
+
+        _recompute_case_and_run_completion(db, run=run, ce=ce)
+        db.commit()
+
+        assert ce.status == "running"
+        assert ce.completed_at is None
+        assert run.status == "running"
+        assert run.completed_cases == 0
+        assert run.completed_at is None
+
+    # Even if DB row were corrupted back to completed, API enforces immutable TestTurn identity
+    with app.state.session_factory() as db:
+        ce = db.execute(select(CaseExecution).where(CaseExecution.run_id == run_id)).scalar_one()
+        ce.status = "completed"
+        ce.completed_at = datetime.now(UTC)
+        db.commit()
+
+    res = client.get(f"/api/v1/runs/{run_id}/case-executions", headers=headers)
+    assert res.status_code == 200
+    item = res.json()["items"][0]
+    assert item["status"] == "running"
+    assert item["total_turns"] == 3
+    assert item["completed_turns"] == 2
+    assert item["completed_at"] is None
+
+
+def test_bug017_zero_turn_rows_cannot_bypass_guard(tmp_path: Path) -> None:
+    """BUG-017 P1: Case with 0 TurnExecution rows MUST NOT bypass guard."""
+    app, client, headers = _make_app_and_client(tmp_path)
+    _, run_id = _seed_multiturn_run(client, headers)
+
+    with app.state.session_factory() as db:
+        run = db.get(Run, run_id)
+        assert run is not None
+        ce = db.execute(select(CaseExecution).where(CaseExecution.run_id == run_id)).scalar_one()
+        db.execute(delete(TurnExecution).where(TurnExecution.case_execution_id == ce.id))
+        now = datetime.now(UTC)
+        ce.status = "completed"
+        ce.completed_at = now
+        run.status = "completed"
+        run.completed_at = now
+        db.flush()
+
+        _recompute_case_and_run_completion(db, run=run, ce=ce)
+        db.commit()
+
+        assert ce.status == "running"
+        assert ce.completed_at is None
+        assert run.status == "running"
+        assert run.completed_cases == 0
+        assert run.completed_at is None
+
+    with app.state.session_factory() as db:
+        ce = db.execute(select(CaseExecution).where(CaseExecution.run_id == run_id)).scalar_one()
+        ce.status = "completed"
+        ce.completed_at = datetime.now(UTC)
+        db.commit()
+
+    res = client.get(f"/api/v1/runs/{run_id}/case-executions", headers=headers)
+    assert res.status_code == 200
+    item = res.json()["items"][0]
+    assert item["status"] == "running"
+    assert item["total_turns"] == 3
+    assert item["completed_turns"] == 0
+    assert item["completed_at"] is None
 
 
 def test_bug015_reset_boundary_grouping_and_midcase_rotation() -> None:

@@ -2199,16 +2199,16 @@ def _recompute_case_and_run_completion(
         .scalars()
         .all()
     )
-    expected_turn_count = int(
-        db.execute(
-            select(func.count())
-            .select_from(TestTurn)
-            .where(TestTurn.test_case_id == ce.test_case_id)
-        ).scalar_one()
-        or 0
+    expected_turn_ids = set(
+        db.execute(select(TestTurn.id).where(TestTurn.test_case_id == ce.test_case_id))
+        .scalars()
+        .all()
     )
-    all_expected_turns_present = bool(turns) and (
-        expected_turn_count == 0 or len(turns) >= expected_turn_count
+    actual_turn_ids = {t.test_turn_id for t in turns}
+    all_expected_turns_present = (
+        bool(turns)
+        and bool(expected_turn_ids)
+        and expected_turn_ids.issubset(actual_turn_ids)
     )
     if all_expected_turns_present and all(t.status in TERMINAL_TURN_STATUSES for t in turns):
         statuses = {t.status for t in turns}
@@ -2233,17 +2233,38 @@ def _recompute_case_and_run_completion(
 
     _recompute_run_counters(db, run)
 
-    # Check if all cases in the run are terminal
-    if run.status not in TERMINAL_RUN_STATUSES and run.total_cases > 0:
-        remaining = db.execute(
-            select(func.count())
-            .select_from(CaseExecution)
-            .where(
-                CaseExecution.run_id == run.id,
-                CaseExecution.status.notin_(list(TERMINAL_CASE_STATUSES)),
-            )
-        ).scalar_one()
-        if remaining == 0:
+    # Check if all cases in the run are terminal (and revert premature run completion if not)
+    if run.total_cases > 0:
+        remaining = int(
+            db.execute(
+                select(func.count())
+                .select_from(CaseExecution)
+                .where(
+                    CaseExecution.run_id == run.id,
+                    CaseExecution.status.notin_(list(TERMINAL_CASE_STATUSES)),
+                )
+            ).scalar_one()
+        )
+        terminal_turn_total = (
+            run.completed_turns
+            + run.error_turns
+            + run.blocked_turns
+            + run.uncertain_turns
+            + run.cancelled_turns
+        )
+        all_run_turns_terminal = run.total_turns == 0 or terminal_turn_total >= run.total_turns
+        if (remaining > 0 or not all_run_turns_terminal) and run.status in (
+            "completed",
+            "completed_with_errors",
+        ):
+            run.status = "running"
+            run.completed_at = None
+            run.updated_at = now
+        elif (
+            run.status not in TERMINAL_RUN_STATUSES
+            and remaining == 0
+            and all_run_turns_terminal
+        ):
             has_issues = (
                 run.error_turns > 0
                 or run.blocked_turns > 0
