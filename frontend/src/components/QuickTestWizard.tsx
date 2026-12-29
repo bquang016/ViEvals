@@ -1713,11 +1713,40 @@ export function QuickTestWizard() {
                 )}
               </div>
 
+              {selectedProviderId && providerCatalogQuery.isError && (
+                <p
+                  data-testid="wiz-model-error-hint"
+                  className="text-[11px] text-[var(--ve-danger-text)]"
+                >
+                  {isVi
+                    ? "Không tải được danh mục mô hình từ nhà cung cấp. Hãy thử làm mới lại."
+                    : "Failed to load model catalog from provider. Try refreshing."}
+                </p>
+              )}
+
               {selectedProviderId && providerCatalogQuery.data?.is_stale && (
-                <p className="text-[11px] text-[var(--ve-text-muted)]">
+                <p
+                  data-testid="wiz-catalog-stale-hint"
+                  className="text-[11px] text-[var(--ve-text-muted)]"
+                >
                   {t.providerCatalogStaleHint}
                 </p>
               )}
+
+              {selectedProviderId &&
+                !providerCatalogQuery.isLoading &&
+                !providerCatalogQuery.isError &&
+                !providerCatalogQuery.data?.is_stale &&
+                eligibleModels.length === 0 && (
+                  <p
+                    data-testid="wiz-no-eligible-models-hint"
+                    className="text-[11px] text-[var(--ve-text-muted)]"
+                  >
+                    {isVi
+                      ? "Không có mô hình nào đạt điều kiện làm Judge (judge_eligible) trong danh sách được phép của dự án."
+                      : "No judge-eligible models match this project's allowlist."}
+                  </p>
+                )}
             </div>
           )}
 

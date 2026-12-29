@@ -21,6 +21,7 @@ import { messages } from "../../i18n/messages";
 import { ErrorBanner } from "../shared";
 import {
   Button,
+  Checkbox,
   FormField,
   Input,
   ModalDialog,
@@ -434,9 +435,12 @@ export function EvaluationConfigModal({
   const [profileName, setProfileName] = useState("Bộ tiêu chí đánh giá");
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const [selectedProfileId, setSelectedProfileId] = useState("");
-  const [judgeMode, setJudgeMode] = useState<"off" | "live">("off");
+  const [judgeMode, setJudgeMode] = useState<"off" | "mock" | "live">("off");
   const [judgeProviderId, setJudgeProviderId] = useState("");
   const [judgeModelId, setJudgeModelId] = useState("");
+  const [savedProfileModelId, setSavedProfileModelId] = useState<string | null>(null);
+  const [invalidSavedModelId, setInvalidSavedModelId] = useState<string | null>(null);
+  const [feeWarningAck, setFeeWarningAck] = useState(false);
   const [maxJudgeRequests, setMaxJudgeRequests] = useState("");
   const [maxOutputTokens, setMaxOutputTokens] = useState("512");
   const judgeEnabled = judgeMode !== "off";
@@ -572,10 +576,23 @@ export function EvaluationConfigModal({
   ]);
 
   // Auto-select applied model (selected_model_id) when catalog & allowlist load,
-  // while preserving an explicit valid user selection.
+  // while preserving an explicit valid user selection and NEVER silently replacing
+  // an invalid model restored from a saved profile.
   useEffect(() => {
     if (!open || judgeMode === "off" || !judgeProviderId) return;
     if (providerCatalogQuery.isLoading || allowlistQuery.isLoading) return;
+    if (savedProfileModelId) {
+      if (eligibleModels.includes(savedProfileModelId)) {
+        setJudgeModelId(savedProfileModelId);
+        setInvalidSavedModelId(null);
+      } else {
+        setJudgeModelId("");
+        setInvalidSavedModelId(savedProfileModelId);
+      }
+      setSavedProfileModelId(null);
+      return;
+    }
+    if (invalidSavedModelId) return;
     if (eligibleModels.length === 0) {
       if (judgeModelId) setJudgeModelId("");
       return;
@@ -592,6 +609,8 @@ export function EvaluationConfigModal({
     judgeMode,
     judgeProviderId,
     judgeModelId,
+    savedProfileModelId,
+    invalidSavedModelId,
     eligibleModels,
     selectedProvider?.selected_model_id,
     providerCatalogQuery.isLoading,
@@ -608,7 +627,7 @@ export function EvaluationConfigModal({
             judge_provider_profile_id: judgeProviderId || null,
             judge_model_id: judgeModelId || null,
             judge_budget: {
-              fee_warning_acknowledged: true,
+              fee_warning_acknowledged: judgeMode === "live" ? feeWarningAck : false,
               max_judge_requests: maxJudgeRequests ? Number(maxJudgeRequests) : null,
               max_output_tokens: Number(maxOutputTokens || "512"),
             },
@@ -625,6 +644,7 @@ export function EvaluationConfigModal({
     judgeMode,
     judgeProviderId,
     judgeModelId,
+    feeWarningAck,
     maxJudgeRequests,
     maxOutputTokens,
     criteria,
@@ -678,7 +698,7 @@ export function EvaluationConfigModal({
           judge_mode: judgeMode,
           judge_provider_profile_id: judgeProviderId || null,
           judge_model_id: judgeModelId || null,
-          fee_warning_acknowledged: true,
+          fee_warning_acknowledged: judgeMode === "live" ? feeWarningAck : false,
           max_judge_requests: judgeMode === "live" ? parsedMaxReq : null,
           max_output_tokens: Number(maxOutputTokens || "512"),
           force_re_evaluate: true,
@@ -710,13 +730,24 @@ export function EvaluationConfigModal({
     const prof = profilesQuery.data?.evaluators.find((p) => p.id === profId);
     if (!prof) return;
     setProfileName(prof.name);
-    setJudgeMode(prof.config?.judge_enabled ? "live" : "off");
     const cfg = (prof.config ?? {}) as Record<string, unknown>;
-    if (typeof cfg.judge_provider_profile_id === "string" && cfg.judge_provider_profile_id) {
-      setJudgeProviderId(cfg.judge_provider_profile_id);
-    }
-    if (typeof cfg.judge_model_id === "string" && cfg.judge_model_id) {
-      setJudgeModelId(cfg.judge_model_id);
+    setInvalidSavedModelId(null);
+    setFeeWarningAck(false);
+    if (!prof.config?.judge_enabled || cfg.judge_mode === "off") {
+      setJudgeMode("off");
+      setJudgeProviderId("");
+      setJudgeModelId("");
+      setSavedProfileModelId(null);
+    } else {
+      const restoredMode: "mock" | "live" = cfg.judge_mode === "mock" ? "mock" : "live";
+      setJudgeMode(restoredMode);
+      const restoredProvider =
+        typeof cfg.judge_provider_profile_id === "string" ? cfg.judge_provider_profile_id : "";
+      const restoredModel =
+        typeof cfg.judge_model_id === "string" ? cfg.judge_model_id.trim() : "";
+      setJudgeProviderId(restoredProvider);
+      setJudgeModelId("");
+      setSavedProfileModelId(restoredModel || null);
     }
     if (Array.isArray(prof.config?.criteria)) {
       setCriteria(prof.config.criteria);
@@ -824,9 +855,21 @@ export function EvaluationConfigModal({
           </div>
         </div>
 
-        {/* Live AI Judge quick selector (only when enabled) */}
-        {judgeMode === "live" && (
+        {/* AI Judge selector (shown for both Mock and Live Judge modes; never conflated) */}
+        {judgeMode !== "off" && (
           <div className="space-y-2.5 rounded-xl border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-3">
+            {judgeMode === "mock" && (
+              <div
+                data-testid="eval-mock-mode-badge"
+                className="flex items-center justify-between gap-2"
+              >
+                <SemanticBadge tone="neutral" variant="soft">
+                  {isVi
+                    ? "Chế độ AI Judge giả lập (Mock — không phát sinh phí)"
+                    : "Mock AI Judge mode (zero API cost)"}
+                </SemanticBadge>
+              </div>
+            )}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <FormField label={isVi ? "Nhà cung cấp AI" : "AI Provider"}>
                 <SelectMenu
@@ -840,6 +883,8 @@ export function EvaluationConfigModal({
                   onChange={(val) => {
                     setJudgeProviderId(val);
                     setJudgeModelId("");
+                    setSavedProfileModelId(null);
+                    setInvalidSavedModelId(null);
                   }}
                   options={(providersQuery.data ?? [])
                     .filter((p) => p.is_enabled)
@@ -891,11 +936,40 @@ export function EvaluationConfigModal({
                             ? "Không có mô hình đủ điều kiện"
                             : "No eligible models"
                   }
-                  onChange={setJudgeModelId}
+                  onChange={(val) => {
+                    setJudgeModelId(val);
+                    setInvalidSavedModelId(null);
+                  }}
                   options={eligibleModels.map((m) => ({ value: m, label: m }))}
                 />
               </FormField>
             </div>
+
+            {invalidSavedModelId && (
+              <div
+                data-testid="judge-invalid-saved-model-hint"
+                className="rounded-lg border border-[var(--ve-danger-border)] bg-[var(--ve-danger-bg)] px-2.5 py-2 text-[11px] text-[var(--ve-danger-text)]"
+              >
+                {isVi
+                  ? `Mô hình đã lưu '${invalidSavedModelId}' không còn đủ điều kiện làm Judge hoặc nằm ngoài allowlist của dự án. Vui lòng chọn một mô hình hợp lệ khác.`
+                  : `Saved model '${invalidSavedModelId}' is no longer judge-eligible or allowed for this project. Please choose a valid model.`}
+              </div>
+            )}
+
+            {judgeMode === "live" && (
+              <div className="pt-0.5">
+                <Checkbox
+                  data-testid="eval-live-fee-ack"
+                  checked={feeWarningAck}
+                  onChange={(e) => setFeeWarningAck(e.target.checked)}
+                  label={
+                    isVi
+                      ? "Tôi hiểu chạy AI Judge thật (Live) có thể phát sinh chi phí API từ nhà cung cấp đã chọn."
+                      : "I understand live AI Judge calls may incur API charges from the selected provider."
+                  }
+                />
+              </div>
+            )}
 
             {judgeProviderId &&
               (providerCatalogQuery.isLoading || allowlistQuery.isLoading) && (
@@ -1323,12 +1397,13 @@ export function EvaluationConfigModal({
               data-testid="submit-evaluate-run-btn"
               disabled={
                 evaluateRunMutation.isPending ||
-                (judgeMode === "live" &&
+                (judgeMode !== "off" &&
                   (!judgeProviderId ||
                     !judgeModelId ||
                     !isProviderLinked ||
                     isCatalogStale ||
-                    !eligibleModels.includes(judgeModelId)))
+                    !eligibleModels.includes(judgeModelId))) ||
+                (judgeMode === "live" && !feeWarningAck)
               }
               onClick={() => evaluateRunMutation.mutate()}
             >
