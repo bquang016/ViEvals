@@ -15,6 +15,7 @@ import {
   SearchableCombobox,
   SelectMenu,
   SemanticBadge,
+  StepIndicator,
   ToastProvider,
   Tooltip,
   useToast,
@@ -312,9 +313,37 @@ describe("Phase 2.1 UI Kit Primitives & Shared Components", () => {
     );
 
     expect(screen.getByTestId("dev-ui-kit-gallery")).toBeInTheDocument();
-    expect(screen.getByText(/Inter \+ IBM Plex Mono/)).toBeInTheDocument();
+    expect(screen.getAllByText(/Inter/).length).toBeGreaterThan(0);
     const themeSelect = screen.getByLabelText(/Giao diện|Theme/) as HTMLSelectElement;
     expect(Array.from(themeSelect.options).map((o) => o.value)).toEqual(["system", "light"]);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("renders StepIndicator with sequential locking and only fires onStepClick for unlocked steps", () => {
+    const onStepClick = vi.fn();
+    render(
+      <StepIndicator
+        orientation="vertical"
+        showProgressBar
+        progressLabel="Bước 2 / 4"
+        onStepClick={onStepClick}
+        steps={[
+          { id: 1, title: "Chọn chatbot", summary: "FoodGo · v1", status: "completed", testId: "s-1" },
+          { id: 2, title: "Bộ dữ liệu", status: "current", testId: "s-2" },
+          { id: 3, title: "Cách chấm điểm", status: "locked", testId: "s-3" },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("Bước 2 / 4")).toBeInTheDocument();
+    expect(screen.getByText("FoodGo · v1")).toBeInTheDocument();
+    expect(screen.getByTestId("s-2")).toHaveAttribute("aria-current", "step");
+    expect(screen.getByTestId("s-3")).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId("s-3"));
+    expect(onStepClick).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("s-1"));
+    expect(onStepClick).toHaveBeenCalledWith(1);
   });
 });

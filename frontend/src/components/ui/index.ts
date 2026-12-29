@@ -25,9 +25,17 @@ export {
   SelectMenu,
   type ComboboxOption,
   type SearchableComboboxProps,
+  type SelectDotTone,
   type SelectMenuOption,
   type SelectMenuProps,
+  type SelectMenuVariant,
   type SelectProps,
 } from "./select";
+export {
+  StepIndicator,
+  type StepIndicatorProps,
+  type StepItem,
+  type StepStatus,
+} from "./step-indicator";
 export { ToastProvider, useToast, type ToastMessage, type ToastTone } from "./toast";
 export { Tooltip, type TooltipProps } from "./tooltip";
