@@ -946,7 +946,7 @@ export function DatasetsView({ tabId }: { tabId?: string } = {}) {
   return (
     <div className="space-y-4">
       <PageHeader
-        title={locale === "vi" ? "Datasets, Test Cases & Rules" : "Datasets, Test Cases & Rules"}
+        title={locale === "vi" ? "Bộ dữ liệu kiểm thử" : "Test datasets"}
         subtitle={
           locale === "vi"
             ? "No-code First: xây dựng test case đa lượt, nhập/xuất 4 định dạng, biến/persona/fixture và phiên bản bất biến."
@@ -1809,41 +1809,169 @@ export function DatasetsView({ tabId }: { tabId?: string } = {}) {
           if (!open) setDrawerCase(null);
         }}
         title={drawerCase ? `${drawerCase.external_case_key} — ${drawerCase.title}` : ""}
-        description={isImmutable ? "Read-only Published Snapshot" : "Draft Test Case Details"}
+        description={
+          isImmutable
+            ? locale === "vi"
+              ? "Phiên bản đã xuất bản (chỉ đọc)"
+              : "Published snapshot (read-only)"
+            : locale === "vi"
+              ? "Chi tiết ca kiểm thử (bản nháp)"
+              : "Draft test case details"
+        }
       >
         {drawerCase && (
-          <div className="space-y-3 text-xs">
-            <div className="flex flex-wrap gap-2">
+          <div className="space-y-3 text-xs" data-testid="case-detail-drawer-body">
+            <div className="flex flex-wrap items-center gap-2">
               <SemanticBadge variant="dot" tone={lifecycleTone(drawerCase.lifecycle_status)}>
                 {drawerCase.lifecycle_status}
               </SemanticBadge>
+              {drawerCase.business_domain && (
+                <SemanticBadge variant="outline" tone="neutral">
+                  {drawerCase.business_domain}
+                </SemanticBadge>
+              )}
               <span className="font-mono text-[11px] text-[var(--ve-text-muted)]">
                 fp: {drawerCase.input_fingerprint.slice(0, 12)}
               </span>
             </div>
+
+            {drawerCase.variables && Object.keys(drawerCase.variables).length > 0 && (
+              <div
+                data-testid="case-detail-metadata"
+                className="rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5"
+              >
+                <p className="font-semibold text-[var(--ve-text-primary)]">
+                  {locale === "vi" ? "Metadata & biến ca kiểm thử" : "Case metadata & variables"}
+                </p>
+                <pre className="mt-1 overflow-x-auto rounded bg-[var(--ve-bg-canvas)] p-2 font-mono text-[11px]">
+                  {JSON.stringify(drawerCase.variables, null, 2)}
+                </pre>
+              </div>
+            )}
+
+            {drawerCase.case_expected && Object.keys(drawerCase.case_expected).length > 0 && (
+              <div className="rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-2.5">
+                <p className="font-semibold text-[var(--ve-text-primary)]">
+                  {locale === "vi" ? "Kỳ vọng cấp hội thoại" : "Conversation expected criteria"}
+                </p>
+                <pre className="mt-1 overflow-x-auto rounded bg-[var(--ve-bg-canvas)] p-2 font-mono text-[11px]">
+                  {JSON.stringify(drawerCase.case_expected, null, 2)}
+                </pre>
+              </div>
+            )}
+
             <div>
-              <p className="font-semibold text-[var(--ve-text-muted)] uppercase">
-                Turns ({drawerCase.turns?.length ?? 0})
+              <p className="font-semibold text-[var(--ve-text-primary)]">
+                {locale === "vi"
+                  ? `Các lượt hội thoại (${drawerCase.turns?.length ?? 0})`
+                  : `Conversation turns (${drawerCase.turns?.length ?? 0})`}
               </p>
               <div className="mt-1.5 space-y-2">
-                {(drawerCase.turns ?? []).map((t) => (
-                  <div
-                    key={t.id}
-                    className="rounded-md border border-[var(--ve-border-default)] p-2.5"
-                  >
-                    <p className="font-mono font-semibold">
-                      Turn {t.turn_index} ({t.input_type})
-                    </p>
-                    <pre className="mt-1 overflow-x-auto rounded bg-[var(--ve-bg-subtle)] p-2 font-mono text-[11px]">
-                      {JSON.stringify(t.input_payload, null, 2)}
-                    </pre>
-                    {t.expected_behavior && (
-                      <p className="mt-1 text-[var(--ve-text-secondary)]">
-                        Expected: {t.expected_behavior}
-                      </p>
-                    )}
-                  </div>
-                ))}
+                {(drawerCase.turns ?? []).map((trn) => {
+                  const preconds = (trn.preconditions ?? {}) as Record<string, unknown>;
+                  const hasPreconds = Object.keys(preconds).length > 0;
+                  const rawPrecondStr =
+                    typeof preconds.raw === "string"
+                      ? preconds.raw
+                      : JSON.stringify(preconds);
+                  const hasResetMarker =
+                    Boolean(preconds.has_reset_marker) ||
+                    preconds.session_policy === "new_session" ||
+                    rawPrecondStr.includes("$RESET");
+                  const inputText =
+                    typeof trn.input_payload?.text === "string"
+                      ? trn.input_payload.text
+                      : null;
+
+                  return (
+                    <div
+                      key={trn.id}
+                      data-testid={`case-detail-turn-${trn.turn_index}`}
+                      className="space-y-2 rounded-md border border-[var(--ve-border-default)] p-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="font-mono font-semibold text-[var(--ve-text-primary)]">
+                          {locale === "vi" ? `Lượt ${trn.turn_index}` : `Turn ${trn.turn_index}`} (
+                          {trn.input_type})
+                        </p>
+                        {hasResetMarker && (
+                          <SemanticBadge
+                            tone="running"
+                            variant="soft"
+                            data-testid={`turn-reset-badge-${trn.turn_index}`}
+                          >
+                            {locale === "vi"
+                              ? "Phiên mới ($RESET)"
+                              : "New session ($RESET)"}
+                          </SemanticBadge>
+                        )}
+                      </div>
+
+                      {hasPreconds && (
+                        <div
+                          data-testid={`turn-preconditions-${trn.turn_index}`}
+                          className="rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-2"
+                        >
+                          <p className="text-[11px] font-medium text-[var(--ve-text-secondary)]">
+                            {locale === "vi"
+                              ? "Tiền điều kiện & Metadata"
+                              : "Preconditions & metadata"}
+                          </p>
+                          <pre className="mt-1 overflow-x-auto font-mono text-[11px] text-[var(--ve-text-primary)]">
+                            {JSON.stringify(preconds, null, 2)}
+                          </pre>
+                        </div>
+                      )}
+
+                      <div>
+                        <p className="text-[11px] font-medium text-[var(--ve-text-secondary)]">
+                          {locale === "vi" ? "Đầu vào (Input)" : "Input"}
+                        </p>
+                        {inputText && Object.keys(trn.input_payload).length === 1 ? (
+                          <p className="mt-1 whitespace-pre-wrap rounded bg-[var(--ve-bg-subtle)] p-2 text-xs text-[var(--ve-text-primary)]">
+                            {inputText}
+                          </p>
+                        ) : (
+                          <pre className="mt-1 overflow-x-auto rounded bg-[var(--ve-bg-subtle)] p-2 font-mono text-[11px]">
+                            {JSON.stringify(trn.input_payload, null, 2)}
+                          </pre>
+                        )}
+                      </div>
+
+                      <div>
+                        <p className="text-[11px] font-medium text-[var(--ve-text-secondary)]">
+                          {locale === "vi" ? "Hành vi kỳ vọng (Expected)" : "Expected behavior"}
+                        </p>
+                        <p className="mt-1 whitespace-pre-wrap text-[var(--ve-text-primary)]">
+                          {trn.expected_behavior ||
+                            (locale === "vi" ? "Chưa thiết lập" : "Not specified")}
+                        </p>
+                      </div>
+
+                      {trn.expected_output && Object.keys(trn.expected_output).length > 0 && (
+                        <div>
+                          <p className="text-[11px] font-medium text-[var(--ve-text-secondary)]">
+                            {locale === "vi" ? "Đầu ra kỳ vọng (JSON)" : "Expected output (JSON)"}
+                          </p>
+                          <pre className="mt-1 overflow-x-auto rounded bg-[var(--ve-bg-subtle)] p-2 font-mono text-[11px]">
+                            {JSON.stringify(trn.expected_output, null, 2)}
+                          </pre>
+                        </div>
+                      )}
+
+                      {(trn.structured_assertions?.length ?? 0) > 0 && (
+                        <div>
+                          <p className="text-[11px] font-medium text-[var(--ve-text-secondary)]">
+                            {locale === "vi" ? "Ràng buộc kiểm tra" : "Structured assertions"}
+                          </p>
+                          <pre className="mt-1 overflow-x-auto rounded bg-[var(--ve-bg-subtle)] p-2 font-mono text-[11px]">
+                            {JSON.stringify(trn.structured_assertions, null, 2)}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
             <div className="flex flex-wrap gap-2">

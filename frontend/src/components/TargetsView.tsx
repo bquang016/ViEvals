@@ -1,12 +1,13 @@
 import * as Tabs from "@radix-ui/react-tabs";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { GitCommitHorizontal, Pencil, Plus, Wifi } from "lucide-react";
+import { Activity, GitCommitHorizontal, Pencil, Plus, Wifi } from "lucide-react";
 import { useMemo, useState } from "react";
-import { apiClient, normalizeApiError } from "../api/client";
+import { apiClient, apiFetch, normalizeApiError } from "../api/client";
 import type { components } from "../api/schema";
 import { messages } from "../i18n/messages";
 import { useAppStore } from "../store/useAppStore";
+import { TraceConfigModal, type TraceConnectorItem } from "./runs/TraceEvidencePanels";
 import { DataTable, EmptyState, ErrorBanner, PageHeader } from "./shared";
 import {
   Button,
@@ -33,9 +34,63 @@ export function TargetsView() {
   const [createOpen, setCreateOpen] = useState(false);
   const [editTargetOpen, setEditTargetOpen] = useState(false);
   const [newVersionOpen, setNewVersionOpen] = useState(false);
+  const [traceConfigOpen, setTraceConfigOpen] = useState(false);
   const [selectedTargetId, setSelectedTargetId] = useState<string | null>(null);
+  const [testingVersionId, setTestingVersionId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [connResult, setConnResult] = useState<string | null>(null);
+  const [connFeedback, setConnFeedback] = useState<{
+    ok: boolean;
+    title: string;
+    detail: string;
+    meta?: string;
+  } | null>(null);
+
+  const formatTargetConnFeedback = (
+    statusRaw: string,
+    errorCode?: string | null,
+    errorMessage?: string | null,
+    latencyMs?: number | null,
+    provenance?: string | null,
+  ) => {
+    const status = statusRaw.toLowerCase();
+    const code = (errorCode ?? "").toUpperCase();
+    const isOk = status === "ok" || status === "healthy" || status === "reachable" || status === "connected";
+    const metaParts: string[] = [];
+    if (typeof latencyMs === "number") metaParts.push(`${Math.round(latencyMs)}ms`);
+    if (provenance) metaParts.push(provenance);
+    const meta = metaParts.join(" · ");
+
+    if (isOk) {
+      return {
+        ok: true,
+        title: t.targetConnSuccessTitle,
+        detail: t.targetConnOkDetail,
+        meta,
+      };
+    }
+    let detail = errorMessage || t.targetConnUnreachable;
+    if (status === "auth_failed" || code === "AUTH_FAILED") {
+      detail = t.targetConnAuthFailed;
+    } else if (status === "timeout" || code === "TIMEOUT") {
+      detail = t.targetConnTimeout;
+    } else if (status === "policy_blocked" || code.includes("POLICY") || code.includes("SSRF")) {
+      detail = t.targetConnPolicyBlocked;
+    } else if (
+      code === "NETWORK_OR_UNKNOWN_ERROR" ||
+      status === "invalid_url" ||
+      (errorMessage && /invalid url|unsupported protocol|name or service not known|getaddrinfo/i.test(errorMessage))
+    ) {
+      detail = t.targetConnInvalidUrl;
+    } else if (status === "unreachable" || code === "UNREACHABLE") {
+      detail = t.targetConnUnreachable;
+    }
+    return {
+      ok: false,
+      title: t.targetConnFailTitle,
+      detail,
+      meta: meta || (errorCode ? errorCode : undefined),
+    };
+  };
 
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
@@ -66,6 +121,13 @@ export function TargetsView() {
       2,
     ),
   );
+
+  const traceConnectorsQuery = useQuery<TraceConnectorItem[]>({
+    queryKey: ["trace-connectors", activeProjectId],
+    enabled: Boolean(activeProjectId),
+    queryFn: () =>
+      apiFetch<TraceConnectorItem[]>(`/api/v1/projects/${activeProjectId}/trace-connectors`),
+  });
 
   const targetsQuery = useQuery({
     queryKey: ["targets", activeProjectId],
@@ -137,6 +199,7 @@ export function TargetsView() {
       setCreateOpen(false);
       setTargetName("");
       setSelectedTargetId(created.id);
+      pushToast({ tone: "success", title: created.name, description: t.targetCreatedToast });
       void queryClient.invalidateQueries({ queryKey: ["targets", activeProjectId] });
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
     },
@@ -191,7 +254,7 @@ export function TargetsView() {
     onSuccess: (updated) => {
       setEditTargetOpen(false);
       if (updated) {
-        pushToast({ tone: "success", title: updated.name, description: "Target updated." });
+        pushToast({ tone: "success", title: updated.name, description: t.targetUpdatedToast });
       }
       void queryClient.invalidateQueries({ queryKey: ["targets", activeProjectId] });
     },
@@ -235,7 +298,7 @@ export function TargetsView() {
       setNewVersionOpen(false);
       pushToast({
         tone: "success",
-        title: `Created immutable v${createdVer.version_number}`,
+        title: `${t.targetVersionCreatedToast} v${createdVer.version_number}`,
       });
       void queryClient.invalidateQueries({ queryKey: ["target-versions", selectedTargetId] });
       void queryClient.invalidateQueries({ queryKey: ["targets", activeProjectId] });
@@ -248,7 +311,8 @@ export function TargetsView() {
 
   const testConnMutation = useMutation({
     mutationFn: async ({ targetId, versionId }: { targetId: string; versionId: string }) => {
-      setConnResult(null);
+      setConnFeedback(null);
+      setTestingVersionId(versionId);
       const { data, error } = await apiClient.POST(
         "/api/v1/targets/{target_id}/versions/{version_id}/test-connection",
         { params: { path: { target_id: targetId, version_id: versionId } } },
@@ -257,13 +321,31 @@ export function TargetsView() {
       return data;
     },
     onSuccess: (res) => {
-      setConnResult(
-        `${res.status.toUpperCase()} (${res.latency_ms}ms · ${res.provenance})${res.error_message ? ` — ${res.error_message}` : ""}`,
+      setTestingVersionId(null);
+      const fb = formatTargetConnFeedback(
+        res.status,
+        null,
+        res.error_message,
+        res.latency_ms,
+        res.provenance,
       );
+      setConnFeedback(fb);
+      pushToast({
+        tone: fb.ok ? "success" : "error",
+        title: fb.title,
+        description: fb.meta ? `${fb.detail} (${fb.meta})` : fb.detail,
+      });
     },
     onError: (err: unknown) => {
+      setTestingVersionId(null);
       const norm = normalizeApiError(err);
-      setConnResult(`ERROR: ${norm.code} — ${norm.message}`);
+      const fb = formatTargetConnFeedback("error", norm.code, norm.message);
+      setConnFeedback(fb);
+      pushToast({
+        tone: "error",
+        title: fb.title,
+        description: fb.detail,
+      });
     },
   });
 
@@ -290,7 +372,7 @@ export function TargetsView() {
         ),
       }),
       colHelper.accessor("latest_version_number", {
-        header: "Ver",
+        header: t.targetColVersion,
         cell: (info) => <span className="font-mono tabular-nums">v{info.getValue()}</span>,
       }),
     ],
@@ -306,17 +388,93 @@ export function TargetsView() {
       <PageHeader
         title={t.navTargets}
         actions={
-          <Button size="sm" data-testid="open-create-target" onClick={() => setCreateOpen(true)}>
-            <Plus className="h-3.5 w-3.5" />
-            {t.createTarget}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              data-testid="open-target-trace-config"
+              onClick={() => setTraceConfigOpen(true)}
+            >
+              <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+              {t.targetTraceConfigBtn}
+            </Button>
+            <Button size="sm" data-testid="open-create-target" onClick={() => setCreateOpen(true)}>
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              {t.createTarget}
+            </Button>
+          </div>
         }
       />
 
       <ErrorBanner message={errorMsg} />
-      {connResult && (
-        <div className="rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] px-3 py-2 font-mono text-xs">
-          {connResult}
+      <div data-testid="targets-trace-status-banner">
+        <Card className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            {traceConnectorsQuery.isLoading ? (
+              <SemanticBadge tone="neutral" variant="dot">
+                {locale === "vi" ? "Đang tải trạng thái Trace..." : "Loading trace status..."}
+              </SemanticBadge>
+            ) : traceConnectorsQuery.isError ? (
+              <SemanticBadge tone="fail" variant="dot">
+                {locale === "vi" ? "Lỗi tải cấu hình Trace" : "Trace config load error"}
+              </SemanticBadge>
+            ) : (traceConnectorsQuery.data?.length ?? 0) > 0 ? (
+              <SemanticBadge tone="pass" variant="dot">
+                {locale === "vi"
+                  ? `Đã cấu hình Trace (${traceConnectorsQuery.data?.length ?? 0} kết nối)`
+                  : `Trace configured (${traceConnectorsQuery.data?.length ?? 0} connectors)`}
+              </SemanticBadge>
+            ) : (
+              <SemanticBadge tone="neutral" variant="dot">
+                {locale === "vi" ? "Chưa cấu hình Trace" : "Trace not configured"}
+              </SemanticBadge>
+            )}
+            <span className="text-[var(--ve-text-secondary)]">
+              {traceConnectorsQuery.isLoading
+                ? locale === "vi"
+                  ? "Đang kiểm tra danh sách kết nối Trace của dự án hiện tại."
+                  : "Checking trace connectors for the current project."
+                : traceConnectorsQuery.isError
+                  ? locale === "vi"
+                    ? "Không thể tải danh sách kết nối Trace. Nhấn Cấu hình Trace để kiểm tra lại."
+                    : "Could not load trace connectors. Open Configure trace to retry."
+                  : (traceConnectorsQuery.data?.length ?? 0) > 0
+                    ? locale === "vi"
+                      ? "Đã khai báo kết nối Trace trong dự án (cần collector thực tế hoạt động để thu thập bằng chứng live)."
+                      : "Trace connectors are registered (an active external collector is still required for live trace evidence)."
+                    : locale === "vi"
+                      ? "Chưa có nguồn Trace (Langfuse/OTel) cho dự án này. Bạn vẫn chạy kiểm thử bình thường; cấu hình Trace khi cần chấm tool_trace."
+                      : "No trace source (Langfuse/OTel) configured yet. Configure trace when evaluating tool_trace criteria."}
+            </span>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            data-testid="targets-trace-banner-cta"
+            disabled={traceConnectorsQuery.isLoading}
+            onClick={() => setTraceConfigOpen(true)}
+          >
+            <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+            {t.targetTraceConfigBtn}
+          </Button>
+        </Card>
+      </div>
+      {connFeedback && (
+        <div
+          data-testid="target-conn-feedback"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] px-3 py-2 text-xs"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <SemanticBadge tone={connFeedback.ok ? "pass" : "fail"} variant="soft">
+              {connFeedback.title}
+            </SemanticBadge>
+            <span className="text-[var(--ve-text-primary)]">{connFeedback.detail}</span>
+          </div>
+          {connFeedback.meta && (
+            <span className="font-mono text-[11px] tabular-nums text-[var(--ve-text-muted)]">
+              {connFeedback.meta}
+            </span>
+          )}
         </div>
       )}
 
@@ -346,8 +504,8 @@ export function TargetsView() {
                   data-testid="open-edit-target"
                   onClick={() => openEditTarget(selectedTarget)}
                 >
-                  <Pencil className="h-3 w-3" />
-                  Edit
+                  <Pencil className="h-3 w-3" aria-hidden="true" />
+                  {t.targetEditAction}
                 </Button>
                 <Button
                   size="sm"
@@ -355,16 +513,14 @@ export function TargetsView() {
                   data-testid="open-new-target-version"
                   onClick={openNewVersionModal}
                 >
-                  <Plus className="h-3 w-3" />
-                  New Version
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  {t.targetNewVersionAction}
                 </Button>
               </div>
             )}
           </div>
           {!selectedTargetId ? (
-            <p className="text-xs text-[var(--ve-text-muted)]">
-              Select a target to inspect immutable versions.
-            </p>
+            <p className="text-xs text-[var(--ve-text-muted)]">{t.targetSelectPrompt}</p>
           ) : (
             <div className="space-y-2.5">
               {(versionsQuery.data ?? []).map((v) => (
@@ -378,12 +534,14 @@ export function TargetsView() {
                     <Button
                       size="sm"
                       variant="secondary"
+                      data-testid={`test-conn-v${v.version_number}`}
+                      loading={testingVersionId === v.id}
                       onClick={() =>
                         testConnMutation.mutate({ targetId: selectedTargetId, versionId: v.id })
                       }
                     >
-                      <Wifi className="h-3 w-3" />
-                      {t.testConnection}
+                      <Wifi className="h-3 w-3" aria-hidden="true" />
+                      {testingVersionId === v.id ? t.targetConnTesting : t.testConnection}
                     </Button>
                   </div>
                   <p className="mt-1 font-mono text-[10px] text-[var(--ve-text-muted)]">
@@ -391,6 +549,19 @@ export function TargetsView() {
                   </p>
                 </div>
               ))}
+              <div className="rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-2.5 py-2 text-[11px] text-[var(--ve-text-secondary)]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>{t.targetTraceHint}</span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setTraceConfigOpen(true)}
+                  >
+                    <Activity className="h-3 w-3" aria-hidden="true" />
+                    {t.targetTraceConfigBtn}
+                  </Button>
+                </div>
+              </div>
             </div>
           )}
         </Card>
@@ -516,7 +687,7 @@ export function TargetsView() {
         </form>
       </ModalDialog>
 
-      <ModalDialog open={editTargetOpen} onOpenChange={setEditTargetOpen} title="Edit Target">
+      <ModalDialog open={editTargetOpen} onOpenChange={setEditTargetOpen} title={t.targetEditModalTitle}>
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -533,7 +704,7 @@ export function TargetsView() {
               required
             />
           </FormField>
-          <FormField label="Description" htmlFor="edit-tgt-desc">
+          <FormField label={t.targetDescriptionLabel} htmlFor="edit-tgt-desc">
             <Textarea
               id="edit-tgt-desc"
               rows={2}
@@ -555,8 +726,8 @@ export function TargetsView() {
           </FormField>
           {editEnv === "production" && (
             <Checkbox
-              label="Allow explicit production run permission"
-              description="Disabled by default; Phase 2 does not execute production runs."
+              label={t.targetAllowProdLabel}
+              description={t.targetAllowProdDesc}
               checked={editAllowProd}
               onChange={(e) => setEditAllowProd(e.target.checked)}
             />
@@ -575,8 +746,8 @@ export function TargetsView() {
       <ModalDialog
         open={newVersionOpen}
         onOpenChange={setNewVersionOpen}
-        title="New Immutable Target Version"
-        description="Creates an append-only TargetVersion snapshot with a new SHA-256 config hash."
+        title={t.targetNewVersionModalTitle}
+        description={t.targetNewVersionModalDesc}
       >
         <form
           onSubmit={(e) => {
@@ -645,11 +816,21 @@ export function TargetsView() {
               {t.cancel}
             </Button>
             <Button type="submit" size="sm" loading={createVersionMutation.isPending}>
-              Create Version
+              {t.createVersion}
             </Button>
           </div>
         </form>
       </ModalDialog>
+
+      <TraceConfigModal
+        open={traceConfigOpen}
+        onOpenChange={setTraceConfigOpen}
+        projectId={activeProjectId}
+        locale={locale}
+        onSaved={() => {
+          void queryClient.invalidateQueries({ queryKey: ["trace-connectors", activeProjectId] });
+        }}
+      />
     </div>
   );
 }

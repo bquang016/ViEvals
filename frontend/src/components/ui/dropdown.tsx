@@ -1,16 +1,22 @@
 import {
+  useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { cn } from "./cn";
 
 export interface DropdownMenuItem {
   id: string;
   label: string;
+  description?: string;
+  icon?: ReactNode;
   onSelect: () => void;
   danger?: boolean;
   disabled?: boolean;
@@ -47,8 +53,59 @@ export function DropdownMenu({
   const [pendingFocusIndex, setPendingFocusIndex] = useState<number | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const menuId = useId();
+  const [popoverStyle, setPopoverStyle] = useState<CSSProperties>({
+    position: "fixed",
+    top: -9999,
+    left: -9999,
+    zIndex: 9999,
+    pointerEvents: "auto",
+  });
+
+  const updatePos = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    const gap = 6;
+    const estWidth = Math.max(196, menuRef.current?.offsetWidth ?? 0);
+    const estHeight = Math.min(menuRef.current?.offsetHeight || 220, 320);
+    const spaceBelow = vh - rect.bottom - gap;
+    const spaceAbove = rect.top - gap;
+    const openUpward = spaceBelow < estHeight && spaceAbove > spaceBelow;
+
+    let left = align === "right" ? rect.right - estWidth : rect.left;
+    if (left + estWidth > vw - 8) left = Math.max(8, vw - estWidth - 8);
+    if (left < 8) left = 8;
+
+    setPopoverStyle({
+      position: "fixed",
+      zIndex: 9999,
+      pointerEvents: "auto",
+      left,
+      minWidth: 196,
+      maxHeight: Math.max(120, Math.min(320, openUpward ? spaceAbove - 8 : spaceBelow - 8)),
+      ...(openUpward
+        ? { bottom: vh - rect.top + gap, top: "auto" }
+        : { top: rect.bottom + gap, bottom: "auto" }),
+    });
+  }, [align]);
+
+  useLayoutEffect(() => {
+    if (!open) return undefined;
+    updatePos();
+    const raf = window.requestAnimationFrame(updatePos);
+    window.addEventListener("scroll", updatePos, true);
+    window.addEventListener("resize", updatePos);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("scroll", updatePos, true);
+      window.removeEventListener("resize", updatePos);
+    };
+  }, [open, updatePos]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -63,7 +120,12 @@ export function DropdownMenu({
       }
     };
     const onPointerDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(target) &&
+        (!menuRef.current || !menuRef.current.contains(target))
+      ) {
         setOpen(false);
       }
     };
@@ -139,6 +201,53 @@ export function DropdownMenu({
     }
   };
 
+  const menuEl = open ? (
+    <div
+      ref={menuRef}
+      id={menuId}
+      role="menu"
+      data-ve-portal="true"
+      aria-label={triggerLabel}
+      style={popoverStyle}
+      className="pointer-events-auto overflow-y-auto rounded-xl border border-[var(--ve-border-strong)] bg-[var(--ve-bg-elevated)] p-1.5 shadow-[var(--ve-shadow-lg)]"
+    >
+      {items.map((item, idx) => (
+        <button
+          key={item.id}
+          ref={(el) => {
+            itemRefs.current[idx] = el;
+          }}
+          type="button"
+          role="menuitem"
+          tabIndex={-1}
+          disabled={item.disabled}
+          onKeyDown={(e) => handleItemKeyDown(e, idx)}
+          onClick={() => {
+            setOpen(false);
+            item.onSelect();
+            triggerRef.current?.focus();
+          }}
+          className={cn(
+            "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors duration-100 focus-visible:bg-[var(--ve-bg-muted)] focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50",
+            item.danger
+              ? "text-[var(--ve-danger-text)] hover:bg-[var(--ve-danger-bg)]"
+              : "text-[var(--ve-text-primary)] hover:bg-[var(--ve-bg-muted)]",
+          )}
+        >
+          {item.icon && <span className="shrink-0 opacity-80">{item.icon}</span>}
+          <span className="min-w-0 flex-1">
+            <span className="block truncate">{item.label}</span>
+            {item.description && (
+              <span className="mt-0.5 block truncate text-[11px] font-normal text-[var(--ve-text-muted)]">
+                {item.description}
+              </span>
+            )}
+          </span>
+        </button>
+      ))}
+    </div>
+  ) : null;
+
   return (
     <div ref={containerRef} className="relative inline-block">
       <button
@@ -154,44 +263,7 @@ export function DropdownMenu({
       >
         {trigger}
       </button>
-      {open && (
-        <div
-          id={menuId}
-          role="menu"
-          aria-label={triggerLabel}
-          className={cn(
-            "absolute top-full z-30 mt-1.5 min-w-48 rounded-xl border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-1.5 shadow-[var(--ve-shadow-md)]",
-            align === "right" ? "right-0" : "left-0",
-          )}
-        >
-          {items.map((item, idx) => (
-            <button
-              key={item.id}
-              ref={(el) => {
-                itemRefs.current[idx] = el;
-              }}
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
-              disabled={item.disabled}
-              onKeyDown={(e) => handleItemKeyDown(e, idx)}
-              onClick={() => {
-                setOpen(false);
-                item.onSelect();
-                triggerRef.current?.focus();
-              }}
-              className={cn(
-                "flex w-full cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition-colors duration-100 focus-visible:bg-[var(--ve-bg-muted)] focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50",
-                item.danger
-                  ? "text-[var(--ve-danger-text)] hover:bg-[var(--ve-danger-bg)]"
-                  : "text-[var(--ve-text-primary)] hover:bg-[var(--ve-bg-muted)]",
-              )}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-      )}
+      {menuEl && typeof document !== "undefined" ? createPortal(menuEl, document.body) : null}
     </div>
   );
 }

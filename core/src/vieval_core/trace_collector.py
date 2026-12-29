@@ -21,7 +21,17 @@ from vieval_core.network_guard import NetworkPolicy, NetworkPolicyError, validat
 
 LIVE_TRACE_LOCKED_P42 = True
 
-TraceConnectorType = Literal["langfuse_mock", "generic_json_mock", "none"]
+TraceConnectorType = Literal[
+    "langflow_monitor",
+    "langfuse_live",
+    "generic_json_http",
+    "langfuse_mock",
+    "generic_json_mock",
+    "none",
+]
+LIVE_TRACE_CONNECTOR_TYPES: frozenset[str] = frozenset(
+    {"langflow_monitor", "langfuse_live", "generic_json_http"}
+)
 TraceCorrelationStrategy = Literal[
     "trace_id_then_session_turn",
     "session_turn_strict",
@@ -1078,6 +1088,7 @@ def extract_and_normalize_trace(
         "custom_fields": custom_fields,
         "selected_fields": selected_fields,
         "observed_trace_metadata": observed_trace_metadata,
+        "full_trace": sanitized,
         "evaluation_separated": True,
     }
     return NormalizedTraceResult(
@@ -1589,14 +1600,549 @@ class MockLangfuseTraceConnector(TraceConnector):
         )
 
 
+class LiveTraceConnector(TraceConnector):
+    """Real live Trace Connector supporting Langflow Monitor, Langfuse REST API, & Generic HTTP."""
+
+    def __init__(
+        self,
+        config: TraceConnectorConfig,
+        *,
+        policy: NetworkPolicy | None = None,
+        http_client: httpx.Client | None = None,
+        secret_plaintext: str | None = None,
+    ) -> None:
+        self.config = config
+        self.connector_type = config.connector_type
+        self.policy = policy or NetworkPolicy(allow_external_cloud=True)
+        self.http_client = http_client
+        self.secret_plaintext = (secret_plaintext or "").strip() or None
+
+    def _build_headers(self) -> dict[str, str]:
+        headers = {"Accept": "application/json", **self.config.static_headers}
+        if self.secret_plaintext:
+            if self.config.connector_type == "langfuse_live":
+                import base64
+
+                token = base64.b64encode(self.secret_plaintext.encode("utf-8")).decode("ascii")
+                headers["Authorization"] = f"Basic {token}"
+            elif self.config.connector_type == "langflow_monitor":
+                headers["x-api-key"] = self.secret_plaintext
+            else:
+                headers["Authorization"] = (
+                    self.secret_plaintext
+                    if self.secret_plaintext.lower().startswith("bearer ")
+                    else f"Bearer {self.secret_plaintext}"
+                )
+        return headers
+
+    def _http_get(self, url: str, params: dict[str, Any] | None = None) -> httpx.Response:
+        validate_destination_url(url, policy=self.policy)
+        headers = self._build_headers()
+        if self.http_client is not None:
+            return self.http_client.get(
+                url,
+                params=params,
+                headers=headers,
+                timeout=self.config.timeout_sec,
+                follow_redirects=False,
+            )
+        with httpx.Client(
+            timeout=self.config.timeout_sec,
+            trust_env=False,
+            follow_redirects=False,
+        ) as client:
+            return client.get(url, params=params, headers=headers)
+
+    def health_check(self) -> dict[str, Any]:
+        if not self.config.base_url:
+            return {
+                "ok": False,
+                "connector_type": self.config.connector_type,
+                "error_code": "TRACE_BASE_URL_REQUIRED",
+                "error_message": "base_url is required for live trace connectors.",
+                "live_calls": 0,
+            }
+        base = self.config.base_url.rstrip("/")
+        try:
+            if self.config.connector_type == "langflow_monitor":
+                params: dict[str, Any] = {"size": 1}
+                if self.config.project_key:
+                    params["flow_id"] = self.config.project_key
+                resp = self._http_get(f"{base}/api/v1/monitor/transactions", params=params)
+            elif self.config.connector_type == "langfuse_live":
+                resp = self._http_get(f"{base}/api/public/traces", params={"limit": 1})
+            else:
+                resp = self._http_get(base)
+        except NetworkPolicyError as exc:
+            return {
+                "ok": False,
+                "connector_type": self.config.connector_type,
+                "error_code": "NETWORK_POLICY_BLOCKED",
+                "error_message": str(exc),
+                "live_calls": 0,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False,
+                "connector_type": self.config.connector_type,
+                "error_code": "TRACE_CONNECTOR_UNREACHABLE",
+                "error_message": str(exc)[:300],
+                "live_calls": 1,
+            }
+
+        ok = 200 <= resp.status_code < 300
+        return {
+            "ok": ok,
+            "connector_type": self.config.connector_type,
+            "http_status": resp.status_code,
+            "mode": f"live_{self.config.connector_type}",
+            "live_calls": 1,
+            **(
+                {}
+                if ok
+                else {
+                    "error_code": f"TRACE_HTTP_{resp.status_code}",
+                    "error_message": f"Trace endpoint returned HTTP {resp.status_code}.",
+                }
+            ),
+        }
+
+    def _normalize_langflow_transaction(
+        self, tx: dict[str, Any], query: TraceCorrelationQuery
+    ) -> dict[str, Any]:
+        outputs = tx.get("outputs") if isinstance(tx.get("outputs"), dict) else {}
+        raw_ag = outputs.get("agent_result")
+        agent_res = raw_ag if isinstance(raw_ag, dict) else {}
+        msg = agent_res.get("message") if isinstance(agent_res.get("message"), dict) else {}
+        trace_obj = msg.get("trace") if isinstance(msg.get("trace"), dict) else {}
+        raw_tools = trace_obj.get("tools_called")
+        tools_called = raw_tools if isinstance(raw_tools, list) else []
+        tool_names: list[str] = []
+        observations: list[dict[str, Any]] = []
+        for idx, t in enumerate(tools_called):
+            if isinstance(t, dict):
+                t_name = str(t.get("tool") or t.get("name") or f"tool_{idx + 1}")
+                tool_names.append(t_name)
+                observations.append(
+                    {
+                        "id": str(t.get("mock_trace_id") or f"tool-{idx + 1}"),
+                        "type": "SPAN",
+                        "name": t_name,
+                        "status": "ok" if t.get("ok", True) else "error",
+                        "metadata": {
+                            "path": t.get("path"),
+                            "http_status": t.get("status"),
+                            "duration_ms": t.get("duration_ms"),
+                            "request_args": t.get("request_args"),
+                        },
+                    }
+                )
+            elif isinstance(t, str) and t.strip():
+                tool_names.append(t.strip())
+                observations.append({"id": f"tool-{idx + 1}", "type": "SPAN", "name": t.strip()})
+
+        reply_text = msg.get("reply")
+        if not isinstance(reply_text, str):
+            chat_msg = outputs.get("message") if isinstance(outputs.get("message"), dict) else {}
+            reply_text = str(chat_msg.get("message") or "")
+
+        observations.append(
+            {
+                "id": f"gen-{tx.get('id', 'tx')}",
+                "type": "GENERATION",
+                "name": str(trace_obj.get("model") or tx.get("vertex_id") or "langflow-agent"),
+                "metadata": {
+                    "model": trace_obj.get("model"),
+                    "duration_ms": trace_obj.get("duration_ms"),
+                    "llm_skipped": trace_obj.get("llm_skipped"),
+                },
+            }
+        )
+
+        return {
+            "id": str(tx.get("id") or f"lf-tx-{query.session_id}-{query.turn_index}"),
+            "sessionId": query.session_id,
+            "timestamp": tx.get("timestamp"),
+            "output": {"response_text": reply_text},
+            "metadata": {
+                "run_id": query.run_id,
+                "case_execution_id": query.case_execution_id,
+                "turn_execution_id": query.turn_execution_id,
+                "turn_index": query.turn_index,
+                "flow": str(tx.get("vertex_id") or "langflow"),
+                "model": trace_obj.get("model"),
+                "duration_ms": trace_obj.get("duration_ms"),
+                "guardrail_in": trace_obj.get("guardrail_in"),
+                "guardrail_out": trace_obj.get("guardrail_out"),
+                "last_turn_tools": tool_names,
+                "tools_called": tools_called,
+                "trace_source": "langflow_monitor",
+            },
+            "observations": observations,
+            "raw_langflow_transaction": tx,
+        }
+
+    def _normalize_langflow_full_trace(
+        self, trace_detail: dict[str, Any], query: TraceCorrelationQuery
+    ) -> dict[str, Any]:
+        spans = trace_detail.get("spans") if isinstance(trace_detail.get("spans"), list) else []
+        tool_names: list[str] = []
+        tools_called: list[Any] = []
+        model_name: str | None = None
+        guardrail_in: Any = None
+        guardrail_out: Any = None
+        observations: list[dict[str, Any]] = []
+
+        for sp in spans:
+            if not isinstance(sp, dict):
+                continue
+            sp_name = str(sp.get("name") or sp.get("id") or "span")
+            sp_outs = sp.get("outputs") if isinstance(sp.get("outputs"), dict) else {}
+            observations.append(
+                {
+                    "id": str(sp.get("id") or sp_name),
+                    "type": str(sp.get("type") or "SPAN").upper(),
+                    "name": sp_name,
+                    "status": sp.get("status"),
+                    "latency_ms": sp.get("latencyMs"),
+                }
+            )
+            raw_ag = sp_outs.get("agent_result")
+            ag = raw_ag if isinstance(raw_ag, dict) else {}
+            ag_msg = ag.get("message") if isinstance(ag.get("message"), dict) else {}
+            ag_trace = ag_msg.get("trace") if isinstance(ag_msg.get("trace"), dict) else {}
+            if ag_trace:
+                if ag_trace.get("model"):
+                    model_name = str(ag_trace.get("model"))
+                if ag_trace.get("guardrail_in") is not None:
+                    guardrail_in = ag_trace.get("guardrail_in")
+                if ag_trace.get("guardrail_out") is not None:
+                    guardrail_out = ag_trace.get("guardrail_out")
+                raw_tools = ag_trace.get("tools_called")
+                if isinstance(raw_tools, list):
+                    for t in raw_tools:
+                        tools_called.append(t)
+                        if isinstance(t, dict):
+                            tn = str(t.get("tool") or t.get("name") or "").strip()
+                            if tn:
+                                tool_names.append(tn)
+                        elif isinstance(t, str) and t.strip():
+                            tool_names.append(t.strip())
+
+        out_obj = trace_detail.get("output") if isinstance(trace_detail.get("output"), dict) else {}
+        out_msg = out_obj.get("message") if isinstance(out_obj.get("message"), dict) else {}
+        out_data = out_msg.get("data") if isinstance(out_msg.get("data"), dict) else {}
+        reply_text = out_data.get("text") or out_msg.get("text") or ""
+
+        return {
+            "id": str(trace_detail.get("id") or f"lf-trace-{query.session_id}-{query.turn_index}"),
+            "name": trace_detail.get("name"),
+            "status": trace_detail.get("status"),
+            "sessionId": query.session_id,
+            "startTime": trace_detail.get("startTime"),
+            "endTime": trace_detail.get("endTime"),
+            "totalLatencyMs": trace_detail.get("totalLatencyMs"),
+            "totalTokens": trace_detail.get("totalTokens"),
+            "input": trace_detail.get("input"),
+            "output": {
+                **(out_obj if isinstance(out_obj, dict) else {}),
+                "response_text": str(reply_text),
+            },
+            "spans": spans,
+            "metadata": {
+                "run_id": query.run_id,
+                "case_execution_id": query.case_execution_id,
+                "turn_execution_id": query.turn_execution_id,
+                "turn_index": query.turn_index,
+                "flow": str(trace_detail.get("name") or "langflow"),
+                "model": model_name,
+                "duration_ms": trace_detail.get("totalLatencyMs"),
+                "guardrail_in": guardrail_in,
+                "guardrail_out": guardrail_out,
+                "last_turn_tools": tool_names,
+                "tools_called": tools_called,
+                "trace_source": "langflow_monitor_traces",
+            },
+            "observations": observations,
+        }
+
+    def fetch_trace(
+        self,
+        query: TraceCorrelationQuery,
+        *,
+        poll_attempt: int = 1,
+        turn_context: dict[str, Any] | None = None,
+    ) -> TraceFetchResult:
+        _ = turn_context
+        if not self.config.base_url:
+            return TraceFetchResult(
+                outcome="error",
+                provenance=f"live_{self.config.connector_type}",
+                error_code="TRACE_BASE_URL_REQUIRED",
+                error_message="base_url is required for live trace collection.",
+            )
+        base = self.config.base_url.rstrip("/")
+        try:
+            if self.config.connector_type == "langflow_monitor":
+                # 1) Prefer full Langflow Trace Tree API (/api/v1/monitor/traces + /{id})
+                matched_traces: list[dict[str, Any]] = []
+                traces_api_ok = False
+                for page_no in range(1, 11):
+                    t_params: dict[str, Any] = {"size": 100, "page": page_no}
+                    if self.config.project_key:
+                        t_params["flow_id"] = self.config.project_key
+                    t_resp = self._http_get(f"{base}/api/v1/monitor/traces", params=t_params)
+                    if t_resp.status_code != 200:
+                        break
+                    traces_api_ok = True
+                    t_body = t_resp.json()
+                    t_list = (
+                        t_body.get("traces")
+                        if isinstance(t_body, dict) and isinstance(t_body.get("traces"), list)
+                        else (t_body.get("items") if isinstance(t_body, dict) else [])
+                    )
+                    total_pages = int(t_body.get("pages") or 1) if isinstance(t_body, dict) else 1
+                    for tr in t_list or []:
+                        if isinstance(tr, dict) and tr.get("sessionId") == query.session_id:
+                            matched_traces.append(tr)
+                    if matched_traces or page_no >= total_pages or not t_list:
+                        break
+
+                if traces_api_ok and matched_traces:
+                    matched_traces.sort(key=lambda x: str(x.get("startTime") or ""))
+                    t_idx = min(max(0, query.turn_index - 1), len(matched_traces) - 1)
+                    chosen_tr = matched_traces[t_idx]
+                    tr_id = str(chosen_tr.get("id") or "")
+                    detail_obj = chosen_tr
+                    if tr_id:
+                        det_resp = self._http_get(f"{base}/api/v1/monitor/traces/{tr_id}")
+                        if det_resp.status_code == 200:
+                            det_json = det_resp.json()
+                            if isinstance(det_json, dict):
+                                detail_obj = det_json
+                    normalized_raw = self._normalize_langflow_full_trace(detail_obj, query)
+                    raw_bytes = json.dumps(normalized_raw, ensure_ascii=False).encode("utf-8")
+                    return TraceFetchResult(
+                        outcome="found",
+                        provenance="langflow_monitor_live",
+                        matched_trace_id=str(normalized_raw["id"]),
+                        raw_trace_bytes=raw_bytes,
+                        correlation_proof={
+                            "matched_by": "langflow_traces_session_id_and_turn_index",
+                            "session_id": query.session_id,
+                            "turn_index": query.turn_index,
+                            "span_count": len(normalized_raw.get("spans") or []),
+                            "user_id_inference_used": False,
+                        },
+                    )
+
+                # 2) Fallback to /api/v1/monitor/transactions
+                matched_agent: list[dict[str, Any]] = []
+                matched_any: list[dict[str, Any]] = []
+                total_scanned = 0
+                for page_no in range(1, 11):
+                    params: dict[str, Any] = {"size": 100, "page": page_no}
+                    if self.config.project_key:
+                        params["flow_id"] = self.config.project_key
+                    resp = self._http_get(f"{base}/api/v1/monitor/transactions", params=params)
+                    if resp.status_code >= 400:
+                        return TraceFetchResult(
+                            outcome="error",
+                            provenance="langflow_monitor_live",
+                            error_code=f"LANGFLOW_MONITOR_HTTP_{resp.status_code}",
+                            error_message=f"Langflow monitor returned HTTP {resp.status_code}.",
+                        )
+                    body = resp.json()
+                    if isinstance(body, dict):
+                        items = body.get("items") or []
+                        total_pages = int(body.get("pages") or 1)
+                    elif isinstance(body, list):
+                        items = body
+                        total_pages = 1
+                    else:
+                        items = []
+                        total_pages = 1
+                    total_scanned += len(items)
+                    for it in items:
+                        if not isinstance(it, dict):
+                            continue
+                        raw_in = it.get("inputs")
+                        in_sid = raw_in.get("session_id") if isinstance(raw_in, dict) else None
+                        outs = it.get("outputs") if isinstance(it.get("outputs"), dict) else {}
+                        raw_ag = outs.get("agent_result")
+                        ag = raw_ag if isinstance(raw_ag, dict) else {}
+                        ag_msg = ag.get("message") if isinstance(ag.get("message"), dict) else {}
+                        ag_trace = (
+                            ag_msg.get("trace") if isinstance(ag_msg.get("trace"), dict) else {}
+                        )
+                        ag_sid = ag_msg.get("session_id") or ag_trace.get("session_id")
+                        if ag_sid == query.session_id:
+                            matched_agent.append(it)
+                        elif in_sid == query.session_id:
+                            matched_any.append(it)
+                    if matched_agent or page_no >= total_pages or not items:
+                        break
+
+                candidates = matched_agent or matched_any
+                if not candidates:
+                    return TraceFetchResult(
+                        outcome="pending_retry"
+                        if poll_attempt < self.config.max_poll_attempts
+                        else "missing",
+                        provenance="langflow_monitor_live",
+                        correlation_proof={
+                            "matched_by": None,
+                            "session_id": query.session_id,
+                            "candidates_scanned": total_scanned,
+                        },
+                    )
+                candidates.sort(key=lambda x: str(x.get("timestamp") or ""))
+                idx = min(max(0, query.turn_index - 1), len(candidates) - 1)
+                chosen = candidates[idx]
+                normalized_raw = self._normalize_langflow_transaction(chosen, query)
+                raw_bytes = json.dumps(normalized_raw, ensure_ascii=False).encode("utf-8")
+                return TraceFetchResult(
+                    outcome="found",
+                    provenance="langflow_monitor_live",
+                    matched_trace_id=str(normalized_raw["id"]),
+                    raw_trace_bytes=raw_bytes,
+                    correlation_proof={
+                        "matched_by": "langflow_session_id_and_turn_index",
+                        "session_id": query.session_id,
+                        "turn_index": query.turn_index,
+                        "matched_transactions_in_session": len(candidates),
+                        "user_id_inference_used": False,
+                    },
+                )
+
+            if self.config.connector_type == "langfuse_live":
+                if query.trace_ref_id:
+                    resp = self._http_get(f"{base}/api/public/traces/{query.trace_ref_id}")
+                    if resp.status_code == 200:
+                        obj = resp.json()
+                        raw_bytes = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+                        return TraceFetchResult(
+                            outcome="found",
+                            provenance="langfuse_live",
+                            matched_trace_id=str(obj.get("id") or query.trace_ref_id),
+                            raw_trace_bytes=raw_bytes,
+                            correlation_proof={
+                                "matched_by": "explicit_trace_id",
+                                "user_id_inference_used": False,
+                            },
+                        )
+                resp = self._http_get(
+                    f"{base}/api/public/traces",
+                    params={"sessionId": query.session_id, "limit": 20},
+                )
+                if resp.status_code >= 400:
+                    return TraceFetchResult(
+                        outcome="error",
+                        provenance="langfuse_live",
+                        error_code=f"LANGFUSE_HTTP_{resp.status_code}",
+                        error_message=f"Langfuse returned HTTP {resp.status_code}.",
+                    )
+                body = resp.json()
+                data_list = body.get("data") if isinstance(body, dict) else []
+                if not isinstance(data_list, list) or not data_list:
+                    return TraceFetchResult(
+                        outcome="pending_retry"
+                        if poll_attempt < self.config.max_poll_attempts
+                        else "missing",
+                        provenance="langfuse_live",
+                        correlation_proof={"matched_by": None, "session_id": query.session_id},
+                    )
+                data_list.sort(key=lambda x: str(x.get("timestamp") or ""))
+                idx = min(max(0, query.turn_index - 1), len(data_list) - 1)
+                chosen = data_list[idx]
+                raw_bytes = json.dumps(chosen, ensure_ascii=False).encode("utf-8")
+                fallback_id = f"lf-{query.session_id}-{query.turn_index}"
+                return TraceFetchResult(
+                    outcome="found",
+                    provenance="langfuse_live",
+                    matched_trace_id=str(chosen.get("id") or fallback_id),
+                    raw_trace_bytes=raw_bytes,
+                    correlation_proof={
+                        "matched_by": "langfuse_session_id_and_turn_index",
+                        "session_id": query.session_id,
+                        "user_id_inference_used": False,
+                    },
+                )
+
+            # generic_json_http
+            resp = self._http_get(
+                base,
+                params={
+                    "session_id": query.session_id,
+                    "turn_index": query.turn_index,
+                    **({"trace_id": query.trace_ref_id} if query.trace_ref_id else {}),
+                },
+            )
+            if resp.status_code == 404:
+                return TraceFetchResult(
+                    outcome="pending_retry"
+                    if poll_attempt < self.config.max_poll_attempts
+                    else "missing",
+                    provenance="generic_json_http_live",
+                )
+            if resp.status_code >= 400:
+                return TraceFetchResult(
+                    outcome="error",
+                    provenance="generic_json_http_live",
+                    error_code=f"TRACE_HTTP_{resp.status_code}",
+                    error_message=f"Generic trace endpoint returned HTTP {resp.status_code}.",
+                )
+            obj = resp.json()
+            raw_bytes = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            default_tid = query.trace_ref_id or f"tr-{query.turn_index}"
+            tid = (
+                str(obj.get("id") or obj.get("trace_id") or default_tid)
+                if isinstance(obj, dict)
+                else default_tid
+            )
+            return TraceFetchResult(
+                outcome="found",
+                provenance="generic_json_http_live",
+                matched_trace_id=tid,
+                raw_trace_bytes=raw_bytes,
+                correlation_proof={
+                    "matched_by": "generic_http_query",
+                    "session_id": query.session_id,
+                    "user_id_inference_used": False,
+                },
+            )
+        except NetworkPolicyError as exc:
+            return TraceFetchResult(
+                outcome="error",
+                provenance=f"live_{self.config.connector_type}",
+                error_code="NETWORK_POLICY_BLOCKED",
+                error_message=str(exc),
+            )
+        except Exception as exc:  # noqa: BLE001
+            return TraceFetchResult(
+                outcome="error",
+                provenance=f"live_{self.config.connector_type}",
+                error_code="TRACE_FETCH_ERROR",
+                error_message=str(exc)[:300],
+            )
+
+
 def build_trace_connector(
     config: TraceConnectorConfig | None,
     *,
     policy: NetworkPolicy | None = None,
     http_client: httpx.Client | None = None,
+    secret_plaintext: str | None = None,
 ) -> TraceConnector:
     if config is None or config.connector_type == "none":
         return NoTraceConnector()
+    if config.connector_type in LIVE_TRACE_CONNECTOR_TYPES:
+        return LiveTraceConnector(
+            config,
+            policy=policy,
+            http_client=http_client,
+            secret_plaintext=secret_plaintext,
+        )
     return MockLangfuseTraceConnector(config, policy=policy, http_client=http_client)
 
 

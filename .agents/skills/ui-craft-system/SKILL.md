@@ -119,3 +119,55 @@ Every addition must live in the kit folder, use existing `--ve-*` tokens, follow
 - Installing a new UI dependency.
  
 At the end, list each addition and why existing pieces did not fit.
+
+## 10. Typography
+ 
+- Only two families, taken from the project tokens: the UI sans (`Inter`) and one mono. Never add a font or set `font-family` in a component. Both must render Vietnamese diacritics.
+- Mono is only for IDs, hashes, code, and numeric data.
+- Use the existing type scale and text components: no arbitrary sizes such as `text-[13.5px]`. Weights: 400, 500, 600.
+ 
+## 11. i18n (Vietnamese / English)
+ 
+- No hardcoded user-facing text, including placeholders, tooltips, toasts, empty states, errors, and `aria-label`. Use translation keys and add both `vi` and `en` in the same change.
+- Vietnamese screens are written in natural Vietnamese. Common UI words are always translated (Save -> Lưu, Cancel -> Hủy, Settings -> Cài đặt, Search -> Tìm kiếm, Status -> Trạng thái).
+- Keep in English only: product and brand names, code identifiers, verdict codes (`PASS`, `FAIL`...), and established terms in the glossary below.
+- Glossary (keep as is): Chatbot, Agent, RAG, Workflow, LLM, Judge, Prompt, API, Token.
+- If unsure about another term, reuse the wording already in the locale files. If there is none, ask, then add it to the glossary.
+ 
+## 12. Capitalization
+ 
+- Sentence case everywhere, in both languages: headings, buttons, tabs, menus, table headers, labels. Write "Đây là ví dụ", not "Đây Là Ví Dụ"; "Create test run", not "Create Test Run".
+- Capitals only for the first word, proper names, and acronyms.
+- Do not use CSS `capitalize`, or `uppercase` on prose and labels. Verdict codes stay uppercase.
+ 
+Before finishing, view changed screens in both languages and check for missing keys, stray English, Title Case, and clipped Vietnamese text.
+
+## 13. UI Fix & Redesign Execution Workflow
+
+Follow this end-to-end procedure whenever the user asks to fix, redesign, or polish an existing UI view, drawer, modal, or panel:
+
+1. **Audit before guessing (Code + Container + Tokens + Data Contract):**
+   - Read the target component, its parent UI Kit container (`Drawer`, `ModalDialog`, etc.), `frontend/src/index.css` (`--ve-*` tokens), and the backend payload/schema that feeds it.
+   - Check for silent defects: non-existent CSS variables, dropped nested data (e.g. recursive `children` or alternate keys), fake empty JSON (`{}` instead of an explicit empty state), hidden error banners behind open overlays, and hardcoded strings.
+   - If the request is broad or ambiguous (e.g. "fix this drawer"), summarize the concrete issues spotted and ask a concise multiple-choice clarification before editing.
+
+2. **Visual reference research (Mobbin MCP):**
+   - For layout restructures or redesigns, read Mobbin `best-practices` and `search`, call `search_screens`, and **inspect the returned preview images** (`read_file`) rather than relying on metadata.
+   - Extract 2–3 concrete layout/interaction patterns (e.g. split-pane scrolling, `1px` hairline dividers, metadata strips, duration bars) and cite the `mobbin_url` links.
+
+3. **Fix container layout at the root (Zero nested scrollbars / zero double borders):**
+   - Never stack `overflow-y-auto` inside `overflow-y-auto` or wrap bordered cards inside bordered panes.
+   - For split-pane drawers or modals, use an edge-to-edge full-height flex layout (`min-h-0 flex-1 overflow-hidden p-0` on the container body) so each pane scrolls independently.
+   - Ensure overlay headers use `shrink-0` and `min-w-0 truncate` so long IDs never push the close button off-screen.
+   - When a UI Kit container lacks a needed optional prop (e.g. `bodyClassName`, `closeLabel`), extend it in a backward-compatible way and update `/dev/ui-kit`.
+
+4. **Verify icons, tokens, i18n, and states:**
+   - Verify every icon export exists in `lucide-react` and render via `<UiIcon>`.
+   - Verify every `--ve-*` CSS variable exists in `frontend/src/index.css`.
+   - Put all visible copy, placeholders, empty states, and `aria-label` attributes into `frontend/src/i18n/messages.ts` (`vi` and `en`, sentence case).
+   - Cover empty, loading, error (including inline action errors inside drawers/modals), and long-content states.
+
+5. **Pre-handoff verification:**
+   - Run `typecheck`, `lint`, and frontend unit tests (`vitest run`) and confirm all pass before replying.
+
+ 

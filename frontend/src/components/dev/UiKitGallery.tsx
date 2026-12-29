@@ -18,6 +18,7 @@ import {
   Select,
   SelectMenu,
   SemanticBadge,
+  StepIndicator,
   Textarea,
   Tooltip,
   UiIcon,
@@ -143,27 +144,58 @@ export function UiKitGallery() {
                 Inter Variable — Tiêu đề tiếng Việt sắc nét (Đánh giá AI)
               </p>
               <p className="text-xs text-[var(--ve-text-secondary)]">
-                Body text with Balanced-Compact density (36–40px rows) and tabular numerals:{" "}
-                <span className="font-mono tabular-nums">99.42% · 1,000 cases · 142ms</span>
+                Thống nhất 1 font chữ duy nhất (Inter Variable) với số liệu thẳng hàng tabular-nums:{" "}
+                <span className="tabular-nums">99.42% · 1,000 cases · 142ms</span>
               </p>
-              <p className="font-mono text-xs text-[var(--ve-text-muted)]">
-                IBM Plex Mono: sha256:9f86d081884c · corr_a1b2c3d4 · deepseek-chat
-              </p>
-              <div className="pt-1">
-                <span className="mb-1 block text-[11px] font-medium text-[var(--ve-text-muted)]">
-                  Custom Popover SelectMenu (no native OS dropdown)
+              <div className="space-y-2 pt-1">
+                <span className="block text-[11px] font-medium text-[var(--ve-text-muted)]">
+                  Portal SelectMenu — biến thể Pill (chấm màu), Rich (mô tả + badge) & Searchable
                 </span>
-                <SelectMenu
-                  ariaLabel="Sample environment"
-                  value={selectedEnv}
-                  onChange={setSelectedEnv}
-                  className="w-52"
-                  options={[
-                    { value: "test", label: "Test Environment" },
-                    { value: "staging", label: "Staging Environment" },
-                    { value: "production", label: "Production (Explicit Opt-in)" },
-                  ]}
-                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <SelectMenu
+                    ariaLabel="Sample environment"
+                    variant="pill"
+                    value={selectedEnv}
+                    onChange={setSelectedEnv}
+                    className="w-48"
+                    options={[
+                      { value: "test", label: "Môi trường Test", dotTone: "pass" },
+                      { value: "staging", label: "Môi trường Staging", dotTone: "uncertain" },
+                      { value: "production", label: "Production", dotTone: "blocked" },
+                    ]}
+                  />
+                  <SelectMenu
+                    ariaLabel="Sample rich searchable select"
+                    variant="rich"
+                    searchable
+                    value={selectedEnv}
+                    onChange={setSelectedEnv}
+                    className="w-60"
+                    options={[
+                      {
+                        value: "test",
+                        label: "Theo quy tắc",
+                        description: "Chấm nhanh bằng biểu thức và đối chiếu chuẩn",
+                        badge: "Nhanh",
+                        badgeTone: "pass",
+                      },
+                      {
+                        value: "staging",
+                        label: "Kết hợp quy tắc và AI",
+                        description: "Kiểm tra điều kiện cứng rồi dùng LLM Judge",
+                        badge: "Khuyên dùng",
+                        badgeTone: "running",
+                      },
+                      {
+                        value: "production",
+                        label: "AI chấm điểm",
+                        description: "Đánh giá ngữ nghĩa theo kỳ vọng",
+                        badge: "Live",
+                        badgeTone: "uncertain",
+                      },
+                    ]}
+                  />
+                </div>
               </div>
             </div>
             <div className="space-y-3">
@@ -326,6 +358,35 @@ export function UiKitGallery() {
           </Card>
         </div>
 
+        {/* Step Indicator / Progress Steps */}
+        <Card className="space-y-4 p-4">
+          <p className="text-xs font-semibold">StepIndicator (Progress Steps · vertical & horizontal)</p>
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
+            <StepIndicator
+              orientation="vertical"
+              showProgressBar
+              progressLabel="Bước 2 / 4"
+              steps={[
+                { id: 1, title: "Chọn chatbot", summary: "FoodGo Langflow · v1", status: "completed" },
+                { id: 2, title: "Bộ dữ liệu", description: "Chọn hoặc tải workbook", status: "current" },
+                { id: 3, title: "Cách chấm điểm", description: "Hoàn thành bước 2 trước", status: "locked" },
+                { id: 4, title: "Rà soát và chạy", description: "Hoàn thành bước 3 trước", status: "locked" },
+              ]}
+            />
+            <StepIndicator
+              orientation="horizontal"
+              showProgressBar
+              progressLabel="Bước 2 / 4"
+              steps={[
+                { id: 1, title: "Chọn chatbot", summary: "FoodGo · v1", status: "completed" },
+                { id: 2, title: "Bộ dữ liệu", description: "Đang thiết lập", status: "current" },
+                { id: 3, title: "Cách chấm điểm", status: "locked" },
+                { id: 4, title: "Rà soát và chạy", status: "locked" },
+              ]}
+            />
+          </div>
+        </Card>
+
         {/* Shared TanStack Table v8 DataTable */}
         <div className="space-y-2">
           <div className="flex items-center justify-between">
@@ -387,10 +448,11 @@ export function UiKitGallery() {
         open={drawerOpen}
         onOpenChange={setDrawerOpen}
         title="Synthetic Inspection Drawer"
-        description="Slide-over drawer pattern ready for trace & verdict details."
+        description="Slide-over drawer pattern ready for trace & verdict details (supports custom bodyClassName for split-pane layouts)."
+        bodyClassName="p-5"
       >
         <p className="text-xs text-[var(--ve-text-secondary)]">
-          Synthetic drawer content — preserves focus management and Escape key close.
+          Synthetic drawer content — preserves focus management, header truncation, and Escape key close.
         </p>
       </Drawer>
     </main>

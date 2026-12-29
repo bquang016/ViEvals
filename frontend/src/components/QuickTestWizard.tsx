@@ -1,14 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowLeft,
+  ArrowRight,
   CheckCircle2,
-  Database,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
+  ListChecks,
   Play,
   Plus,
   RefreshCw,
   Scale,
   ShieldCheck,
-  Target,
+  SlidersHorizontal,
+  Sparkles,
   Upload,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -29,8 +34,10 @@ import {
   Input,
   Select,
   SemanticBadge,
+  StepIndicator,
   Textarea,
   useToast,
+  type StepItem,
 } from "./ui";
 
 type EvalModeChoice = "deterministic" | "ai" | "hybrid";
@@ -191,11 +198,13 @@ export function QuickTestWizard() {
   const [selectedProviderId, setSelectedProviderId] = useState("");
   const [selectedModelId, setSelectedModelId] = useState("");
   const [maxJudgeRequests, setMaxJudgeRequests] = useState("");
+  const [showEvalAdvanced, setShowEvalAdvanced] = useState(false);
 
   // Step 4: Run config, preflight & live execution/evaluation lifecycle
   const [runName, setRunName] = useState("");
   const [runMode] = useState<"live">("live");
   const [maxRunRequests, setMaxRunRequests] = useState("");
+  const [showRunAdvanced, setShowRunAdvanced] = useState(false);
   const [manualFixtureAck, setManualFixtureAck] = useState(false);
   const [preflightPreview, setPreflightPreview] = useState<RunPreflightResponse | null>(null);
   const [activeRun, setActiveRun] = useState<ActiveWizardRunSession | null>(null);
@@ -331,11 +340,21 @@ export function QuickTestWizard() {
 
   const selectedProvider = enabledProviders.find((p) => p.id === selectedProviderId);
 
+  const selectedAllowlistEntry = (allowlistQuery.data ?? []).find(
+    (a) => a.provider_profile_id === selectedProviderId,
+  );
+
   const eligibleModels = useMemo(() => {
     const models = providerCatalogQuery.data?.models ?? [];
     if (providerCatalogQuery.data?.is_stale) return [];
-    return models.filter((m) => m.judge_eligible).map((m) => m.model_id);
-  }, [providerCatalogQuery.data]);
+    const rawEligible = models.filter((m) => m.judge_eligible).map((m) => m.model_id);
+    const allowedIds = selectedAllowlistEntry?.allowed_model_ids;
+    if (Array.isArray(allowedIds) && allowedIds.length > 0) {
+      const allowedSet = new Set(allowedIds);
+      return rawEligible.filter((id) => allowedSet.has(id));
+    }
+    return rawEligible;
+  }, [providerCatalogQuery.data, selectedAllowlistEntry]);
 
   const effectiveJudgeModelId = useMemo(() => {
     if (selectedModelId && eligibleModels.includes(selectedModelId)) return selectedModelId;
@@ -1013,12 +1032,110 @@ export function QuickTestWizard() {
     );
   }
 
-  const stepsMeta = [
-    { id: 1 as const, label: isVi ? "1. Chọn chatbot" : "1. Select chatbot", icon: Target },
-    { id: 2 as const, label: isVi ? "2. Bộ dữ liệu" : "2. Dataset", icon: Database },
-    { id: 3 as const, label: isVi ? "3. Cách chấm điểm" : "3. Evaluation", icon: Scale },
-    { id: 4 as const, label: isVi ? "4. Rà soát và chạy" : "4. Review and run", icon: Play },
+  const selectedTargetObj = (targetsQuery.data ?? []).find((x) => x.id === selectedTargetId);
+  const selectedTargetVerObj = (targetVersionsQuery.data ?? []).find(
+    (v) => v.id === effectiveTargetVersionId,
+  );
+  const selectedDatasetObj = (datasetsQuery.data ?? []).find((x) => x.id === selectedDatasetId);
+  const selectedDatasetVerObj = publishedDatasetVersions.find(
+    (v) => v.id === effectiveDatasetVersionId,
+  );
+
+  // Strict sequential completion gates: finish step N before unlocking step N+1
+  const step1Done = Boolean(effectiveTargetVersionId);
+  const step2Done = step1Done && Boolean(effectiveDatasetVersionId);
+  const step3Done =
+    step2Done &&
+    (evalMode === "deterministic" || (Boolean(selectedProviderId) && Boolean(effectiveJudgeModelId)));
+
+  const canEnterStep = (targetStep: 1 | 2 | 3 | 4): boolean => {
+    if (targetStep === 1) return true;
+    if (targetStep === 2) return step1Done;
+    if (targetStep === 3) return step2Done;
+    return step3Done;
+  };
+
+  const resolveStepStatus = (id: 1 | 2 | 3 | 4): StepItem["status"] => {
+    if (step === id) return "current";
+    if (!canEnterStep(id)) return "locked";
+    if (id === 1 && step1Done) return "completed";
+    if (id === 2 && step2Done) return "completed";
+    if (id === 3 && step3Done && step > 3) return "completed";
+    return "upcoming";
+  };
+
+  const evalModeSummary =
+    evalMode === "deterministic"
+      ? t.evalModeDeterministic
+      : evalMode === "ai"
+        ? `${t.evalModeAi}${effectiveJudgeModelId ? ` · ${effectiveJudgeModelId}` : ""}`
+        : `${t.evalModeHybrid}${effectiveJudgeModelId ? ` · ${effectiveJudgeModelId}` : ""}`;
+
+  const wizardSteps: StepItem[] = [
+    {
+      id: 1,
+      testId: "wizard-step-1",
+      title: isVi ? "Chọn chatbot" : "Select chatbot",
+      description: isVi ? "Chọn hoặc tạo nhanh chatbot" : "Pick or create a chatbot",
+      summary:
+        step1Done && selectedTargetObj
+          ? `${selectedTargetObj.name}${selectedTargetVerObj ? ` · v${selectedTargetVerObj.version_number}` : ""}`
+          : undefined,
+      status: resolveStepStatus(1),
+    },
+    {
+      id: 2,
+      testId: "wizard-step-2",
+      title: isVi ? "Bộ dữ liệu" : "Dataset",
+      description: step1Done
+        ? isVi
+          ? "Chọn bản xuất bản hoặc tải Excel"
+          : "Pick published dataset or upload"
+        : isVi
+          ? "Hoàn thành bước 1 trước"
+          : "Complete step 1 first",
+      summary:
+        step2Done && selectedDatasetObj
+          ? `${selectedDatasetObj.name}${selectedDatasetVerObj ? ` · v${selectedDatasetVerObj.version_number}` : ""}`
+          : undefined,
+      status: resolveStepStatus(2),
+    },
+    {
+      id: 3,
+      testId: "wizard-step-3",
+      title: isVi ? "Cách chấm điểm" : "Evaluation",
+      description: step2Done
+        ? isVi
+          ? "Quy tắc tự động hoặc AI giám khảo"
+          : "Rules or AI judge"
+        : isVi
+          ? "Hoàn thành bước 2 trước"
+          : "Complete step 2 first",
+      summary: step > 3 || (step === 3 && step3Done) ? evalModeSummary : undefined,
+      status: resolveStepStatus(3),
+    },
+    {
+      id: 4,
+      testId: "wizard-step-4",
+      title: isVi ? "Rà soát và chạy" : "Review and run",
+      description: step3Done
+        ? isVi
+          ? "Kiểm tra và bắt đầu chạy"
+          : "Review and start run"
+        : isVi
+          ? "Hoàn thành bước 3 trước"
+          : "Complete step 3 first",
+      summary: activeRun ? activeRun.runName : undefined,
+      status: resolveStepStatus(4),
+    },
   ];
+
+  const handleStepSelect = (nextId: string | number) => {
+    const num = Number(nextId) as 1 | 2 | 3 | 4;
+    if (canEnterStep(num)) {
+      setStep(num);
+    }
+  };
 
   const activeRunDetail = activeRunDetailQuery.data;
   const activeRunTerminal = Boolean(
@@ -1031,43 +1148,51 @@ export function QuickTestWizard() {
 
       <ErrorBanner message={errorMsg} />
 
-      {/* Stepper bar */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {stepsMeta.map(({ id, label, icon: Icon }) => {
-          const active = step === id;
-          const completed = step > id;
-          return (
-            <button
-              key={id}
-              type="button"
-              data-testid={`wizard-step-${id}`}
-              onClick={() => setStep(id)}
-              className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
-                active
-                  ? "border-[var(--ve-text-primary)] bg-[var(--ve-bg-muted)] font-semibold text-[var(--ve-text-primary)]"
-                  : "border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] text-[var(--ve-text-secondary)] hover:bg-[var(--ve-bg-subtle)]"
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate">{label}</span>
-              {completed && (
-                <CheckCircle2
-                  className="ml-auto h-3.5 w-3.5 shrink-0 text-[var(--ve-success-text)]"
-                  aria-hidden="true"
-                />
-              )}
-            </button>
-          );
-        })}
+      {/* Mobile / tablet horizontal progress steps */}
+      <div className="lg:hidden">
+        <Card className="p-3.5">
+          <StepIndicator
+            orientation="horizontal"
+            showProgressBar
+            progressLabel={isVi ? `Bước ${step} / 4` : `Step ${step} of 4`}
+            steps={wizardSteps}
+            onStepClick={handleStepSelect}
+          />
+        </Card>
       </div>
 
+      {/* Desktop 2-column layout: Left vertical StepIndicator + Right focused step form */}
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[272px_minmax(0,1fr)]">
+        <Card className="hidden p-4 lg:sticky lg:top-4 lg:block">
+          <StepIndicator
+            orientation="vertical"
+            showProgressBar
+            progressLabel={isVi ? `Bước ${step} / 4` : `Step ${step} of 4`}
+            steps={wizardSteps}
+            onStepClick={handleStepSelect}
+          />
+        </Card>
+
+        <div className="min-w-0 space-y-4">
       {/* Step 1: Select or Quick-Create Chatbot / Target */}
       {step === 1 && (
-        <Card className="space-y-4 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold">
-              {isVi ? "Bước 1: Chọn chatbot cần kiểm thử" : "Step 1: Select chatbot to test"}
-            </h2>
+        <Card className="space-y-4 p-5">
+          <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--ve-border-subtle)] pb-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <SemanticBadge tone="neutral" variant="soft">
+                  {isVi ? "Bước 1 / 4" : "Step 1 / 4"}
+                </SemanticBadge>
+                <h2 className="text-sm font-semibold text-[var(--ve-text-primary)]">
+                  {isVi ? "Chọn chatbot cần kiểm thử" : "Select chatbot to test"}
+                </h2>
+              </div>
+              <p className="mt-1 text-xs text-[var(--ve-text-muted)]">
+                {isVi
+                  ? "Chọn chatbot và phiên bản đã cấu hình, hoặc tạo nhanh ngay bên dưới để chuyển sang bước 2."
+                  : "Select a configured chatbot and version, or quick-create one to unlock step 2."}
+              </p>
+            </div>
             <div className="flex items-center gap-2">
               <Button
                 size="sm"
@@ -1182,14 +1307,16 @@ export function QuickTestWizard() {
               </Select>
             </FormField>
           </div>
-          <div className="flex justify-end">
+          <div className="flex items-center justify-end border-t border-[var(--ve-border-subtle)] pt-3">
             <Button
               size="sm"
+              variant="primary"
               data-testid="wiz-next-step-2"
-              disabled={!effectiveTargetVersionId}
+              disabled={!step1Done}
               onClick={() => setStep(2)}
             >
               {isVi ? "Tiếp theo: Chọn bộ dữ liệu" : "Next: Select dataset"}
+              <ArrowRight className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
             </Button>
           </div>
         </Card>
@@ -1197,13 +1324,25 @@ export function QuickTestWizard() {
 
       {/* Step 2: Select Published Dataset OR Upload & Publish Excel Inline */}
       {step === 2 && (
-        <Card className="space-y-4 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold">
-              {isVi
-                ? "Bước 2: Chọn hoặc tải workbook Excel (đã Publish)"
-                : "Step 2: Select or upload Excel workbook"}
-            </h2>
+        <Card className="space-y-4 p-5">
+          <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--ve-border-subtle)] pb-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <SemanticBadge tone="neutral" variant="soft">
+                  {isVi ? "Bước 2 / 4" : "Step 2 / 4"}
+                </SemanticBadge>
+                <h2 className="text-sm font-semibold text-[var(--ve-text-primary)]">
+                  {isVi
+                    ? "Chọn hoặc tải bộ dữ liệu kiểm thử"
+                    : "Select or upload test dataset"}
+                </h2>
+              </div>
+              <p className="mt-1 text-xs text-[var(--ve-text-muted)]">
+                {isVi
+                  ? "Chọn phiên bản bộ dữ liệu đã xuất bản hoặc tải trực tiếp tệp Excel (.xlsx) để mở khóa bước 3."
+                  : "Pick a published dataset version or upload an Excel (.xlsx) workbook to unlock step 3."}
+              </p>
+            </div>
             <Button size="sm" variant="ghost" onClick={() => setActiveSection("datasets")}>
               {isVi ? "Mở mục Datasets đầy đủ" : "Open full Datasets"}
             </Button>
@@ -1343,17 +1482,20 @@ export function QuickTestWizard() {
             )}
           </div>
 
-          <div className="flex justify-between">
+          <div className="flex items-center justify-between border-t border-[var(--ve-border-subtle)] pt-3">
             <Button size="sm" variant="secondary" onClick={() => setStep(1)}>
+              <ArrowLeft className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
               {isVi ? "Quay lại" : "Back"}
             </Button>
             <Button
               size="sm"
+              variant="primary"
               data-testid="wiz-next-step-3"
-              disabled={!effectiveDatasetVersionId}
+              disabled={!step2Done}
               onClick={() => setStep(3)}
             >
               {isVi ? "Tiếp theo: Cách chấm điểm" : "Next: Evaluation"}
+              <ArrowRight className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
             </Button>
           </div>
         </Card>
@@ -1361,20 +1503,33 @@ export function QuickTestWizard() {
 
       {/* Step 3: No-code Evaluation Mode (H02 & H03) */}
       {step === 3 && (
-        <Card className="space-y-4 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold">
-              {isVi ? "Bước 3: Chọn cách chấm điểm tự động" : "Step 3: Choose evaluation mode"}
-            </h2>
+        <Card className="space-y-4 p-5">
+          <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--ve-border-subtle)] pb-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <SemanticBadge tone="neutral" variant="soft">
+                  {isVi ? "Bước 3 / 4" : "Step 3 / 4"}
+                </SemanticBadge>
+                <h2 className="text-sm font-semibold text-[var(--ve-text-primary)]">
+                  {isVi ? "Chọn cách chấm điểm tự động" : "Choose evaluation mode"}
+                </h2>
+              </div>
+              <p className="mt-1 text-xs text-[var(--ve-text-muted)]">
+                {isVi
+                  ? "Chọn phương thức chấm điểm phù hợp. Nếu bật AI giám khảo, hãy chọn nhà cung cấp và mô hình trước khi sang bước 4."
+                  : "Pick an evaluation mode. If AI judge is enabled, select a provider and model to unlock step 4."}
+              </p>
+            </div>
             <Button size="sm" variant="ghost" onClick={() => setActiveSection("providers")}>
               {isVi ? "Quản lý Shared Providers" : "Manage providers"}
             </Button>
           </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             {(
               [
                 {
                   id: "deterministic",
+                  icon: ListChecks,
                   title: t.evalModeDeterministic,
                   desc: isVi
                     ? "Chấm theo quy tắc tất định (tắt AI Judge)."
@@ -1382,59 +1537,60 @@ export function QuickTestWizard() {
                 },
                 {
                   id: "ai",
+                  icon: Sparkles,
                   title: t.evalModeAi,
                   desc: isVi
-                    ? "Dùng LLM Judge so sánh phản hồi với expected_behavior."
-                    : "Use LLM judge against expected_behavior.",
+                    ? "Dùng AI giám khảo so sánh phản hồi với kỳ vọng."
+                    : "Use AI judge against expected behavior.",
                 },
                 {
                   id: "hybrid",
+                  icon: Scale,
                   title: t.evalModeHybrid,
                   desc: isVi
                     ? "Chạy quy tắc bắt buộc trước, kết hợp AI chấm ngữ nghĩa."
                     : "Run mandatory rules first, combined with semantic AI judge.",
                 },
               ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                data-testid={`wizard-eval-${opt.id}`}
-                onClick={() => setEvalMode(opt.id)}
-                className={`cursor-pointer rounded-lg border p-3 text-left transition-colors ${
-                  evalMode === opt.id
-                    ? "border-[var(--ve-text-primary)] bg-[var(--ve-bg-muted)]"
-                    : "border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] hover:bg-[var(--ve-bg-subtle)]"
-                }`}
-              >
-                <div className="text-xs font-semibold text-[var(--ve-text-primary)]">
-                  {opt.title}
-                </div>
-                <p className="mt-1 text-[11px] text-[var(--ve-text-muted)]">{opt.desc}</p>
-              </button>
-            ))}
+            ).map((opt) => {
+              const ModeIcon = opt.icon;
+              const isSelected = evalMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`wizard-eval-${opt.id}`}
+                  onClick={() => setEvalMode(opt.id)}
+                  className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left transition-colors ${
+                    isSelected
+                      ? "border-[var(--ve-text-primary)] bg-[var(--ve-bg-muted)]/70 ring-1 ring-[var(--ve-text-primary)]"
+                      : "border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] hover:border-[var(--ve-border-strong)] hover:bg-[var(--ve-bg-subtle)]"
+                  }`}
+                >
+                  <ModeIcon
+                    strokeWidth={1.75}
+                    className={`mt-0.5 h-4 w-4 shrink-0 ${
+                      isSelected ? "text-[var(--ve-text-primary)]" : "text-[var(--ve-text-muted)]"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[var(--ve-text-primary)]">
+                      {opt.title}
+                    </div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-[var(--ve-text-muted)]">
+                      {opt.desc}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
           </div>
 
           {(evalMode === "ai" || evalMode === "hybrid") && (
-            <div className="space-y-3 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-3">
-              <FormField
-                label={
-                  isVi
-                    ? "Tiêu chí chấm điểm"
-                    : "Evaluation rubric"
-                }
-                htmlFor="wiz-rubric"
-              >
-                <Textarea
-                  id="wiz-rubric"
-                  data-testid="wiz-rubric-input"
-                  rows={2}
-                  value={rubricText}
-                  onChange={(e) => setRubricText(e.target.value)}
-                />
-              </FormField>
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                <FormField label={isVi ? "Provider chấm điểm" : "Judge provider"} htmlFor="wiz-prov">
+            <div className="space-y-3 rounded-xl border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-3.5">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <FormField label={isVi ? "Nhà cung cấp AI" : "Judge provider"} htmlFor="wiz-prov">
                   <Select
                     id="wiz-prov"
                     data-testid="wiz-provider-select"
@@ -1446,7 +1602,7 @@ export function QuickTestWizard() {
                     }}
                   >
                     <option value="">
-                      {isVi ? "-- Chọn provider --" : "-- Select provider --"}
+                      {isVi ? "-- Chọn nhà cung cấp --" : "-- Select provider --"}
                     </option>
                     {enabledProviders.map((p) => (
                       <option key={p.id} value={p.id}>
@@ -1457,7 +1613,7 @@ export function QuickTestWizard() {
                 </FormField>
 
                 <FormField
-                  label={isVi ? "Model đã khám phá (chọn từ danh sách)" : "Discovered model"}
+                  label={isVi ? "Mô hình chấm điểm" : "Discovered model"}
                   htmlFor="wiz-model"
                 >
                   <div className="flex items-center gap-1.5">
@@ -1473,10 +1629,10 @@ export function QuickTestWizard() {
                         <option value="">
                           {selectedProviderId
                             ? isVi
-                              ? "Chưa có model judge_eligible"
+                              ? "Chưa có mô hình phù hợp"
                               : "No eligible models"
                             : isVi
-                              ? "Chọn provider trước"
+                              ? "Chọn nhà cung cấp trước"
                               : "Select provider first"}
                         </option>
                       ) : (
@@ -1501,43 +1657,113 @@ export function QuickTestWizard() {
                     )}
                   </div>
                 </FormField>
-
-                <FormField
-                  label={
-                    isVi
-                      ? "Giới hạn lượt gọi AI Judge (tùy chọn)"
-                      : "Max AI judge requests (optional)"
-                  }
-                  htmlFor="wiz-jmax"
-                >
-                  <Input
-                    id="wiz-jmax"
-                    data-testid="wiz-max-judge-requests"
-                    type="number"
-                    mono
-                    min={1}
-                    max={500}
-                    placeholder={t.qcJudgeAutoLimit}
-                    value={maxJudgeRequests}
-                    onChange={(e) => setMaxJudgeRequests(e.target.value)}
-                  />
-                </FormField>
               </div>
 
+              <FormField
+                label={isVi ? "Tiêu chí chấm điểm" : "Evaluation rubric"}
+                htmlFor="wiz-rubric"
+              >
+                <Textarea
+                  id="wiz-rubric"
+                  data-testid="wiz-rubric-input"
+                  rows={2}
+                  value={rubricText}
+                  onChange={(e) => setRubricText(e.target.value)}
+                />
+              </FormField>
+
+              <div className="rounded-lg border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-elevated)]">
+                <button
+                  type="button"
+                  onClick={() => setShowEvalAdvanced((v) => !v)}
+                  className="flex w-full cursor-pointer items-center justify-between px-3 py-2 text-xs font-medium text-[var(--ve-text-secondary)] hover:text-[var(--ve-text-primary)]"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--ve-text-muted)]" aria-hidden="true" />
+                    {isVi ? "Cài đặt nâng cao" : "Advanced settings"}
+                  </span>
+                  {showEvalAdvanced ? (
+                    <ChevronUp className="h-3.5 w-3.5 text-[var(--ve-text-muted)]" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5 text-[var(--ve-text-muted)]" aria-hidden="true" />
+                  )}
+                </button>
+                {showEvalAdvanced && (
+                  <div className="border-t border-[var(--ve-border-subtle)] p-3">
+                    <FormField
+                      label={
+                        isVi
+                          ? "Giới hạn lượt gọi AI Judge (tùy chọn)"
+                          : "Max AI judge requests (optional)"
+                      }
+                      htmlFor="wiz-jmax"
+                    >
+                      <Input
+                        id="wiz-jmax"
+                        data-testid="wiz-max-judge-requests"
+                        type="number"
+                        min={1}
+                        max={500}
+                        placeholder={t.qcJudgeAutoLimit}
+                        value={maxJudgeRequests}
+                        onChange={(e) => setMaxJudgeRequests(e.target.value)}
+                      />
+                    </FormField>
+                  </div>
+                )}
+              </div>
+
+              {selectedProviderId && providerCatalogQuery.isError && (
+                <p
+                  data-testid="wiz-model-error-hint"
+                  className="text-[11px] text-[var(--ve-danger-text)]"
+                >
+                  {isVi
+                    ? "Không tải được danh mục mô hình từ nhà cung cấp. Hãy thử làm mới lại."
+                    : "Failed to load model catalog from provider. Try refreshing."}
+                </p>
+              )}
+
               {selectedProviderId && providerCatalogQuery.data?.is_stale && (
-                <p className="text-[11px] text-[var(--ve-text-muted)]">
+                <p
+                  data-testid="wiz-catalog-stale-hint"
+                  className="text-[11px] text-[var(--ve-text-muted)]"
+                >
                   {t.providerCatalogStaleHint}
                 </p>
               )}
+
+              {selectedProviderId &&
+                !providerCatalogQuery.isLoading &&
+                !providerCatalogQuery.isError &&
+                !providerCatalogQuery.data?.is_stale &&
+                eligibleModels.length === 0 && (
+                  <p
+                    data-testid="wiz-no-eligible-models-hint"
+                    className="text-[11px] text-[var(--ve-text-muted)]"
+                  >
+                    {isVi
+                      ? "Không có mô hình nào đạt điều kiện làm Judge (judge_eligible) trong danh sách được phép của dự án."
+                      : "No judge-eligible models match this project's allowlist."}
+                  </p>
+                )}
             </div>
           )}
 
-          <div className="flex justify-between">
+          <div className="flex items-center justify-between border-t border-[var(--ve-border-subtle)] pt-3">
             <Button size="sm" variant="secondary" onClick={() => setStep(2)}>
+              <ArrowLeft className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
               {isVi ? "Quay lại" : "Back"}
             </Button>
-            <Button size="sm" data-testid="wiz-next-step-4" onClick={() => setStep(4)}>
+            <Button
+              size="sm"
+              variant="primary"
+              data-testid="wiz-next-step-4"
+              disabled={!step3Done}
+              onClick={() => setStep(4)}
+            >
               {isVi ? "Tiếp theo: Rà soát và chạy" : "Next: Review and run"}
+              <ArrowRight className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
             </Button>
           </div>
         </Card>
@@ -1545,40 +1771,137 @@ export function QuickTestWizard() {
 
       {/* Step 4: Review, Preflight, Run & Live Evaluation Lifecycle */}
       {step === 4 && (
-        <Card className="space-y-4 p-4">
-          <h2 className="text-sm font-semibold">
-            {isVi ? "Bước 4: Rà soát cấu hình và bắt đầu chạy" : "Step 4: Review and start run"}
-          </h2>
-          <p className="text-xs text-[var(--ve-text-secondary)]">{t.qcLiveCostNotice}</p>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <FormField label={isVi ? "Tên lần chạy" : "Run name"} htmlFor="wiz-run-name">
-              <Input
-                id="wiz-run-name"
-                data-testid="wiz-run-name-input"
-                value={runName}
-                onChange={(e) => setRunName(e.target.value)}
-                placeholder={isVi ? "Ví dụ: FoodGo UAT 40 ca" : "e.g. FoodGo UAT 40 cases"}
-              />
-            </FormField>
-            <FormField
-              label={
-                isVi
-                  ? "Giới hạn số lượt gọi Target (tùy chọn)"
-                  : "Max target requests (optional)"
-              }
-              htmlFor="wiz-max-req"
+        <Card className="space-y-4 p-5">
+          <div className="border-b border-[var(--ve-border-subtle)] pb-3">
+            <div className="flex items-center gap-2">
+              <SemanticBadge tone="neutral" variant="soft">
+                {isVi ? "Bước 4 / 4" : "Step 4 / 4"}
+              </SemanticBadge>
+              <h2 className="text-sm font-semibold text-[var(--ve-text-primary)]">
+                {isVi ? "Rà soát cấu hình và bắt đầu chạy" : "Review and start run"}
+              </h2>
+            </div>
+            <p className="mt-1 text-xs text-[var(--ve-text-muted)]">{t.qcLiveCostNotice}</p>
+          </div>
+
+          {/* Recap summary of Steps 1-3 */}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <div className="rounded-xl border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)]/70 p-3">
+              <div className="flex items-center justify-between text-[11px] text-[var(--ve-text-muted)]">
+                <span>{isVi ? "1. Chatbot" : "1. Chatbot"}</span>
+                <button
+                  type="button"
+                  onClick={() => setStep(1)}
+                  className="cursor-pointer font-medium text-[var(--ve-text-secondary)] hover:text-[var(--ve-text-primary)] hover:underline"
+                >
+                  {isVi ? "Sửa" : "Edit"}
+                </button>
+              </div>
+              <div className="mt-1 truncate text-xs font-semibold text-[var(--ve-text-primary)]">
+                {selectedTargetObj?.name ?? "—"}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[var(--ve-text-secondary)]">
+                {selectedTargetVerObj ? `v${selectedTargetVerObj.version_number}` : "—"}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)]/70 p-3">
+              <div className="flex items-center justify-between text-[11px] text-[var(--ve-text-muted)]">
+                <span>{isVi ? "2. Bộ dữ liệu" : "2. Dataset"}</span>
+                <button
+                  type="button"
+                  onClick={() => setStep(2)}
+                  className="cursor-pointer font-medium text-[var(--ve-text-secondary)] hover:text-[var(--ve-text-primary)] hover:underline"
+                >
+                  {isVi ? "Sửa" : "Edit"}
+                </button>
+              </div>
+              <div className="mt-1 truncate text-xs font-semibold text-[var(--ve-text-primary)]">
+                {selectedDatasetObj?.name ?? "—"}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[var(--ve-text-secondary)]">
+                {selectedDatasetVerObj
+                  ? `v${selectedDatasetVerObj.version_number} · ${selectedDatasetVerObj.case_count} cases`
+                  : "—"}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)]/70 p-3">
+              <div className="flex items-center justify-between text-[11px] text-[var(--ve-text-muted)]">
+                <span>{isVi ? "3. Cách chấm điểm" : "3. Evaluation"}</span>
+                <button
+                  type="button"
+                  onClick={() => setStep(3)}
+                  className="cursor-pointer font-medium text-[var(--ve-text-secondary)] hover:text-[var(--ve-text-primary)] hover:underline"
+                >
+                  {isVi ? "Sửa" : "Edit"}
+                </button>
+              </div>
+              <div className="mt-1 truncate text-xs font-semibold text-[var(--ve-text-primary)]">
+                {evalMode === "deterministic"
+                  ? t.evalModeDeterministic
+                  : evalMode === "ai"
+                    ? t.evalModeAi
+                    : t.evalModeHybrid}
+              </div>
+              <div className="mt-0.5 truncate text-[11px] text-[var(--ve-text-secondary)]">
+                {evalMode === "deterministic"
+                  ? isVi
+                    ? "AI giám khảo: Tắt"
+                    : "AI judge: Off"
+                  : effectiveJudgeModelId || "—"}
+              </div>
+            </div>
+          </div>
+
+          <FormField label={isVi ? "Tên lần chạy (tùy chọn)" : "Run name (optional)"} htmlFor="wiz-run-name">
+            <Input
+              id="wiz-run-name"
+              data-testid="wiz-run-name-input"
+              value={runName}
+              onChange={(e) => setRunName(e.target.value)}
+              placeholder={isVi ? "Ví dụ: FoodGo UAT 40 ca" : "e.g. FoodGo UAT 40 cases"}
+            />
+          </FormField>
+
+          <div className="rounded-xl border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-elevated)]">
+            <button
+              type="button"
+              onClick={() => setShowRunAdvanced((v) => !v)}
+              className="flex w-full cursor-pointer items-center justify-between px-3 py-2 text-xs font-medium text-[var(--ve-text-secondary)] hover:text-[var(--ve-text-primary)]"
             >
-              <Input
-                id="wiz-max-req"
-                type="number"
-                mono
-                min={1}
-                max={10000}
-                placeholder={isVi ? "Mặc định chạy hết bộ test" : "Default: full dataset"}
-                value={maxRunRequests}
-                onChange={(e) => setMaxRunRequests(e.target.value)}
-              />
-            </FormField>
+              <span className="flex items-center gap-1.5">
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--ve-text-muted)]" aria-hidden="true" />
+                {isVi ? "Cài đặt nâng cao" : "Advanced settings"}
+              </span>
+              {showRunAdvanced ? (
+                <ChevronUp className="h-3.5 w-3.5 text-[var(--ve-text-muted)]" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5 text-[var(--ve-text-muted)]" aria-hidden="true" />
+              )}
+            </button>
+            {showRunAdvanced && (
+              <div className="border-t border-[var(--ve-border-subtle)] p-3">
+                <FormField
+                  label={
+                    isVi
+                      ? "Giới hạn số lượt gọi Target (tùy chọn)"
+                      : "Max target requests (optional)"
+                  }
+                  htmlFor="wiz-max-req"
+                >
+                  <Input
+                    id="wiz-max-req"
+                    type="number"
+                    min={1}
+                    max={10000}
+                    placeholder={isVi ? "Mặc định chạy hết bộ test" : "Default: full dataset"}
+                    value={maxRunRequests}
+                    onChange={(e) => setMaxRunRequests(e.target.value)}
+                  />
+                </FormField>
+              </div>
+            )}
           </div>
 
           {preflightPreview && (
@@ -1597,10 +1920,51 @@ export function QuickTestWizard() {
                       : "Preflight blocked"}
                 </SemanticBadge>
                 <span className="font-mono tabular-nums text-[var(--ve-text-secondary)]">
-                  {preflightPreview.expanded_cases} cases · {preflightPreview.planned_turns} turns ·{" "}
-                  {preflightPreview.cost_classification}
+                  {preflightPreview.expanded_cases} {isVi ? "ca" : "cases"} ·{" "}
+                  {preflightPreview.planned_turns} {isVi ? "lượt" : "turns"} ·{" "}
+                  {preflightPreview.cost_classification === "unknown"
+                    ? isVi
+                      ? `Chưa rõ chi phí (tối đa ${preflightPreview.effective_max_requests} yêu cầu)`
+                      : `Unknown cost (max ${preflightPreview.effective_max_requests} requests)`
+                    : preflightPreview.cost_classification}
                 </span>
               </div>
+              {(preflightPreview.warnings ?? []).length > 0 && (
+                <div className="space-y-1">
+                  {(preflightPreview.warnings ?? []).map((w, idx) => {
+                    const isUnknownCost = w.code === "UNKNOWN_COST_NO_HARD_MONETARY_CAP";
+                    const dynamicCap =
+                      preflightPreview.effective_max_requests ??
+                      Number(w.message.match(/(\d+)\s+requests?/i)?.[1] ?? 0);
+                    const primaryMsg = isUnknownCost
+                      ? isVi
+                        ? `Chưa xác định được chi phí từ chatbot. Lượt chạy này được giới hạn tối đa ${dynamicCap} yêu cầu.`
+                        : `Chatbot monetary cost is unknown. This run is capped at ${dynamicCap} requests.`
+                      : w.message;
+                    return (
+                      <div
+                        key={idx}
+                        className="rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-elevated)] px-2.5 py-1.5 text-[11px]"
+                      >
+                        <div
+                          data-testid="wiz-preflight-warning-primary"
+                          className="text-[var(--ve-warning-text)]"
+                        >
+                          {primaryMsg}
+                        </div>
+                        <details className="text-[10px] text-[var(--ve-text-muted)]">
+                          <summary className="cursor-pointer select-none">
+                            {isVi ? "Chi tiết kỹ thuật" : "Technical diagnostic"}
+                          </summary>
+                          <div className="mt-1 font-mono">
+                            [{w.code}] {w.message}
+                          </div>
+                        </details>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
               {(preflightPreview.manual_fixture_cases?.length ?? 0) > 0 && (
                 <Checkbox
                   checked={manualFixtureAck}
@@ -1664,7 +2028,7 @@ export function QuickTestWizard() {
               </Button>
               <Button
                 size="sm"
-                variant="accent"
+                variant="primary"
                 data-testid="wizard-start-run-btn"
                 loading={createAndRunMutation.isPending}
                 disabled={!effectiveTargetVersionId || !effectiveDatasetVersionId}
@@ -1764,6 +2128,8 @@ export function QuickTestWizard() {
           )}
         </Card>
       )}
+        </div>
+      </div>
     </div>
   );
 }

@@ -685,3 +685,20 @@
 2. **Negative live Judge:** Hành vi Judge FAIL âm tính, `EVALUATION_ERROR` khi `LIVE_JUDGE_INVALID_NA`, và `NOT_EVALUATED` khi thiếu `tool_trace` đã được khóa bằng regression offline/mock; chưa chạy negative live Judge có phí.
 3. **Full regression/worker evidence:** Bảo toàn và đối chiếu full PG16/Redis/Dramatiq worker evidence khi tổng hợp bàn giao.
 4. **Phân biệt PASS kỹ thuật vs PASS nghiệp vụ (Phase 7):** Không đánh đồng HTTP 200 / execution pass với business PASS trong báo cáo tổng hợp Phase 7.
+
+---
+
+## 31. Phase 6 — Blind Human Review & Judge Calibration (`VIEVALS-P06-HUMAN-REVIEW-CALIBRATION`, `AC01–AC08`)
+
+> **Trạng thái nghiệm thu:** **Verified (Pending Independent Acceptance & OJT Human UAT)** trên nhánh `feature/phase-6-human-review-calibration` (tách từ `dev` @ `5760b68`, `$0` / 0 live calls, chưa merge `dev`/`main`, chưa archive).
+
+| AC | Phạm vi | Bằng chứng kỹ thuật & kiểm thử | Trạng thái |
+| :--- | :--- | :--- | :--- |
+| **AC01 (`R02`, `UX15`, `HV01`)** | Blind reviewer không thấy AI verdict/reason/score trước submit (kể cả API & `sample_kind="blind_hidden"`); chặn bypass `qc-final`/`revision`, chặn IDOR/cross-tenant; sau submit mở khóa frozen AI result. | `review_service.py`, `routers/reviews.py`, `ReviewsView.tsx`, `test_p6_blind_review_idor_occ_idempotency_and_metrics`, `ReviewsView.test.tsx`, `phase6_reviews.spec.ts`. | Verified (Pending Independent Acceptance) |
+| **AC02 (`R03`, `HV02`, `L04`)** | Human verdict/reason/PIC/timestamp/history append-only & `qc_final` riêng, frozen AI không bị overwrite; OCC `expected_version`, `idempotency_key`, null-safe unique index `uq_human_reviews_original_blind` (`0010`). | `0010_phase6_human_review_calibration.py`, `models.py`, `review_service.py`, `test_p6_blind_review_idor_occ_idempotency_and_metrics`. | Verified (Pending Independent Acceptance) |
+| **AC03 (`R04`, `HV03`)** | Sampling `random`/`random_stratified` reproducible theo `seed` + `sampling_version`, tách riêng `priority_critical_fail`. | `core/src/vieval_core/human_review.py`, `test_sampling_reproducible_stratified_and_priority_separated`. | Verified (Pending Independent Acceptance) |
+| **AC04 (`R05`, `HV04`)** | Metrics count, rate, mẫu số tường minh, coverage, unknown/exclusions, zero-denominator safety, phân biệt technical vs business PASS. | `human_review.py`, `review_service.py`, `test_metrics_confusion_matrix_zero_denominator_and_split_report`. | Verified (Pending Independent Acceptance) |
+| **AC05 (`R06`, `HV05`)** | Calibration vs held-out sets versioned, chống overlap `case_key`/`conversation_key`/`prompt_fingerprint` & frozen evaluator mismatch (`409 CALIBRATION_SPLIT_LEAKAGE`). | `human_review.py`, `review_service.py`, `test_calibration_heldout_split_anti_leakage`, `test_p6_calibration_vs_heldout_anti_leakage_api`. | Verified (Pending Independent Acceptance) |
+| **AC06 (`R09`, `HV06`)** | OJT gate `>= 80%` trên ~20 ca QC thật blind review. | Gate `ojt_gate.status="pending"` khi chưa đủ ~20 ca QC thật (không fake). | **Pending (Chờ ~20 ca QC thật)** |
+| **AC07 (`R08`)** | Full gates `$0`: Ruff 0, mypy 58/58, Pytest 168/168, `tsc` 0, ESLint 0, Vitest 43/43, Vite build, Docker Compose healthy, Playwright `1.66.1` `msedge`, Evidence ZIP. | Raw logs, screenshots, `MANIFEST_SHA256.json`, `ViEvals_Phase6_Human_Review_Evidence_<sha>.zip`. | Verified (Pending Independent Acceptance) |
+| **AC08 (`R00`)** | Git refs/push `feature/phase-5-hybrid-evaluation` (`266b67d`) & `dev` (`5760b68`), tách `feature/phase-6-human-review-calibration` từ `dev`, bảo toàn `main`/user dirty/secrets. | `git_refs.txt`, `git_state.txt`, `diff_from_dev.patch`. | Verified (Pending Independent Acceptance) |

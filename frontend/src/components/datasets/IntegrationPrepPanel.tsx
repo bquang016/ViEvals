@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Code2,
   FileSpreadsheet,
   Layers,
@@ -51,7 +52,7 @@ interface IntegrationPrepPanelProps {
   dataset: DatasetResponse;
   activeVersion: DatasetVersionResponse | undefined;
   locale: string;
-  onRequestPublish: () => void;
+  onRequestPublish?: () => void;
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -139,7 +140,6 @@ export function IntegrationPrepPanel({
   dataset,
   activeVersion,
   locale,
-  onRequestPublish,
 }: IntegrationPrepPanelProps) {
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
@@ -731,50 +731,32 @@ export function IntegrationPrepPanel({
             </span>
           </div>
           {!isImmutable && (
-            <Button
-              size="sm"
-              variant="accent"
-              data-testid="p40-publish-btn"
-              disabled={!versionCfg.can_publish}
-              onClick={onRequestPublish}
+            <span
+              data-testid="p40-publish-guidance"
+              className="text-[11px] text-[var(--ve-text-muted)]"
             >
-              <UiIcon icon={CheckCircle2} size="sm" />
-              {isVi ? "Publish Snapshot" : "Publish Snapshot"}
-            </Button>
+              {versionCfg.can_publish
+                ? isVi
+                  ? 'Dùng nút "Xuất bản Snapshot" ở thanh trên để chốt phiên bản cố định.'
+                  : 'Use "Publish Snapshot" in the header above to freeze an immutable version.'
+                : isVi
+                  ? "Cần xử lý hết lỗi blocking trước khi xuất bản Snapshot."
+                  : "Resolve all blocking issues before publishing a snapshot."}
+            </span>
           )}
         </Card>
       )}
 
-      {/* Step 1: Multi-sheet Workbook Upload / Synthetic Loader */}
+      {/* Step 1: Multi-sheet Workbook Upload */}
       <Card className="min-w-0 space-y-3 overflow-visible p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <UiIcon icon={FileSpreadsheet} size="md" className="text-[var(--ve-text-muted)]" />
             <h3 className="font-semibold text-[var(--ve-text-primary)]">
               {isVi
-                ? "1. Tải Workbook Excel nhiều sheet & Chọn Sheet"
-                : "1. Multi-sheet Excel Workbook Upload & Sheet Selection"}
+                ? "1. Tải Workbook Excel (.xlsx) và chọn sheet"
+                : "1. Upload Excel workbook (.xlsx) and select sheet"}
             </h3>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              variant="secondary"
-              data-testid="load-synthetic-foodgo"
-              disabled={isImmutable || !templatesQuery.data}
-              onClick={() => loadSyntheticBundle("foodgo")}
-            >
-              {isVi ? "Mẫu FoodGo Synthetic" : "Load Synthetic FoodGo"}
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              data-testid="load-synthetic-helpdesk"
-              disabled={isImmutable || !templatesQuery.data}
-              onClick={() => loadSyntheticBundle("helpdesk")}
-            >
-              {isVi ? "Mẫu IT Helpdesk JSON" : "Load IT Helpdesk JSON"}
-            </Button>
           </div>
         </div>
 
@@ -804,22 +786,11 @@ export function IntegrationPrepPanel({
             >
               {isVi ? "2. Lưu bản nháp" : "2. Save draft"}
             </Button>
-            {!isImmutable && versionCfg?.can_publish && (
-              <Button
-                size="sm"
-                variant="accent"
-                data-testid="p40-quick-publish-btn"
-                onClick={onRequestPublish}
-              >
-                <UiIcon icon={CheckCircle2} size="xs" />
-                {isVi ? "3. Xuất bản Snapshot" : "3. Publish snapshot"}
-              </Button>
-            )}
           </div>
         )}
 
         <div className="flex flex-wrap items-end gap-3">
-          <FormField label={isVi ? "Chọn file .xlsx" : "Upload .xlsx Workbook"}>
+          <FormField label={isVi ? "Chọn file .xlsx" : "Upload .xlsx workbook"}>
             <label className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--ve-bg-subtle)]">
               <UiIcon icon={Upload} size="sm" />
               <span className="truncate">
@@ -834,6 +805,34 @@ export function IntegrationPrepPanel({
                 onChange={async (e) => {
                   const f = e.target.files?.[0];
                   if (!f) return;
+                  const lowerName = f.name.toLowerCase();
+                  if (!lowerName.endsWith(".xlsx")) {
+                    const msg = isVi
+                      ? `Tệp '${f.name}' không đúng định dạng. Vui lòng chọn tệp Excel (.xlsx).`
+                      : `File '${f.name}' is not supported. Please select an Excel (.xlsx) file.`;
+                    setErrorMsg(msg);
+                    pushToast({
+                      tone: "error",
+                      title: isVi ? "Tệp không hợp lệ" : "Invalid file",
+                      description: msg,
+                    });
+                    e.target.value = "";
+                    return;
+                  }
+                  if (f.size === 0 || f.size > 10 * 1024 * 1024) {
+                    const msg = isVi
+                      ? "Tệp rỗng hoặc vượt quá giới hạn 10 MB."
+                      : "File is empty or exceeds the 10 MB limit.";
+                    setErrorMsg(msg);
+                    pushToast({
+                      tone: "error",
+                      title: isVi ? "Tệp không hợp lệ" : "Invalid file",
+                      description: msg,
+                    });
+                    e.target.value = "";
+                    return;
+                  }
+                  setErrorMsg(null);
                   const b64 = await fileToBase64(f);
                   setFilename(f.name);
                   setContentB64(b64);
@@ -877,27 +876,69 @@ export function IntegrationPrepPanel({
         </div>
       </Card>
 
-      {/* Advanced configuration toggle (collapsed by default for normal QC workflow — H01) */}
-      <div className="flex items-center justify-between">
-        <Button
+      {/* Advanced configuration toggle (collapsed by default for No-code First workflow) */}
+      <button
+        type="button"
+        data-testid="p40-toggle-advanced"
+        onClick={() => setShowAdvancedConfig((v) => !v)}
+        className="flex w-full cursor-pointer items-center justify-between rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] px-3 py-2 text-left text-xs transition-colors hover:bg-[var(--ve-bg-muted)]"
+      >
+        <div className="flex items-center gap-2">
+          <UiIcon icon={SlidersHorizontal} size="sm" className="text-[var(--ve-text-muted)]" />
+          <div>
+            <div className="font-medium text-[var(--ve-text-primary)]">
+              {showAdvancedConfig
+                ? isVi
+                  ? "Ẩn cấu hình nâng cao"
+                  : "Hide advanced configuration"
+                : isVi
+                  ? "Cấu hình nâng cao (tùy chọn)"
+                  : "Advanced configuration (optional)"}
+            </div>
+            <div className="text-[11px] text-[var(--ve-text-muted)]">
+              {isVi
+                ? "Import Profile, quy tắc ngắt phiên $RESET, Metadata Schema và dữ liệu thử nghiệm"
+                : "Import profile, $RESET session boundary rules, metadata schema, and demo fixtures"}
+            </div>
+          </div>
+        </div>
+        <UiIcon
+          icon={showAdvancedConfig ? ChevronUp : ChevronDown}
           size="sm"
-          variant="ghost"
-          data-testid="p40-toggle-advanced"
-          onClick={() => setShowAdvancedConfig((v) => !v)}
-        >
-          <UiIcon icon={SlidersHorizontal} size="sm" />
-          {showAdvancedConfig
-            ? isVi
-              ? "Ẩn cấu hình nâng cao (Profile, Metadata Schema)"
-              : "Hide advanced config (Profile, Metadata Schema)"
-            : isVi
-              ? "Hiện cấu hình nâng cao (Profile, Metadata Schema)"
-              : "Show advanced config (Profile, Metadata Schema)"}
-        </Button>
-      </div>
+          className="text-[var(--ve-text-muted)]"
+        />
+      </button>
 
       {/* Step 2 & 3: Import Profile & No-code Metadata Schema (Responsive, zero overflow/clipping) */}
       {showAdvancedConfig && (
+      <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-3 py-2 text-xs">
+        <span className="text-[var(--ve-text-secondary)]">
+          {isVi
+            ? "Dữ liệu thử nghiệm tích hợp sẵn (chỉ dùng khi muốn thử nhanh định dạng):"
+            : "Built-in demo workbooks (optional, for quick format testing):"}
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            data-testid="load-synthetic-foodgo"
+            disabled={isImmutable || !templatesQuery.data}
+            onClick={() => loadSyntheticBundle("foodgo")}
+          >
+            {isVi ? "Tải mẫu FoodGo" : "Load FoodGo sample"}
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            data-testid="load-synthetic-helpdesk"
+            disabled={isImmutable || !templatesQuery.data}
+            onClick={() => loadSyntheticBundle("helpdesk")}
+          >
+            {isVi ? "Tải mẫu IT Helpdesk" : "Load IT Helpdesk sample"}
+          </Button>
+        </div>
+      </div>
       <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-2">
         <Card className="min-w-0 space-y-3 overflow-visible p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1620,6 +1661,7 @@ export function IntegrationPrepPanel({
           )}
         </Card>
       </div>
+      </div>
       )}
 
       {/* Step 4 & 5: Compilation Preview, Traceability, Payload Mapping & Zero-Network Dry Preview */}
@@ -1883,18 +1925,44 @@ export function IntegrationPrepPanel({
                       {conv.conversation_key} — {conv.title}
                     </span>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <SemanticBadge tone="neutral" variant="outline">
-                        {conv.session_policy}
+                      <SemanticBadge
+                        tone={conv.session_policy === "new_session" ? "pass" : "uncertain"}
+                        variant="outline"
+                      >
+                        {conv.session_policy === "new_session"
+                          ? isVi
+                            ? "Phiên mới ($RESET)"
+                            : "New session ($RESET)"
+                          : isVi
+                            ? "Phiên khởi tạo mặc định"
+                            : "Implicit initial session"}
                       </SemanticBadge>
                       <SemanticBadge tone="neutral" variant="soft" className="tabular-nums">
-                        {(conv.turns ?? []).length} turns · rows{" "}
-                        {(conv.source_row_numbers ?? []).join(",")}
+                        {(conv.turns ?? []).length} {isVi ? "lượt" : "turns"} ·{" "}
+                        {isVi ? "dòng" : "rows"} {(conv.source_row_numbers ?? []).join(",")}
                       </SemanticBadge>
                     </div>
                   </div>
                   <div className="mt-1.5 space-y-1 pl-2 text-[11px] text-[var(--ve-text-secondary)]">
-                    {(conv.turns ?? []).map((trn) => (
+                    {(conv.turns ?? []).map((trn) => {
+                      const hasMidReset =
+                        trn.turn_index > 1 &&
+                        Boolean(
+                          (trn.resolved_metadata as Record<string, unknown> | undefined)
+                            ?.has_reset_marker ||
+                            (trn.preconditions_raw ?? "").includes("$RESET"),
+                        );
+                      return (
                       <div key={trn.turn_index} className="space-y-0.5">
+                        {hasMidReset && (
+                          <div className="flex items-center gap-1.5 py-0.5">
+                            <SemanticBadge tone="running" variant="soft">
+                              {isVi
+                                ? "Ngắt phiên ($RESET) — tạo session mới từ lượt này"
+                                : "Session boundary ($RESET) — new isolated session from this turn"}
+                            </SemanticBadge>
+                          </div>
+                        )}
                         <div className="truncate">
                           <span className="font-mono font-semibold">T{trn.turn_index}</span> (
                           {isVi ? "dòng" : "row"} {trn.source_row_number}):{" "}
@@ -1922,7 +1990,8 @@ export function IntegrationPrepPanel({
                           </div>
                         )}
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               ))}

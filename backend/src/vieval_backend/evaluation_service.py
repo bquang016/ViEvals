@@ -696,6 +696,31 @@ def create_evaluation_job(
     return job, False
 
 
+def _renew_evaluation_job_lease(
+    db: Session,
+    *,
+    evaluation_job_id: str,
+    claimed_epoch: int,
+    worker_id: str,
+    lease_duration_sec: int,
+) -> bool:
+    """Extend lease_expires_at during long-running Live LLM Judge loops to avoid false expiry."""
+    now = _utcnow()
+    job_hb = _lock_row(db, EvaluationJob, EvaluationJob.id, evaluation_job_id)
+    if (
+        job_hb is None
+        or job_hb.status != "running"
+        or job_hb.lease_epoch != claimed_epoch
+        or job_hb.lease_owner != worker_id
+    ):
+        db.rollback()
+        return False
+    job_hb.lease_expires_at = now + timedelta(seconds=lease_duration_sec)
+    job_hb.updated_at = now
+    db.commit()
+    return True
+
+
 def execute_evaluation_job_sync(
     db: Session,
     *,
@@ -1088,6 +1113,15 @@ def execute_evaluation_job_sync(
                     budget_tracker=budget_tracker,
                 )
                 turn_aggs.append(turn_agg)
+
+                if live_judge_caller is not None:
+                    _renew_evaluation_job_lease(
+                        db,
+                        evaluation_job_id=evaluation_job_id,
+                        claimed_epoch=claimed_epoch,
+                        worker_id=worker_id,
+                        lease_duration_sec=lease_duration_sec,
+                    )
 
                 provenance_base = {
                     "run_id": run.id,
@@ -1489,8 +1523,17 @@ def execute_evaluation_job_sync(
         }
 
 
-def get_run_evaluation_overview(db: Session, *, run_id: str) -> dict[str, Any]:
+def get_run_evaluation_overview(
+    db: Session, *, run_id: str, reviewer_user_id: str | None = None
+) -> dict[str, Any]:
     """Return latest + historical evaluation jobs and case/turn/criterion/conv results for UI."""
+    from vieval_backend.review_service import get_blind_locked_case_ids_for_user
+
+    locked_case_ids = (
+        get_blind_locked_case_ids_for_user(db, run_id=run_id, user_id=reviewer_user_id)
+        if reviewer_user_id
+        else set()
+    )
     jobs = list(
         db.execute(
             select(EvaluationJob)
@@ -1531,21 +1574,40 @@ def get_run_evaluation_overview(db: Session, *, run_id: str) -> dict[str, Any]:
     conv_by_case: dict[str, list[dict[str, Any]]] = {}
 
     for r in res_rows:
-        item = {
-            "id": r.id,
-            "scope": r.scope,
-            "criterion_code": r.criterion_code,
-            "evaluator_kind": r.evaluator_kind,
-            "evaluator_version": r.evaluator_version,
-            "requirement_level": r.requirement_level,
-            "verdict": r.verdict,
-            "numeric_score": r.numeric_score,
-            "categorical_label": r.categorical_label,
-            "reason": r.reason,
-            "reason_code": r.reason_code,
-            "evidence": json.loads(r.evidence_json or "[]"),
-            "provenance": json.loads(r.provenance_json or "{}"),
-        }
+        is_blind_locked = bool(r.case_execution_id and r.case_execution_id in locked_case_ids)
+        item: dict[str, Any]
+        if is_blind_locked:
+            item = {
+                "id": r.id,
+                "scope": r.scope,
+                "criterion_code": r.criterion_code,
+                "evaluator_kind": r.evaluator_kind,
+                "evaluator_version": r.evaluator_version,
+                "requirement_level": r.requirement_level,
+                "verdict": "BLIND_LOCKED",
+                "numeric_score": None,
+                "categorical_label": None,
+                "reason": "[Hidden during active blind review]",
+                "reason_code": "BLIND_LOCKED",
+                "evidence": [],
+                "provenance": {"blind_locked": True},
+            }
+        else:
+            item = {
+                "id": r.id,
+                "scope": r.scope,
+                "criterion_code": r.criterion_code,
+                "evaluator_kind": r.evaluator_kind,
+                "evaluator_version": r.evaluator_version,
+                "requirement_level": r.requirement_level,
+                "verdict": r.verdict,
+                "numeric_score": r.numeric_score,
+                "categorical_label": r.categorical_label,
+                "reason": r.reason,
+                "reason_code": r.reason_code,
+                "evidence": json.loads(r.evidence_json or "[]"),
+                "provenance": json.loads(r.provenance_json or "{}"),
+            }
         if r.scope == "case" and r.case_execution_id:
             case_results[r.case_execution_id] = item
         elif r.scope == "turn" and r.turn_execution_id:
@@ -1559,7 +1621,16 @@ def get_run_evaluation_overview(db: Session, *, run_id: str) -> dict[str, Any]:
 
     def _ser_job(j: EvaluationJob) -> dict[str, Any]:
         j_sum = json.loads(j.summary_json or "{}")
-        j_mode = j_sum.get("judge_mode") or ("offline_mock" if j.judge_enabled else "disabled")
+        frozen_cfg = json.loads(j.frozen_config_json or "{}")
+        frozen_mode = frozen_cfg.get("judge_mode")
+        fallback_mode = (
+            "live_authorized"
+            if frozen_mode == "live"
+            else ("offline_mock" if j.judge_enabled else "disabled")
+        )
+        j_mode = j_sum.get("judge_mode") or fallback_mode
+        if locked_case_ids:
+            j_sum = {"blind_locked": True, "blind_locked_cases": len(locked_case_ids)}
         return {
             "id": j.id,
             "run_id": j.run_id,

@@ -2,6 +2,15 @@
 
 Tài liệu ghi nhận lịch sử thay đổi theo từng phase của **ViEvals** (`DEV08`).
 
+## [Phase 6 — Blind Human Review & Judge Calibration (`HV01–HV06`, `UX15`, `RES10–11`, `L04`)] - 2026-12-28 (`feature/phase-6-human-review-calibration`)
+
+### Added (`VIEVALS-P06-HUMAN-REVIEW-CALIBRATION` — Pending Independent Acceptance & OJT Human UAT)
+- **Core Blind Review & Calibration Engine (`core/src/vieval_core/human_review.py`):** Độc lập FastAPI/SQLAlchemy (`test_core_isolation.py` pass); chọn mẫu tái lập `random` + `random_stratified` theo `business_domain` với `seed` & `sampling_version="p6-sampler-v1"`, tách riêng `priority_critical_fail` khỏi mẫu ngẫu nhiên; tính Agreement, Confusion Matrix (`TP/FP/FN/TN`), False Pass / False Fail (cả số lượng, tỷ lệ và mẫu số tường minh, an toàn mẫu số 0), Coverage, Unknown/Excluded, cổng OJT (`pending`/`pass`/`fail`), và kiểm tra chống overlap/leakage `calibration` vs `held_out`.
+- **Database Migration `0010` (`0010_phase6_human_review_calibration.py`, `models.py`):** 4 bảng forward-only (`calibration_sets`, `review_queues`, `review_queue_items`, `human_reviews`) với **L04** null-safe partial unique index `uq_human_reviews_original_blind` (`is_original_blind IS TRUE`) và `uq_human_reviews_idempotency`.
+- **Backend API & Strict Blindness Guards (`review_service.py`, `routers/reviews.py`, `app.py`):** Trước khi QC submit đánh giá mù, API ẩn hoàn toàn `ai_comparison` (`null`) và che `sample_kind="blind_hidden"`; chặn bypass `qc-final`/`revision` khi chưa blind submit (`409 BLIND_REVIEW_REQUIRED_FIRST`), chặn IDOR/cross-tenant (`404`), hỗ trợ OCC (`expected_version` -> `409 REVIEW_VERSION_CONFLICT`) và `idempotency_key`; lịch sử `human_reviews` append-only không ghi đè AI verdict gốc; chống leakage `409 CALIBRATION_SPLIT_LEAKAGE`.
+- **Vietnamese Blind Review UI (`ReviewsView.tsx`, `App.tsx`, `messages.ts`):** Xây dựng 100% bằng UI Kit & `--ve-*` tokens (Light/System), ẩn AI trước submit, mở khóa đối chiếu AI + lịch sử QC sau submit, bảng chỉ số hiệu chuẩn & cổng OJT, phần Nâng cao thu gọn cho Calibration/Held-out sets.
+- **Verification (`$0` / 0 live calls):** Ruff 0 lỗi, mypy 58/58 (0 lỗi), Pytest 168/168 (`test_core_isolation.py`, `test_phase6_human_review.py`, `test_phase6_human_review_api.py` + full regression), Frontend `tsc` 0, ESLint 0 lỗi/0 cảnh báo, Vitest 43/43 (9 files), Vite build PASS, Docker Compose rebuilt & healthy, Playwright `1.66.1` (`msedge`) blind flow PASS. **OJT Human UAT (~20 ca QC thật):** `pending` (chưa có 20 ca QC thật chấm độc lập, không fake).
+
 ## [Phase 5.3 — Live UAT Stabilization & Final Closeout (`C01–C04`, `AC01–AC04`)] - 2026-12-28 (`feature/phase-5-hybrid-evaluation`)
 
 ### Accepted Conditionally (`VIEVALS-P05.3-FINAL-CLOSEOUT` @ `5330496` kế thừa `6e6a213`)

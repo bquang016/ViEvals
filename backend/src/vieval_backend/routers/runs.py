@@ -38,6 +38,7 @@ from vieval_backend.models import (
     Run,
     RunBudgetLedger,
     RunEvent,
+    TestTurn,
     TurnAttempt,
     TurnExecution,
     User,
@@ -220,6 +221,8 @@ class CaseExecutionOut(BaseModel):
     reset_policy_applied: str
     fixture_status: str
     status: str
+    total_turns: int = 0
+    completed_turns: int = 0
     started_at: str | None
     completed_at: str | None
 
@@ -700,8 +703,46 @@ def list_case_executions_endpoint(
         .scalars()
         .all()
     )
-    return CaseExecutionListResponse(
-        items=[
+    expected_ids_by_tc: dict[str, set[str]] = {}
+    actual_ids_by_ce: dict[str, set[str]] = {}
+    completed_ids_by_ce: dict[str, set[str]] = {}
+    if rows:
+        tc_ids = list({c.test_case_id for c in rows})
+        for tc_id, tt_id in db.execute(
+            select(TestTurn.test_case_id, TestTurn.id).where(TestTurn.test_case_id.in_(tc_ids))
+        ).all():
+            expected_ids_by_tc.setdefault(tc_id, set()).add(tt_id)
+
+        case_ids = [c.id for c in rows]
+        turn_rows = db.execute(
+            select(
+                TurnExecution.case_execution_id,
+                TurnExecution.test_turn_id,
+                TurnExecution.status,
+            ).where(TurnExecution.case_execution_id.in_(case_ids))
+        ).all()
+        for cid, tt_id, t_status in turn_rows:
+            actual_ids_by_ce.setdefault(cid, set()).add(tt_id)
+            if t_status == "completed":
+                completed_ids_by_ce.setdefault(cid, set()).add(tt_id)
+
+    items_out: list[CaseExecutionOut] = []
+    for c in rows:
+        expected_ids = expected_ids_by_tc.get(c.test_case_id, set())
+        actual_ids = actual_ids_by_ce.get(c.id, set())
+        completed_ids = completed_ids_by_ce.get(c.id, set())
+        tot_t = max(len(expected_ids), len(actual_ids))
+        comp_t = len(completed_ids & expected_ids) if expected_ids else len(completed_ids)
+        all_expected_completed = bool(expected_ids) and expected_ids.issubset(completed_ids)
+
+        effective_status = c.status
+        effective_completed_at = c.completed_at.isoformat() if c.completed_at else None
+        if effective_status == "completed" and (
+            not all_expected_completed or tot_t == 0 or comp_t < tot_t
+        ):
+            effective_status = "running"
+            effective_completed_at = None
+        items_out.append(
             CaseExecutionOut(
                 id=c.id,
                 run_id=c.run_id,
@@ -712,12 +753,15 @@ def list_case_executions_endpoint(
                 session_id=c.session_id,
                 reset_policy_applied=c.reset_policy_applied,
                 fixture_status=c.fixture_status,
-                status=c.status,
+                status=effective_status,
+                total_turns=tot_t,
+                completed_turns=comp_t,
                 started_at=c.started_at.isoformat() if c.started_at else None,
-                completed_at=c.completed_at.isoformat() if c.completed_at else None,
+                completed_at=effective_completed_at,
             )
-            for c in rows
-        ],
+        )
+    return CaseExecutionListResponse(
+        items=items_out,
         total=total,
         page=page,
         page_size=page_size,

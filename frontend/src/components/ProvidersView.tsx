@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { HeartPulse, Link2, MoreHorizontal, Plus, RefreshCw } from "lucide-react";
-import { useMemo, useState } from "react";
+import { HeartPulse, Link2, MoreHorizontal, Pencil, Plus, RefreshCw } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
 import { apiClient, normalizeApiError } from "../api/client";
 import type { components } from "../api/schema";
 import { messages } from "../i18n/messages";
@@ -39,6 +39,55 @@ export function ProvidersView() {
   const [autoLinkProject, setAutoLinkProject] = useState(true);
   const [feeModalOpen, setFeeModalOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [lastDiscoveryBanner, setLastDiscoveryBanner] = useState<{
+    providerId: string;
+    providerName: string;
+    totalModels: number;
+    eligibleModels: number;
+    syncedAt: string;
+  } | null>(null);
+
+  const formatDataClassification = (cls: string): string => {
+    if (cls === "local_only") return t.providerDataClsLocal;
+    if (cls === "internal_approved") return t.providerDataClsInternal;
+    if (cls === "external_restricted") return t.providerDataClsExternal;
+    return cls;
+  };
+
+  const formatModelVerification = useCallback(
+    (v: string): string => {
+      if (v === "inference_verified") return t.providerModelVerifiedLabel;
+      if (v === "discovered") return t.providerModelDiscoveredLabel;
+      return t.providerModelUnverifiedLabel;
+    },
+    [t],
+  );
+
+  const formatHealthStatus = useCallback(
+    (status: string): string => {
+      switch (status) {
+        case "healthy":
+          return t.providerHealthReadyLabel;
+        case "not_checked":
+          return t.providerHealthNotCheckedLabel;
+        case "stale":
+          return t.providerHealthStaleLabel;
+        case "auth_failed":
+          return t.providerHealthAuthFailedLabel;
+        case "unreachable":
+          return t.providerHealthUnreachableLabel;
+        case "timeout":
+          return t.providerHealthTimeoutLabel;
+        case "policy_blocked":
+          return t.providerHealthPolicyBlockedLabel;
+        case "rate_limited":
+          return t.providerHealthRateLimitedLabel;
+        default:
+          return status;
+      }
+    },
+    [t],
+  );
 
   const formatProviderActionError = (
     status: string,
@@ -47,32 +96,32 @@ export function ProvidersView() {
   ): string => {
     if (status === "policy_blocked") {
       if (errorCode === "LIVE_JUDGE_OPT_IN_REQUIRED") {
-        return `${errorCode}: ${t.providerPolicyOptInRequired}`;
+        return t.providerPolicyOptInRequired;
       }
       if (errorCode === "PROVIDER_ORIGIN_NOT_ALLOWED") {
-        return `${errorCode}: ${t.providerPolicyOriginNotAllowed}`;
+        return t.providerPolicyOriginNotAllowed;
       }
-      return `${errorCode ?? "PROVIDER_POLICY_BLOCKED"}: ${t.providerPolicySsrfBlocked}`;
+      return t.providerPolicySsrfBlocked;
     }
-    if (status === "auth_failed") {
-      return `${errorCode ?? "AUTH_FAILED"}: ${t.providerAuthFailed}`;
+    if (status === "auth_failed" || errorCode === "AUTH_FAILED") {
+      return t.providerAuthFailed;
     }
-    if (status === "timeout") {
-      return `${errorCode ?? "TIMEOUT"}: ${t.providerTimeout}`;
+    if (status === "timeout" || errorCode === "TIMEOUT") {
+      return t.providerTimeout;
     }
-    if (status === "unreachable") {
-      return `${errorCode ?? "UNREACHABLE"}: ${t.providerUnreachable}`;
+    if (status === "unreachable" || errorCode === "UNREACHABLE") {
+      return t.providerUnreachable;
     }
-    if (status === "rate_limited") {
-      return `${errorCode ?? "RATE_LIMITED"}: ${t.providerRateLimited}`;
+    if (status === "rate_limited" || errorCode === "RATE_LIMITED") {
+      return t.providerRateLimited;
     }
     if (status === "unsupported" || status === "empty" || status === "malformed_response") {
-      return `${errorCode ?? status.toUpperCase()}: ${t.providerUnsupportedOrEmpty}`;
+      return t.providerUnsupportedOrEmpty;
     }
     if (status === "stale") {
-      return `${errorCode ?? "CATALOG_STALE"}: ${t.providerCatalogStaleHint}`;
+      return t.providerCatalogStaleHint;
     }
-    return `${errorCode ?? status}: ${errorMessage ?? ""}`.trim();
+    return errorMessage || errorCode || status;
   };
 
   const [editName, setEditName] = useState("");
@@ -221,14 +270,31 @@ export function ProvidersView() {
       if (error || !data) throw normalizeApiError(error);
       return data;
     },
-    onSuccess: (res) => {
+    onSuccess: (res, providerId) => {
       if (res.status === "ok") {
         setErrorMsg(null);
+        const totalModels = res.models?.length ?? 0;
         const eligibleCount = (res.models ?? []).filter((m) => m.judge_eligible).length;
+        const provObj = (providersQuery.data ?? []).find((p) => p.id === providerId);
+        const syncedAt = new Date().toLocaleTimeString(locale === "vi" ? "vi-VN" : "en-US", {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        });
+        setLastDiscoveryBanner({
+          providerId,
+          providerName: provObj?.name ?? providerId,
+          totalModels,
+          eligibleModels: eligibleCount,
+          syncedAt,
+        });
         pushToast({
           tone: "success",
           title: t.providerDiscoverySuccess,
-          description: `${res.models?.length ?? 0} model(s) · ${eligibleCount} judge_eligible`,
+          description:
+            locale === "vi"
+              ? `${provObj?.name ?? "Provider"} · ${totalModels} model (${eligibleCount} dùng được cho Judge) · ${syncedAt}`
+              : `${provObj?.name ?? "Provider"} · ${totalModels} models (${eligibleCount} judge-eligible) · ${syncedAt}`,
         });
       } else {
         setErrorMsg(formatProviderActionError(res.status, res.error_code, res.error_message));
@@ -238,7 +304,7 @@ export function ProvidersView() {
     },
     onError: (err: unknown) => {
       const norm = normalizeApiError(err);
-      setErrorMsg(`${norm.code}: ${norm.message}`);
+      setErrorMsg(formatProviderActionError("error", norm.code, norm.message));
     },
   });
 
@@ -305,7 +371,7 @@ export function ProvidersView() {
       setEditApiKey("");
       setEditEnvVar("");
       if (updated) {
-        pushToast({ tone: "success", title: updated.name, description: "Provider updated." });
+        pushToast({ tone: "success", title: updated.name, description: t.providerUpdatedToast });
       }
       void queryClient.invalidateQueries({ queryKey: ["providers"] });
       void queryClient.invalidateQueries({ queryKey: ["provider-models", selectedProviderId] });
@@ -329,8 +395,8 @@ export function ProvidersView() {
     onSuccess: (updated) => {
       pushToast({
         tone: "success",
-        title: "Key encryption rotated",
-        description: `${updated.name} (key v${updated.key_version})`,
+        title: t.providerKeyRotatedToast,
+        description: `${updated.name} (v${updated.key_version})`,
       });
       void queryClient.invalidateQueries({ queryKey: ["providers"] });
     },
@@ -379,7 +445,7 @@ export function ProvidersView() {
     },
     onError: (err: unknown) => {
       const norm = normalizeApiError(err);
-      setErrorMsg(`${norm.code}: ${norm.message}`);
+      setErrorMsg(formatProviderActionError("error", norm.code, norm.message));
     },
   });
 
@@ -411,26 +477,30 @@ export function ProvidersView() {
       }),
       colHelper.accessor("selected_model_id", {
         header: t.providerColModel,
-        cell: (info) => (
-          <div className="font-mono text-[11px]">
-            {info.getValue() ?? "—"}
-            {info.getValue() && (
-              <div className="mt-0.5">
-                <SemanticBadge
-                  tone={
-                    info.row.original.selected_model_verification === "inference_verified"
-                      ? "pass"
-                      : info.row.original.selected_model_verification === "discovered"
-                        ? "running"
-                        : "blocked"
-                  }
-                >
-                  {info.row.original.selected_model_verification}
-                </SemanticBadge>
-              </div>
-            )}
-          </div>
-        ),
+        cell: (info) => <span className="font-mono text-[11px]">{info.getValue() ?? "—"}</span>,
+      }),
+      colHelper.accessor("selected_model_verification", {
+        header: t.providerColModelStatus,
+        cell: (info) => {
+          if (!info.row.original.selected_model_id) {
+            return <span className="text-[11px] text-[var(--ve-text-muted)]">—</span>;
+          }
+          const verification = info.getValue();
+          return (
+            <SemanticBadge
+              variant="dot"
+              tone={
+                verification === "inference_verified"
+                  ? "pass"
+                  : verification === "discovered"
+                    ? "running"
+                    : "blocked"
+              }
+            >
+              {formatModelVerification(verification)}
+            </SemanticBadge>
+          );
+        },
       }),
       colHelper.accessor("last_health_status", {
         header: t.providerColHealth,
@@ -442,15 +512,17 @@ export function ProvidersView() {
                 ? "pass"
                 : info.getValue() === "not_checked"
                   ? "not_evaluated"
-                  : "fail"
+                  : info.getValue() === "stale"
+                    ? "blocked"
+                    : "fail"
             }
           >
-            {info.getValue()}
+            {formatHealthStatus(info.getValue())}
           </SemanticBadge>
         ),
       }),
     ],
-    [t],
+    [t, formatModelVerification, formatHealthStatus],
   );
 
   const modelOptions = useMemo(
@@ -507,14 +579,14 @@ export function ProvidersView() {
                       <SemanticBadge tone="blocked">{t.providerDisabledBadge}</SemanticBadge>
                     )}
                     <SemanticBadge tone="neutral" variant="outline">
-                      {selectedProvider.data_classification}
+                      {formatDataClassification(selectedProvider.data_classification)}
                     </SemanticBadge>
                   </div>
                   <p className="font-mono text-[11px] text-[var(--ve-text-muted)]">
                     {selectedProvider.provider_type} · {selectedProvider.base_url}
                   </p>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <Button
                     size="sm"
                     variant="secondary"
@@ -523,13 +595,14 @@ export function ProvidersView() {
                     onClick={() => refreshModelsMutation.mutate(selectedProvider.id)}
                     loading={refreshModelsMutation.isPending}
                   >
-                    <RefreshCw className="h-3.5 w-3.5" />
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                     {t.refreshModels}
                   </Button>
                   <Button
                     size="sm"
                     variant="secondary"
                     disabled={!selectedProvider.is_enabled}
+                    loading={healthCheckMutation.isPending}
                     onClick={() =>
                       healthCheckMutation.mutate({
                         providerId: selectedProvider.id,
@@ -538,40 +611,32 @@ export function ProvidersView() {
                       })
                     }
                   >
-                    <HeartPulse className="h-3.5 w-3.5" />
+                    <HeartPulse className="h-3.5 w-3.5" aria-hidden="true" />
                     {t.healthCheck}
                   </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    data-testid="edit-provider-inline-btn"
+                    onClick={() => openEditProvider(selectedProvider)}
+                  >
+                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                    {t.providerEditBtn}
+                  </Button>
                   <DropdownMenu
-                    triggerLabel={`More actions for ${selectedProvider.name}`}
-                    trigger={<MoreHorizontal className="h-4 w-4 text-[var(--ve-text-secondary)]" aria-hidden="true" />}
+                    triggerLabel={`${t.providerMoreActions} — ${selectedProvider.name}`}
+                    trigger={
+                      <span className="inline-flex items-center gap-1 text-xs text-[var(--ve-text-secondary)]">
+                        <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                        <span>{t.providerMoreActions}</span>
+                      </span>
+                    }
                     items={[
-                      {
-                        id: "edit-provider",
-                        label: t.providerEditProfileAction,
-                        onSelect: () => openEditProvider(selectedProvider),
-                      },
                       {
                         id: "rotate-key",
                         label: t.providerRotateKeyAction,
                         disabled: selectedProvider.secret_source !== "encrypted_db",
                         onSelect: () => rotateKeyMutation.mutate(selectedProvider.id),
-                      },
-                      {
-                        id: "refresh",
-                        label: t.refreshModels,
-                        disabled: !selectedProvider.is_enabled,
-                        onSelect: () => refreshModelsMutation.mutate(selectedProvider.id),
-                      },
-                      {
-                        id: "health",
-                        label: `${t.healthCheck} (Model List)`,
-                        disabled: !selectedProvider.is_enabled,
-                        onSelect: () =>
-                          healthCheckMutation.mutate({
-                            providerId: selectedProvider.id,
-                            mode: "model_list",
-                            feeAck: false,
-                          }),
                       },
                       {
                         id: "probe",
@@ -612,6 +677,38 @@ export function ProvidersView() {
                     <SemanticBadge tone="blocked">{t.providerCatalogStaleBadge}</SemanticBadge>
                   )}
                 </div>
+                {refreshModelsMutation.isPending && (
+                  <div
+                    data-testid="provider-discovery-loading"
+                    className="rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--ve-text-secondary)]"
+                  >
+                    {t.providerDiscoveringHint}
+                  </div>
+                )}
+                {!refreshModelsMutation.isPending &&
+                  lastDiscoveryBanner &&
+                  lastDiscoveryBanner.providerId === selectedProvider.id && (
+                    <div
+                      data-testid="provider-discovery-summary"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-2.5 py-1.5 text-xs"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <SemanticBadge tone="pass" variant="dot">
+                          {t.providerDiscoverySummary}
+                        </SemanticBadge>
+                        <span className="text-[var(--ve-text-secondary)]">
+                          {lastDiscoveryBanner.providerName} ·{" "}
+                          <span className="font-mono tabular-nums">
+                            {lastDiscoveryBanner.totalModels}
+                          </span>{" "}
+                          model ({lastDiscoveryBanner.eligibleModels} Judge)
+                        </span>
+                      </span>
+                      <span className="font-mono text-[11px] tabular-nums text-[var(--ve-text-muted)]">
+                        {lastDiscoveryBanner.syncedAt}
+                      </span>
+                    </div>
+                  )}
                 {catalogQuery.data?.is_stale && (
                   <p className="text-[11px] text-[var(--ve-text-muted)]">
                     {t.providerCatalogStaleHint}
@@ -682,7 +779,7 @@ export function ProvidersView() {
                           {h.error_code ? ` · ${h.error_code}` : ""}
                         </span>
                         <SemanticBadge tone={h.status === "healthy" ? "pass" : "fail"}>
-                          {h.status}
+                          {formatHealthStatus(h.status)}
                         </SemanticBadge>
                       </div>
                     ))}
@@ -840,9 +937,9 @@ export function ProvidersView() {
                   )
                 }
               >
-                <option value="local_only">local_only</option>
-                <option value="internal_approved">internal_approved</option>
-                <option value="external_restricted">external_restricted</option>
+                <option value="local_only">{t.providerDataClsLocal}</option>
+                <option value="internal_approved">{t.providerDataClsInternal}</option>
+                <option value="external_restricted">{t.providerDataClsExternal}</option>
               </Select>
             </FormField>
             <FormField label={t.providerCredentialsLabel} htmlFor="edit-prov-src">

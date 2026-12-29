@@ -1214,7 +1214,7 @@ class TraceExtractionProfile(Base):
 
 
 class TurnTraceEvidence(Base):
-    """Immutable per-turn trace evidence snapshot preserving full collection history (P4.2 R07, R12)."""
+    """Immutable per-turn trace evidence snapshot preserving collection history (P4.2 R07/R12)."""
 
     __tablename__ = "turn_trace_evidences"
     __table_args__ = (
@@ -1382,6 +1382,173 @@ class EvaluationResult(Base):
     reason_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     evidence_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     provenance_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+class CalibrationSet(Base):
+    """Versioned calibration or held-out split with anti-leakage snapshot (Phase 6 HV05)."""
+
+    __tablename__ = "calibration_sets"
+    __table_args__ = (
+        UniqueConstraint("project_id", "name", "version_number", name="uq_calibration_set_ver"),
+        Index("idx_calibration_sets_project", "project_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    set_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    dataset_version_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("dataset_versions.id", ondelete="CASCADE"), nullable=False
+    )
+    evaluator_profile_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("evaluator_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    frozen_evaluator_config_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    frozen_rubric_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    case_keys_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    overlap_checked_against_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    is_locked: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class ReviewQueue(Base):
+    """Blind human review queue bound to a Run + Evaluation snapshot (Phase 6 HV01, HV03)."""
+
+    __tablename__ = "review_queues"
+    __table_args__ = (
+        Index("idx_review_queues_project_run", "project_id", "run_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("runs.id", ondelete="CASCADE"), nullable=False
+    )
+    evaluation_job_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("evaluation_jobs.id", ondelete="SET NULL"), nullable=True
+    )
+    calibration_set_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("calibration_sets.id", ondelete="SET NULL"), nullable=True
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    sampling_strategy: Mapped[str] = mapped_column(
+        String(32), default="random_stratified", nullable=False
+    )
+    sampling_seed: Mapped[str] = mapped_column(String(128), nullable=False)
+    sampling_version: Mapped[str] = mapped_column(
+        String(32), default="p6-sampler-v1", nullable=False
+    )
+    sampling_config_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    sampling_manifest_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class ReviewQueueItem(Base):
+    """Individual sampled case in a blind review queue with OCC version (Phase 6)."""
+
+    __tablename__ = "review_queue_items"
+    __table_args__ = (
+        UniqueConstraint("queue_id", "case_execution_id", name="uq_review_queue_item_case"),
+        Index("idx_review_queue_items_queue", "queue_id", "selection_order"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    queue_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("review_queues.id", ondelete="CASCADE"), nullable=False
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("runs.id", ondelete="CASCADE"), nullable=False
+    )
+    case_execution_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("case_executions.id", ondelete="CASCADE"), nullable=False
+    )
+    evaluation_job_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("evaluation_jobs.id", ondelete="SET NULL"), nullable=True
+    )
+    case_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    conversation_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    stratum_key: Mapped[str] = mapped_column(String(120), default="general", nullable=False)
+    sample_kind: Mapped[str] = mapped_column(
+        String(32), default="random_stratified", nullable=False
+    )
+    selection_order: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    review_status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class HumanReview(Base):
+    """Append-only human review & QC-final history preserving frozen AI verdicts (HV02, L04)."""
+
+    __tablename__ = "human_reviews"
+    __table_args__ = (
+        Index("idx_human_reviews_item", "queue_item_id", "submitted_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    queue_item_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("review_queue_items.id", ondelete="CASCADE"), nullable=False
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("runs.id", ondelete="CASCADE"), nullable=False
+    )
+    case_execution_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("case_executions.id", ondelete="CASCADE"), nullable=False
+    )
+    reviewer_user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    reviewer_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    review_kind: Mapped[str] = mapped_column(String(32), default="blind_initial", nullable=False)
+    is_original_blind: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    human_verdict: Mapped[str] = mapped_column(String(32), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    ai_verdict_at_submit: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    ai_reason_at_submit: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ai_score_at_submit: Mapped[float | None] = mapped_column(Float, nullable=True)
+    evidence_snapshot_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    evidence_snapshot_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    submitted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False
     )

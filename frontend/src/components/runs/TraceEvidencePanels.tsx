@@ -1,30 +1,40 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Code2,
+  Copy,
   Database,
   Download,
+  FileJson,
   FileUp,
   History,
+  Maximize2,
+  Minimize2,
   Plus,
   RefreshCw,
+  Search,
   Settings2,
   SlidersHorizontal,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { apiFetch, normalizeApiError } from "../../api/client";
 import { messages } from "../../i18n/messages";
 import { ErrorBanner } from "../shared";
 import {
   Button,
   Checkbox,
+  Drawer,
   FormField,
   Input,
   ModalDialog,
   SelectMenu,
   SemanticBadge,
   Textarea,
+  UiIcon,
   type SemanticBadgeTone,
 } from "../ui";
 
@@ -32,7 +42,13 @@ export interface TraceConnectorItem {
   id: string;
   project_id: string;
   name: string;
-  connector_type: "langfuse_mock" | "generic_json_mock" | "none";
+  connector_type:
+    | "langflow_monitor"
+    | "langfuse_live"
+    | "generic_json_http"
+    | "langfuse_mock"
+    | "generic_json_mock"
+    | "none";
   base_url: string | null;
   secret_ref_id: string | null;
   has_secret_ref: boolean;
@@ -123,6 +139,7 @@ export interface TurnTraceEvidenceItem {
       }
     >;
     observed_trace_metadata?: Record<string, unknown>;
+    full_trace?: Record<string, unknown>;
     parse_error?: string;
   };
   normalized_sha256: string | null;
@@ -309,12 +326,823 @@ function renderFieldValue(val: unknown): string {
  * 1. TurnTraceEvidenceSection — Embedded inside each Turn Card in RunsView
  * ========================================================================= */
 
+interface TraceSpanNode {
+  id: string;
+  name: string;
+  type?: string;
+  status?: string;
+  latencyMs?: number;
+  inputs?: unknown;
+  outputs?: unknown;
+  error?: unknown;
+  modelName?: string | null;
+  tokenUsage?: unknown;
+  children?: TraceSpanNode[];
+  raw?: Record<string, unknown>;
+}
+
+function toFiniteNumber(val: unknown): number | undefined {
+  if (val === null || val === undefined || val === "") return undefined;
+  const n = typeof val === "number" ? val : Number(val);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
+function formatLatencyMs(ms: unknown): string {
+  const n = toFiniteNumber(ms);
+  if (n === undefined) return "—";
+  if (n >= 1000) return `${(n / 1000).toFixed(2)} s`;
+  return `${Math.round(n)} ms`;
+}
+
+function formatTokenUsage(usage: unknown): string | null {
+  if (usage === null || usage === undefined) return null;
+  if (typeof usage === "number" && Number.isFinite(usage)) {
+    return usage.toLocaleString();
+  }
+  if (typeof usage === "object" && !Array.isArray(usage)) {
+    const u = usage as Record<string, unknown>;
+    const total = toFiniteNumber(u.total_tokens ?? u.totalTokens ?? u.total);
+    const input = toFiniteNumber(u.prompt_tokens ?? u.input_tokens ?? u.inputTokens ?? u.input);
+    const output = toFiniteNumber(
+      u.completion_tokens ?? u.output_tokens ?? u.outputTokens ?? u.output,
+    );
+    if (total !== undefined) {
+      if (input !== undefined && output !== undefined) {
+        return `${total.toLocaleString()} (${input.toLocaleString()} / ${output.toLocaleString()})`;
+      }
+      return total.toLocaleString();
+    }
+    if (input !== undefined || output !== undefined) {
+      return `${(input ?? 0).toLocaleString()} / ${(output ?? 0).toLocaleString()}`;
+    }
+  }
+  return null;
+}
+
+function normalizeSpanNode(raw: unknown, fallbackId: string): TraceSpanNode | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const id = String(obj.id ?? obj.span_id ?? obj.observation_id ?? fallbackId);
+  const name = String(obj.name ?? obj.span_name ?? obj.type ?? id);
+  const rawType = obj.type ?? obj.span_type ?? obj.kind;
+  const rawStatus = obj.status ?? obj.level;
+  const latencyMs = toFiniteNumber(obj.latencyMs ?? obj.latency_ms ?? obj.duration_ms);
+  const inputs = obj.inputs !== undefined ? obj.inputs : obj.input;
+  const outputs = obj.outputs !== undefined ? obj.outputs : obj.output;
+  const modelName =
+    typeof obj.modelName === "string"
+      ? obj.modelName
+      : typeof obj.model === "string"
+        ? obj.model
+        : null;
+  const tokenUsage = obj.tokenUsage ?? obj.token_usage ?? obj.usage ?? obj.tokens;
+  const rawChildren = Array.isArray(obj.children)
+    ? obj.children
+    : Array.isArray(obj.spans)
+      ? obj.spans
+      : [];
+  const children = rawChildren
+    .map((child, idx) => normalizeSpanNode(child, `${id}-child-${idx}`))
+    .filter((child): child is TraceSpanNode => child !== null);
+
+  return {
+    id,
+    name,
+    type: rawType ? String(rawType) : undefined,
+    status: rawStatus ? String(rawStatus) : undefined,
+    latencyMs,
+    inputs,
+    outputs,
+    error: obj.error ?? obj.statusMessage ?? obj.error_message,
+    modelName,
+    tokenUsage,
+    children: children.length > 0 ? children : undefined,
+    raw: obj,
+  };
+}
+
+function extractSpanTree(fullTrace: Record<string, unknown>): TraceSpanNode[] {
+  const source = Array.isArray(fullTrace.spans) && fullTrace.spans.length > 0
+    ? fullTrace.spans
+    : Array.isArray(fullTrace.observations)
+      ? fullTrace.observations
+      : [];
+  return source
+    .map((item, idx) => normalizeSpanNode(item, `span-${idx}`))
+    .filter((item): item is TraceSpanNode => item !== null);
+}
+
+function findSpanById(nodes: TraceSpanNode[], targetId: string): TraceSpanNode | null {
+  for (const node of nodes) {
+    if (node.id === targetId) return node;
+    if (node.children?.length) {
+      const found = findSpanById(node.children, targetId);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function countSpans(nodes: TraceSpanNode[]): number {
+  let total = 0;
+  for (const node of nodes) {
+    total += 1;
+    if (node.children?.length) {
+      total += countSpans(node.children);
+    }
+  }
+  return total;
+}
+
+function filterSpanTree(nodes: TraceSpanNode[], query: string): TraceSpanNode[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return nodes;
+  const result: TraceSpanNode[] = [];
+  for (const node of nodes) {
+    const filteredChildren = node.children ? filterSpanTree(node.children, q) : [];
+    const selfMatch =
+      node.name.toLowerCase().includes(q) ||
+      (node.type ? node.type.toLowerCase().includes(q) : false) ||
+      node.id.toLowerCase().includes(q);
+    if (selfMatch || filteredChildren.length > 0) {
+      result.push({
+        ...node,
+        children: filteredChildren.length > 0 ? filteredChildren : undefined,
+      });
+    }
+  }
+  return result;
+}
+
+function TraceJsonBlock({
+  title,
+  data,
+  emptyLabel,
+  copyLabel,
+  copiedLabel,
+  expandLabel,
+  collapseLabel,
+  alwaysExpanded = false,
+}: {
+  title: string;
+  data: unknown;
+  emptyLabel: string;
+  copyLabel: string;
+  copiedLabel: string;
+  expandLabel: string;
+  collapseLabel: string;
+  alwaysExpanded?: boolean;
+}) {
+  const [copied, setCopied] = useState(false);
+  const [expanded, setExpanded] = useState(alwaysExpanded);
+  const isEmpty = data === undefined || data === null;
+  const formatted = useMemo(() => {
+    if (isEmpty) return "";
+    try {
+      return typeof data === "string" ? data : JSON.stringify(data, null, 2);
+    } catch {
+      return String(data);
+    }
+  }, [data, isEmpty]);
+
+  const isLong = formatted.split("\n").length > 14 || formatted.length > 900;
+
+  return (
+    <div className="overflow-hidden rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)]">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--ve-border-subtle)] bg-[var(--ve-bg-elevated)] px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-xs font-semibold text-[var(--ve-text-primary)]">
+            {title}
+          </span>
+          {!isEmpty && (
+            <span className="font-mono text-[11px] text-[var(--ve-text-muted)]">
+              {typeof data === "string" ? "text" : "json"}
+            </span>
+          )}
+        </div>
+        {!isEmpty && (
+          <div className="flex shrink-0 items-center gap-1">
+            {!alwaysExpanded && isLong && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-[11px]"
+                onClick={() => setExpanded((prev) => !prev)}
+              >
+                <UiIcon icon={expanded ? Minimize2 : Maximize2} size="xs" />
+                {expanded ? collapseLabel : expandLabel}
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-[11px]"
+              onClick={() => {
+                void navigator.clipboard?.writeText(formatted);
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1500);
+              }}
+            >
+              <UiIcon icon={copied ? Check : Copy} size="xs" />
+              {copied ? copiedLabel : copyLabel}
+            </Button>
+          </div>
+        )}
+      </div>
+      {isEmpty ? (
+        <div className="px-3 py-4 text-xs text-[var(--ve-text-muted)]">{emptyLabel}</div>
+      ) : (
+        <pre
+          className={`${
+            alwaysExpanded || expanded ? "max-h-none" : "max-h-80"
+          } overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-xs leading-relaxed text-[var(--ve-text-primary)]`}
+        >
+          {formatted}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+function TraceSpanTreeItem({
+  span,
+  depth,
+  selectedId,
+  collapsedIds,
+  totalLatencyMs,
+  expandLabel,
+  collapseLabel,
+  onSelect,
+  onToggleCollapse,
+}: {
+  span: TraceSpanNode;
+  depth: number;
+  selectedId: string;
+  collapsedIds: Record<string, boolean>;
+  totalLatencyMs?: number;
+  expandLabel: string;
+  collapseLabel: string;
+  onSelect: (id: string) => void;
+  onToggleCollapse: (id: string) => void;
+}) {
+  const hasChildren = Boolean(span.children && span.children.length > 0);
+  const isCollapsed = Boolean(collapsedIds[span.id]);
+  const isSelected = selectedId === span.id;
+  const normalizedStatus = (span.status ?? "").toLowerCase();
+  const isErr =
+    normalizedStatus === "error" ||
+    normalizedStatus === "failed" ||
+    Boolean(span.error);
+  const isOk =
+    !isErr &&
+    (normalizedStatus === "" ||
+      normalizedStatus === "ok" ||
+      normalizedStatus === "success" ||
+      normalizedStatus === "collected");
+
+  const ratioPct =
+    totalLatencyMs && totalLatencyMs > 0 && span.latencyMs !== undefined
+      ? Math.max(4, Math.min(100, Math.round((span.latencyMs / totalLatencyMs) * 100)))
+      : null;
+
+  return (
+    <div className={depth > 0 ? "ml-3 border-l border-[var(--ve-border-default)] pl-2" : ""}>
+      <div
+        className={`group flex items-center gap-1 rounded-md transition-colors ${
+          isSelected
+            ? "bg-[var(--ve-bg-muted)] text-[var(--ve-text-primary)]"
+            : "text-[var(--ve-text-secondary)] hover:bg-[var(--ve-bg-elevated)]"
+        }`}
+      >
+        {hasChildren ? (
+          <button
+            type="button"
+            aria-label={isCollapsed ? expandLabel : collapseLabel}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleCollapse(span.id);
+            }}
+            className="flex h-6 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--ve-text-muted)] hover:text-[var(--ve-text-primary)]"
+          >
+            <UiIcon icon={isCollapsed ? ChevronRight : ChevronDown} size="xs" />
+          </button>
+        ) : (
+          <span className="w-5 shrink-0" aria-hidden="true" />
+        )}
+
+        <button
+          type="button"
+          onClick={() => onSelect(span.id)}
+          className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1 py-1.5 pr-2 text-left"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  isErr
+                    ? "bg-[var(--ve-verdict-fail-dot)]"
+                    : isOk
+                      ? "bg-[var(--ve-verdict-pass-dot)]"
+                      : "bg-[var(--ve-text-muted)]"
+                }`}
+                aria-hidden="true"
+              />
+              <span className={`truncate text-xs ${isSelected ? "font-semibold" : "font-medium"}`}>
+                {span.name}
+              </span>
+            </span>
+            <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ve-text-muted)]">
+              {formatLatencyMs(span.latencyMs)}
+            </span>
+          </div>
+          {(span.type || ratioPct !== null) && (
+            <div className="flex items-center justify-between gap-2 pl-3">
+              <span className="truncate text-[11px] text-[var(--ve-text-muted)]">
+                {span.type ?? ""}
+              </span>
+              {ratioPct !== null && (
+                <div className="h-1 w-14 shrink-0 overflow-hidden rounded-full bg-[var(--ve-border-subtle)]">
+                  <div
+                    className={`h-full rounded-full ${
+                      isErr ? "bg-[var(--ve-verdict-fail-dot)]" : "bg-[var(--ve-border-strong)]"
+                    }`}
+                    style={{ width: `${ratioPct}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </button>
+      </div>
+
+      {hasChildren && !isCollapsed && (
+        <div className="mt-0.5 space-y-0.5">
+          {span.children!.map((child) => (
+            <TraceSpanTreeItem
+              key={child.id}
+              span={child}
+              depth={depth + 1}
+              selectedId={selectedId}
+              collapsedIds={collapsedIds}
+              totalLatencyMs={totalLatencyMs}
+              expandLabel={expandLabel}
+              collapseLabel={collapseLabel}
+              onSelect={onSelect}
+              onToggleCollapse={onToggleCollapse}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TraceDetailsDrawer({
+  open,
+  onOpenChange,
+  evidence,
+  matchedTraceId,
+  locale,
+  onRefreshTrace,
+  isRefreshing,
+  canRefresh = true,
+  refreshError,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  evidence: TurnTraceEvidenceItem | null;
+  matchedTraceId: string | null;
+  locale: string;
+  onRefreshTrace?: () => void;
+  isRefreshing?: boolean;
+  canRefresh?: boolean;
+  refreshError?: string | null;
+}) {
+  const t = messages[locale === "vi" ? "vi" : "en"];
+  const fullTrace = useMemo(
+    () =>
+      (evidence?.normalized_evidence?.full_trace ??
+        evidence?.normalized_evidence ??
+        {}) as Record<string, unknown>,
+    [evidence],
+  );
+  const spans = useMemo(() => extractSpanTree(fullTrace), [fullTrace]);
+  const totalSpans = useMemo(() => countSpans(spans), [spans]);
+
+  const [selectedId, setSelectedId] = useState<string>("__root__");
+  const [viewTab, setViewTab] = useState<"io" | "raw">("io");
+  const [spanFilter, setSpanFilter] = useState("");
+  const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
+  const [idCopied, setIdCopied] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setSelectedId("__root__");
+      setViewTab("io");
+      setSpanFilter("");
+      setCollapsedIds({});
+    }
+  }, [open, evidence?.id]);
+
+  const filteredSpans = useMemo(
+    () => filterSpanTree(spans, spanFilter),
+    [spans, spanFilter],
+  );
+
+  const selectedSpan = useMemo(
+    () => (selectedId === "__root__" ? null : findSpanById(spans, selectedId)),
+    [selectedId, spans],
+  );
+
+  const rootLatencyMs = toFiniteNumber(
+    fullTrace.totalLatencyMs ??
+      fullTrace.duration_ms ??
+      evidence?.normalized_evidence?.observed_trace_metadata?.duration_ms,
+  );
+  const rootMeta = (fullTrace.metadata ??
+    evidence?.normalized_evidence?.observed_trace_metadata ??
+    {}) as Record<string, unknown>;
+
+  const traceIdLabel = matchedTraceId ?? evidence?.matched_trace_id ?? evidence?.id ?? "";
+  const activeId = selectedSpan ? selectedSpan.id : traceIdLabel;
+  const activeTitle = selectedSpan
+    ? selectedSpan.name
+    : String(fullTrace.name ?? t.traceDrawerRootName);
+  const rawActiveStatus = selectedSpan
+    ? String(selectedSpan.status ?? (selectedSpan.error ? "error" : "ok"))
+    : String(fullTrace.status ?? evidence?.status ?? "ok");
+  const normalizedStatus = rawActiveStatus.toLowerCase();
+  const activeLatency = selectedSpan ? selectedSpan.latencyMs : rootLatencyMs;
+  const activeModel = selectedSpan
+    ? selectedSpan.modelName
+    : typeof rootMeta.model === "string"
+      ? rootMeta.model
+      : null;
+  const activeTokens = formatTokenUsage(
+    selectedSpan ? selectedSpan.tokenUsage : fullTrace.totalTokens ?? rootMeta.tokens,
+  );
+  const activeError = selectedSpan
+    ? selectedSpan.error
+    : evidence?.error_message || evidence?.error_code || fullTrace.error;
+  const activeInput = selectedSpan
+    ? selectedSpan.inputs
+    : fullTrace.input !== undefined
+      ? fullTrace.input
+      : fullTrace.inputs;
+  const activeOutput = selectedSpan
+    ? selectedSpan.outputs
+    : fullTrace.output !== undefined
+      ? fullTrace.output
+      : fullTrace.outputs !== undefined
+        ? fullTrace.outputs
+        : evidence?.normalized_evidence?.observed_response;
+
+  const toolsCalled = Array.isArray(evidence?.normalized_evidence?.last_turn_tools)
+    ? (evidence.normalized_evidence.last_turn_tools as string[])
+    : [];
+
+  const statusTone: SemanticBadgeTone =
+    normalizedStatus === "ok" ||
+    normalizedStatus === "success" ||
+    normalizedStatus === "collected" ||
+    normalizedStatus === "imported_offline"
+      ? "pass"
+      : normalizedStatus === "error" || normalizedStatus === "failed"
+        ? "fail"
+        : normalizedStatus === "partial" || normalizedStatus === "missing"
+          ? "uncertain"
+          : "neutral";
+
+  const statusLabel =
+    normalizedStatus === "ok" || normalizedStatus === "success"
+      ? t.traceDrawerStatusSuccess
+      : normalizedStatus === "error" || normalizedStatus === "failed"
+        ? t.traceDrawerStatusError
+        : rawActiveStatus;
+
+  const handleDownloadJson = () => {
+    const payload = selectedSpan?.raw ?? selectedSpan ?? fullTrace;
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `trace-${(activeId || "detail").replace(/[^a-zA-Z0-9_-]/g, "_")}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <Drawer
+      open={open}
+      onOpenChange={onOpenChange}
+      className="max-w-5xl"
+      bodyClassName="min-h-0 flex-1 overflow-hidden p-0"
+      closeLabel={t.traceDrawerClose}
+      title={t.traceDrawerTitle}
+      description={traceIdLabel ? `ID: ${traceIdLabel}` : undefined}
+    >
+      <div className="flex h-full min-h-0 flex-col md:flex-row">
+        {/* Left Span Tree Pane (LangSmith / Sentry split-pane pattern) */}
+        <aside className="flex max-h-[38vh] shrink-0 flex-col border-b border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] md:max-h-none md:w-80 md:border-r md:border-b-0 lg:w-96">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ve-border-subtle)] px-3 py-2.5">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-[var(--ve-text-primary)]">
+                {t.traceDrawerSpansHeading}
+              </span>
+              <SemanticBadge tone="neutral" variant="outline">
+                <span className="tabular-nums">
+                  {totalSpans} {t.traceDrawerSpanCountSuffix}
+                </span>
+              </SemanticBadge>
+            </div>
+            {onRefreshTrace && canRefresh && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-xs"
+                disabled={isRefreshing}
+                onClick={onRefreshTrace}
+              >
+                <UiIcon
+                  icon={RefreshCw}
+                  size="xs"
+                  className={isRefreshing ? "animate-spin" : undefined}
+                />
+                {t.traceDrawerRefetch}
+              </Button>
+            )}
+          </div>
+
+          {totalSpans >= 4 && (
+            <div className="shrink-0 border-b border-[var(--ve-border-subtle)] px-2.5 py-2">
+              <div className="relative">
+                <UiIcon
+                  icon={Search}
+                  size="xs"
+                  className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-[var(--ve-text-muted)]"
+                />
+                <Input
+                  value={spanFilter}
+                  onChange={(e) => setSpanFilter(e.target.value)}
+                  placeholder={t.traceDrawerFilterPlaceholder}
+                  aria-label={t.traceDrawerFilterPlaceholder}
+                  className="h-8 pl-7 text-xs"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
+            <button
+              type="button"
+              onClick={() => setSelectedId("__root__")}
+              className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors ${
+                selectedId === "__root__"
+                  ? "bg-[var(--ve-bg-muted)] font-semibold text-[var(--ve-text-primary)]"
+                  : "text-[var(--ve-text-secondary)] hover:bg-[var(--ve-bg-elevated)]"
+              }`}
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    statusTone === "fail"
+                      ? "bg-[var(--ve-verdict-fail-dot)]"
+                      : statusTone === "pass"
+                        ? "bg-[var(--ve-verdict-pass-dot)]"
+                        : "bg-[var(--ve-text-muted)]"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  {String(fullTrace.name ?? t.traceDrawerRootName)}
+                </span>
+              </span>
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ve-text-muted)]">
+                {formatLatencyMs(rootLatencyMs)}
+              </span>
+            </button>
+
+            {filteredSpans.length > 0 ? (
+              <div className="space-y-0.5 pt-0.5">
+                {filteredSpans.map((sp) => (
+                  <TraceSpanTreeItem
+                    key={sp.id}
+                    span={sp}
+                    depth={0}
+                    selectedId={selectedId}
+                    collapsedIds={collapsedIds}
+                    totalLatencyMs={rootLatencyMs}
+                    expandLabel={t.traceDrawerExpand}
+                    collapseLabel={t.traceDrawerCollapse}
+                    onSelect={setSelectedId}
+                    onToggleCollapse={(id) =>
+                      setCollapsedIds((prev) => ({ ...prev, [id]: !prev[id] }))
+                    }
+                  />
+                ))}
+              </div>
+            ) : totalSpans > 0 ? (
+              <div className="px-2.5 py-4 text-xs text-[var(--ve-text-muted)]">
+                {t.traceDrawerNoMatchingSpans}
+              </div>
+            ) : (
+              <div className="space-y-2.5 px-2.5 py-3 text-xs text-[var(--ve-text-muted)]">
+                <p>{t.traceDrawerNoSpans}</p>
+                {onRefreshTrace && canRefresh && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={isRefreshing}
+                    onClick={onRefreshTrace}
+                  >
+                    <UiIcon
+                      icon={RefreshCw}
+                      size="xs"
+                      className={isRefreshing ? "animate-spin" : undefined}
+                    />
+                    {t.traceDrawerRefetchFull}
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        </aside>
+
+        {/* Right Detail Pane (independently scrollable, Stripe Workbench / LangSmith pattern) */}
+        <section className="flex min-h-0 flex-1 flex-col bg-[var(--ve-bg-canvas)]">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ve-border-default)] px-5 py-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <h3 className="truncate text-sm font-semibold text-[var(--ve-text-primary)]">
+                {activeTitle}
+              </h3>
+              <SemanticBadge tone={statusTone} variant="soft">
+                {statusLabel}
+              </SemanticBadge>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {activeId && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(activeId);
+                    setIdCopied(true);
+                    window.setTimeout(() => setIdCopied(false), 1500);
+                  }}
+                >
+                  <UiIcon icon={idCopied ? Check : Copy} size="xs" />
+                  {idCopied ? t.traceDrawerCopied : t.traceDrawerCopyId}
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-xs"
+                onClick={handleDownloadJson}
+              >
+                <UiIcon icon={Download} size="xs" />
+                {t.traceDrawerDownloadJson}
+              </Button>
+              <div className="ml-1 flex items-center gap-1 rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-0.5">
+                <Button
+                  size="sm"
+                  variant={viewTab === "io" ? "primary" : "ghost"}
+                  className="h-7 px-2.5 text-xs"
+                  onClick={() => setViewTab("io")}
+                >
+                  {t.traceDrawerTabIo}
+                </Button>
+                <Button
+                  size="sm"
+                  variant={viewTab === "raw" ? "primary" : "ghost"}
+                  className="h-7 px-2.5 text-xs"
+                  onClick={() => setViewTab("raw")}
+                >
+                  {t.traceDrawerTabRaw}
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
+            {refreshError && <ErrorBanner message={refreshError} />}
+
+            {Boolean(activeError) && (
+              <div className="flex items-start gap-2 rounded-lg border border-[var(--ve-danger-border)] bg-[var(--ve-danger-bg)] p-3 text-xs text-[var(--ve-danger-text)]">
+                <UiIcon icon={AlertTriangle} size="sm" className="mt-0.5" />
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="font-semibold">{t.traceDrawerErrorHeading}</div>
+                  <div className="break-words font-mono text-[11px]">
+                    {typeof activeError === "string"
+                      ? activeError
+                      : JSON.stringify(activeError, null, 2)}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Key-value metadata summary bar */}
+            <div className="flex flex-wrap gap-x-6 gap-y-2 rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] px-4 py-2.5">
+              <div>
+                <div className="text-[11px] text-[var(--ve-text-muted)]">
+                  {t.traceDrawerLatency}
+                </div>
+                <div className="font-mono text-xs font-semibold tabular-nums text-[var(--ve-text-primary)]">
+                  {formatLatencyMs(activeLatency)}
+                </div>
+              </div>
+              {selectedSpan?.type && (
+                <div>
+                  <div className="text-[11px] text-[var(--ve-text-muted)]">
+                    {t.traceDrawerSpanType}
+                  </div>
+                  <div className="font-mono text-xs font-medium text-[var(--ve-text-primary)]">
+                    {selectedSpan.type}
+                  </div>
+                </div>
+              )}
+              {activeModel && (
+                <div>
+                  <div className="text-[11px] text-[var(--ve-text-muted)]">
+                    {t.traceDrawerModel}
+                  </div>
+                  <div className="font-mono text-xs font-medium text-[var(--ve-text-primary)]">
+                    {activeModel}
+                  </div>
+                </div>
+              )}
+              {activeTokens && (
+                <div>
+                  <div className="text-[11px] text-[var(--ve-text-muted)]">
+                    {t.traceDrawerTokens}
+                  </div>
+                  <div className="font-mono text-xs font-medium tabular-nums text-[var(--ve-text-primary)]">
+                    {activeTokens}
+                  </div>
+                </div>
+              )}
+              {!selectedSpan && toolsCalled.length > 0 && (
+                <div className="min-w-0">
+                  <div className="text-[11px] text-[var(--ve-text-muted)]">
+                    {t.traceDrawerToolsCalled}
+                  </div>
+                  <div className="truncate font-mono text-xs font-medium text-[var(--ve-text-primary)]">
+                    {toolsCalled.join(", ")}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {viewTab === "io" ? (
+              <div className="space-y-4">
+                <TraceJsonBlock
+                  title={t.traceDrawerInput}
+                  data={activeInput}
+                  emptyLabel={t.traceDrawerNoInput}
+                  copyLabel={t.traceDrawerCopy}
+                  copiedLabel={t.traceDrawerCopied}
+                  expandLabel={t.traceDrawerExpand}
+                  collapseLabel={t.traceDrawerCollapse}
+                />
+                <TraceJsonBlock
+                  title={t.traceDrawerOutput}
+                  data={activeOutput}
+                  emptyLabel={t.traceDrawerNoOutput}
+                  copyLabel={t.traceDrawerCopy}
+                  copiedLabel={t.traceDrawerCopied}
+                  expandLabel={t.traceDrawerExpand}
+                  collapseLabel={t.traceDrawerCollapse}
+                />
+              </div>
+            ) : (
+              <TraceJsonBlock
+                title={selectedSpan ? t.traceDrawerSpanJsonTitle : t.traceDrawerFullJsonTitle}
+                data={selectedSpan?.raw ?? selectedSpan ?? fullTrace}
+                emptyLabel={t.traceDrawerNoOutput}
+                copyLabel={t.traceDrawerCopy}
+                copiedLabel={t.traceDrawerCopied}
+                expandLabel={t.traceDrawerExpand}
+                collapseLabel={t.traceDrawerCollapse}
+                alwaysExpanded
+              />
+            )}
+          </div>
+        </section>
+      </div>
+    </Drawer>
+  );
+}
+
 export function TurnTraceEvidenceSection({
   runId,
   turnExecutionId,
   turnIndex,
   traceStatus,
   locale,
+  fallbackConnectorId,
   onRefetched,
 }: {
   runId: string;
@@ -322,12 +1150,14 @@ export function TurnTraceEvidenceSection({
   turnIndex: number;
   traceStatus: string;
   locale: string;
+  fallbackConnectorId?: string | null;
   onRefetched?: () => void;
 }) {
   const isVi = locale === "vi";
   const qc = messages[locale === "vi" ? "vi" : "en"];
   const queryClient = useQueryClient();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
   const traceQuery = useQuery<TurnTraceResponse>({
     queryKey: ["turn-trace", runId, turnExecutionId, traceStatus],
@@ -337,14 +1167,21 @@ export function TurnTraceEvidenceSection({
   });
 
   const refetchMutation = useMutation({
-    mutationFn: () =>
-      apiFetch<Record<string, unknown>>(
+    mutationFn: () => {
+      const st = traceQuery.data?.trace_status ?? traceStatus;
+      const overrideId =
+        st === "not_configured" && fallbackConnectorId ? fallbackConnectorId : undefined;
+      return apiFetch<Record<string, unknown>>(
         `/api/v1/runs/${runId}/turns/${turnExecutionId}/trace/refetch`,
         {
           method: "POST",
-          body: JSON.stringify({ execute_sync: true }),
+          body: JSON.stringify({
+            execute_sync: true,
+            ...(overrideId ? { connector_override_id: overrideId } : {}),
+          }),
         },
-      ),
+      );
+    },
     onSuccess: () => {
       setErrorMsg(null);
       void queryClient.invalidateQueries({ queryKey: ["turn-trace", runId, turnExecutionId] });
@@ -381,18 +1218,36 @@ export function TurnTraceEvidenceSection({
             {formatTraceStatusLabel(effectiveStatus, isVi)}
           </SemanticBadge>
         </div>
-        <Button
-          variant="ghost"
-          size="sm"
-          data-testid={`turn-${turnIndex}-refetch-trace-btn`}
-          disabled={refetchMutation.isPending || effectiveStatus === "not_configured"}
-          onClick={() => refetchMutation.mutate()}
-        >
-          <RefreshCw
-            className={`mr-1 h-3 w-3 ${refetchMutation.isPending ? "animate-spin" : ""}`}
-          />
-          {isVi ? "Lấy lại Trace (không gọi lại bot)" : "Re-fetch Trace (no replay)"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {current && (
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid={`turn-${turnIndex}-open-trace-details-btn`}
+              onClick={() => setDetailsOpen(true)}
+            >
+              <UiIcon icon={FileJson} size="xs" />
+              {qc.traceViewFullBtn}
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            data-testid={`turn-${turnIndex}-refetch-trace-btn`}
+            disabled={
+              refetchMutation.isPending ||
+              (effectiveStatus === "not_configured" && !fallbackConnectorId)
+            }
+            onClick={() => refetchMutation.mutate()}
+          >
+            <UiIcon
+              icon={RefreshCw}
+              size="xs"
+              className={refetchMutation.isPending ? "animate-spin" : undefined}
+            />
+            {qc.traceRefetchBtn}
+          </Button>
+        </div>
       </div>
 
       {errorMsg && <ErrorBanner message={errorMsg} />}
@@ -542,6 +1397,17 @@ export function TurnTraceEvidenceSection({
           </div>
         </details>
       )}
+      <TraceDetailsDrawer
+        open={detailsOpen}
+        onOpenChange={setDetailsOpen}
+        evidence={current}
+        matchedTraceId={traceQuery.data?.trace_ref_id ?? current?.matched_trace_id ?? null}
+        locale={locale}
+        onRefreshTrace={() => refetchMutation.mutate()}
+        isRefreshing={refetchMutation.isPending}
+        canRefresh={!(effectiveStatus === "not_configured" && !fallbackConnectorId)}
+        refreshError={errorMsg}
+      />
     </div>
   );
 }
@@ -564,18 +1430,27 @@ export function TraceConfigModal({
   onSaved?: (connectorId?: string, profileId?: string) => void;
 }) {
   const isVi = locale === "vi";
+  const t = messages[locale === "vi" ? "vi" : "en"];
   const queryClient = useQueryClient();
   const [section, setSection] = useState<"connector" | "profile">("connector");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   // Connector form
-  const [connName, setConnName] = useState("Mock Langfuse Connector");
-  const [connType, setConnType] = useState<"langfuse_mock" | "generic_json_mock" | "none">(
-    "langfuse_mock",
-  );
+  const [connName, setConnName] = useState("");
+  const [connType, setConnType] = useState<
+    | "langflow_monitor"
+    | "langfuse_live"
+    | "generic_json_http"
+    | "langfuse_mock"
+    | "generic_json_mock"
+    | "none"
+  >("langfuse_live");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [projectKey, setProjectKey] = useState("");
   const [corrStrategy, setCorrStrategy] = useState("trace_id_then_session_turn");
   const [maxPolls, setMaxPolls] = useState("3");
+  const [healthResult, setHealthResult] = useState<string | null>(null);
 
   // Profile form (No-code + optional JSON advanced with lossless parity)
   const [profileKey, setProfileKey] = useState("default_chatbot_trace");
@@ -607,17 +1482,24 @@ export function TraceConfigModal({
     enabled: Boolean(projectId) && open,
   });
 
+  const isLiveConnector =
+    connType === "langflow_monitor" ||
+    connType === "langfuse_live" ||
+    connType === "generic_json_http";
+
   const createConnectorMutation = useMutation({
     mutationFn: () =>
       apiFetch<TraceConnectorItem>(`/api/v1/projects/${projectId}/trace-connectors`, {
         method: "POST",
         body: JSON.stringify({
-          name: connName.trim() || "Mock Trace Connector",
+          name: connName.trim() || "Trace Connector",
           connector_type: connType,
           config: {
+            ...(isLiveConnector && baseUrl.trim() ? { base_url: baseUrl.trim() } : {}),
+            ...(isLiveConnector && projectKey.trim() ? { project_key: projectKey.trim() } : {}),
             correlation_strategy: corrStrategy,
             max_poll_attempts: Math.max(1, Math.min(10, Number(maxPolls) || 3)),
-            allow_live_calls: false,
+            allow_live_calls: isLiveConnector,
           },
         }),
       }),
@@ -625,11 +1507,30 @@ export function TraceConfigModal({
       setErrorMsg(null);
       setSuccessMsg(
         isVi
-          ? `Đã tạo Trace Connector "${created.name}" (chế độ Mock $0).`
-          : `Created Trace Connector "${created.name}" (Mock $0).`,
+          ? `Đã tạo Trace Connector "${created.name}" (${isLiveConnector ? "Live" : "Mock $0"}).`
+          : `Created Trace Connector "${created.name}" (${isLiveConnector ? "Live" : "Mock $0"}).`,
       );
       void queryClient.invalidateQueries({ queryKey: ["trace-connectors", projectId] });
       onSaved?.(created.id, undefined);
+    },
+    onError: (err) => setErrorMsg(normalizeApiError(err).message),
+  });
+
+  const testHealthMutation = useMutation({
+    mutationFn: (connectorId: string) =>
+      apiFetch<{ ok: boolean; mode?: string; http_status?: number; error_message?: string }>(
+        `/api/v1/projects/${projectId}/trace-connectors/${connectorId}/health`,
+        { method: "POST" },
+      ),
+    onSuccess: (res) => {
+      setErrorMsg(null);
+      setHealthResult(
+        res.ok
+          ? isVi
+            ? `Kết nối Trace thành công (${res.mode ?? "live"}${res.http_status ? ` · HTTP ${res.http_status}` : ""}).`
+            : `Trace connector healthy (${res.mode ?? "live"}).`
+          : res.error_message || (isVi ? "Kết nối Trace thất bại." : "Trace health check failed."),
+      );
     },
     onError: (err) => setErrorMsg(normalizeApiError(err).message),
   });
@@ -737,22 +1638,22 @@ export function TraceConfigModal({
     <ModalDialog
       open={open}
       onOpenChange={onOpenChange}
-      title={isVi ? "Cấu hình Trace & Trích xuất bằng chứng" : "Trace Connector & Extraction Profile"}
-      description={
-        isVi
-          ? "Thiết lập kết nối Trace (Mock $0, tách biệt Target) và chọn các trường cần trích xuất không cần viết code."
-          : "Configure Trace Connector (Mock $0, decoupled from Target) and choose trace fields no-code."
-      }
+      title={t.traceConfigTitle}
+      description={t.traceConfigDesc}
     >
       <div className="space-y-4">
+        <div className="rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] px-3 py-2 text-xs text-[var(--ve-text-secondary)]">
+          {t.traceConfigLangflowAutoNote}
+        </div>
+
         <div className="flex items-center gap-2 border-b border-[var(--ve-border-default)] pb-2">
           <Button
             variant={section === "connector" ? "primary" : "ghost"}
             size="sm"
             onClick={() => setSection("connector")}
           >
-            <Settings2 className="mr-1.5 h-3.5 w-3.5" />
-            {isVi ? "1. Trace Connector" : "1. Trace Connector"}
+            <UiIcon icon={Settings2} size="sm" />
+            {t.traceConfigTabConnector}
           </Button>
           <Button
             variant={section === "profile" ? "primary" : "ghost"}
@@ -760,15 +1661,15 @@ export function TraceConfigModal({
             data-testid="trace-config-profile-tab"
             onClick={() => setSection("profile")}
           >
-            <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" />
-            {isVi ? "2. Chọn trường trích xuất (No-code)" : "2. Extraction Fields (No-code)"}
+            <UiIcon icon={SlidersHorizontal} size="sm" />
+            {t.traceConfigTabProfile}
           </Button>
         </div>
 
         {errorMsg && <ErrorBanner message={errorMsg} />}
         {successMsg && (
           <div className="flex items-center gap-2 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] px-3 py-2 text-xs text-[var(--ve-text-primary)]">
-            <CheckCircle2 className="h-4 w-4 text-[var(--ve-brand-primary)]" />
+            <UiIcon icon={CheckCircle2} size="md" className="text-[var(--ve-brand-primary)]" />
             <span>{successMsg}</span>
           </div>
         )}
@@ -776,30 +1677,93 @@ export function TraceConfigModal({
         {section === "connector" ? (
           <div className="space-y-3">
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <FormField label={isVi ? "Tên Trace Connector" : "Connector Name"} required>
+              <FormField label={isVi ? "Tên nguồn Trace" : "Trace source name"} required>
                 <Input
                   value={connName}
                   onChange={(e) => setConnName(e.target.value)}
+                  placeholder={t.traceConfigNamePlaceholder}
                   data-testid="trace-connector-name-input"
                 />
               </FormField>
-              <FormField label={isVi ? "Loại Connector (Mock $0)" : "Connector Type (Mock $0)"}>
+              <FormField label={isVi ? "Loại Connector" : "Connector Type"}>
                 <SelectMenu
                   ariaLabel="Trace connector type"
                   value={connType}
                   onChange={(v) =>
-                    setConnType(v as "langfuse_mock" | "generic_json_mock" | "none")
+                    setConnType(
+                      v as
+                        | "langflow_monitor"
+                        | "langfuse_live"
+                        | "generic_json_http"
+                        | "langfuse_mock"
+                        | "generic_json_mock"
+                        | "none",
+                    )
                   }
                   options={[
+                    {
+                      value: "langflow_monitor",
+                      label: isVi
+                        ? "Langflow Monitor (Live — lấy tool calls trực tiếp)"
+                        : "Langflow Monitor (Live — direct tool calls)",
+                    },
+                    {
+                      value: "langfuse_live",
+                      label: isVi ? "Langfuse Live (REST API)" : "Langfuse Live (REST API)",
+                    },
+                    {
+                      value: "generic_json_http",
+                      label: isVi
+                        ? "Generic HTTP JSON (Live Endpoint)"
+                        : "Generic HTTP JSON (Live Endpoint)",
+                    },
                     { value: "langfuse_mock", label: "Langfuse Mock Connector ($0)" },
                     {
                       value: "generic_json_mock",
-                      label: "Generic JSON Mock (IT Helpdesk / Không Langfuse)",
+                      label: "Generic JSON Mock (IT Helpdesk)",
                     },
                     { value: "none", label: isVi ? "Tắt Trace (None)" : "Disabled (None)" },
                   ]}
                 />
               </FormField>
+              {isLiveConnector && (
+                <>
+                  <FormField label={isVi ? "Base URL nguồn Trace" : "Trace Base URL"} required>
+                    <Input
+                      value={baseUrl}
+                      onChange={(e) => setBaseUrl(e.target.value)}
+                      placeholder={
+                        connType === "langflow_monitor"
+                          ? "http://host.docker.internal:7860"
+                          : "https://cloud.langfuse.com"
+                      }
+                      data-testid="trace-connector-base-url"
+                    />
+                  </FormField>
+                  <FormField
+                    label={
+                      connType === "langflow_monitor"
+                        ? isVi
+                          ? "Langflow Flow ID"
+                          : "Langflow Flow ID"
+                        : isVi
+                          ? "Project Key (tùy chọn)"
+                          : "Project Key (optional)"
+                    }
+                  >
+                    <Input
+                      value={projectKey}
+                      onChange={(e) => setProjectKey(e.target.value)}
+                      placeholder={
+                        connType === "langflow_monitor"
+                          ? t.traceConfigFlowIdPlaceholder
+                          : t.traceConfigProjectKeyPlaceholder
+                      }
+                      data-testid="trace-connector-project-key"
+                    />
+                  </FormField>
+                </>
+              )}
               <FormField label={isVi ? "Chiến lược tương quan (Correlation)" : "Correlation Strategy"}>
                 <SelectMenu
                   ariaLabel="Correlation strategy"
@@ -847,6 +1811,12 @@ export function TraceConfigModal({
               </Button>
             </div>
 
+            {healthResult && (
+              <div className="rounded border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--ve-text-primary)]">
+                {healthResult}
+              </div>
+            )}
+
             {(connectorsQuery.data?.length ?? 0) > 0 && (
               <div className="space-y-1.5 border-t border-[var(--ve-border-subtle)] pt-3">
                 <div className="text-xs font-medium text-[var(--ve-text-secondary)]">
@@ -855,7 +1825,7 @@ export function TraceConfigModal({
                 {connectorsQuery.data?.map((c) => (
                   <div
                     key={c.id}
-                    className="flex items-center justify-between rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-2.5 py-1.5 text-xs"
+                    className="flex items-center justify-between gap-2 rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-2.5 py-1.5 text-xs"
                   >
                     <div>
                       <span className="font-medium text-[var(--ve-text-primary)]">{c.name}</span>{" "}
@@ -863,9 +1833,19 @@ export function TraceConfigModal({
                         ({c.connector_type})
                       </span>
                     </div>
-                    <SemanticBadge tone={c.is_active ? "pass" : "neutral"} variant="dot">
-                      {c.is_active ? (isVi ? "Hoạt động" : "Active") : "Inactive"}
-                    </SemanticBadge>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={testHealthMutation.isPending}
+                        onClick={() => testHealthMutation.mutate(c.id)}
+                      >
+                        {isVi ? "Thử kết nối" : "Test"}
+                      </Button>
+                      <SemanticBadge tone={c.is_active ? "pass" : "neutral"} variant="dot">
+                        {c.is_active ? (isVi ? "Hoạt động" : "Active") : "Inactive"}
+                      </SemanticBadge>
+                    </div>
                   </div>
                 ))}
               </div>
