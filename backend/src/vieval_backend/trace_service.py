@@ -40,6 +40,7 @@ from vieval_backend.models import (
 from vieval_core.artifacts import LocalFilesystemArtifactStore
 from vieval_core.network_guard import NetworkPolicy
 from vieval_core.trace_collector import (
+    LIVE_TRACE_CONNECTOR_TYPES,
     LIVE_TRACE_LOCKED_P42,
     TraceConnectorConfig,
     TraceCorrelationQuery,
@@ -80,11 +81,12 @@ def _check_trace_id_ownership_conflict(
     run_id: str,
     turn: TurnExecution,
     trace_id: str | None,
+    allow_self_rebind: bool = False,
 ) -> str | None:
     """Verify under lock that `trace_id` does not contradict `turn` or belong to another turn."""
     if not trace_id:
         return None
-    if turn.trace_ref_id and turn.trace_ref_id != trace_id:
+    if not allow_self_rebind and turn.trace_ref_id and turn.trace_ref_id != trace_id:
         return "contradictory_trace_id"
     other_turn_owner = db.execute(
         select(TurnExecution.id)
@@ -139,7 +141,11 @@ def validate_trace_connector_config(raw: dict[str, Any]) -> TraceConnectorConfig
             message="Trace connector configuration validation failed.",
             details={"fields": safe_locs[:10], "error_count": len(exc.errors())},
         ) from exc
-    if cfg.allow_live_calls and LIVE_TRACE_LOCKED_P42:
+    if (
+        cfg.connector_type not in LIVE_TRACE_CONNECTOR_TYPES
+        and cfg.allow_live_calls
+        and LIVE_TRACE_LOCKED_P42
+    ):
         raise AppError(
             status_code=400,
             code="LIVE_TRACE_LOCKED_P42",
@@ -264,9 +270,13 @@ def check_trace_connector_health(
             message="Trace connector not found in this project.",
         )
     cfg = TraceConnectorConfig.model_validate(json.loads(row.config_json or "{}"))
+    is_live = cfg.connector_type in LIVE_TRACE_CONNECTOR_TYPES
+    origins = list(allowed_local_origins or [])
+    if is_live and cfg.base_url:
+        origins.append(cfg.base_url)
     policy = NetworkPolicy(
-        allow_external_cloud=False,
-        allowed_origins=list(allowed_local_origins or []),
+        allow_external_cloud=is_live,
+        allowed_origins=origins,
     )
     connector = build_trace_connector(cfg, policy=policy)
     result = connector.health_check()
@@ -343,7 +353,11 @@ def build_run_trace_config_snapshot(
                 message="Selected trace connector does not exist or is inactive in this project.",
             )
         cfg = TraceConnectorConfig.model_validate(json.loads(conn.config_json or "{}"))
-        if cfg.allow_live_calls and LIVE_TRACE_LOCKED_P42:
+        if (
+            cfg.connector_type not in LIVE_TRACE_CONNECTOR_TYPES
+            and cfg.allow_live_calls
+            and LIVE_TRACE_LOCKED_P42
+        ):
             raise AppError(
                 status_code=400,
                 code="LIVE_TRACE_LOCKED_P42",
@@ -388,6 +402,116 @@ def build_run_trace_config_snapshot(
 
     return {
         "enabled": connector_snap is not None and connector_snap["connector_type"] != "none",
+        "connector": connector_snap,
+        "extraction_profile": profile_snap,
+    }
+
+
+def build_auto_trace_config_snapshot(
+    db: Session,
+    *,
+    project_id: str,
+    run_mode: str,
+    target_snapshot: dict[str, Any] | None,
+    trace_extraction_profile_id: str | None = None,
+) -> dict[str, Any] | None:
+    """Zero-config auto-trace for live runs: derive Langflow Monitor from Target or inherit project's live connector."""
+    if run_mode != "live":
+        return None
+
+    connector_snap: dict[str, Any] | None = None
+
+    # 1. Auto-derive Langflow Monitor directly from a Langflow target's base_url + flow_id
+    if isinstance(target_snapshot, dict) and target_snapshot.get("adapter_type") == "langflow":
+        cfg_ns = target_snapshot.get("config_non_secret")
+        if isinstance(cfg_ns, dict):
+            raw_base = str(cfg_ns.get("base_url") or cfg_ns.get("endpoint_url") or "").strip()
+            flow_id = str(cfg_ns.get("flow_id") or "").strip() or None
+            if "/api/v1/run/" in raw_base:
+                parts = raw_base.split("/api/v1/run/", 1)
+                raw_base = parts[0].rstrip("/")
+                if not flow_id and parts[1]:
+                    flow_id = parts[1].strip("/").split("/", 1)[0] or None
+            if raw_base:
+                try:
+                    auto_cfg = TraceConnectorConfig(
+                        connector_type="langflow_monitor",
+                        base_url=raw_base,
+                        project_key=flow_id,
+                        correlation_strategy="trace_id_then_session_turn",
+                        max_poll_attempts=3,
+                        allow_live_calls=True,
+                    )
+                    connector_snap = {
+                        "connector_id": None,
+                        "name": f"{target_snapshot.get('target_name') or 'Langflow'} (Auto Monitor)",
+                        "connector_type": "langflow_monitor",
+                        "has_secret_ref": bool(target_snapshot.get("secret_ref_id")),
+                        "auto_derived": True,
+                        "config": auto_cfg.model_dump(mode="json"),
+                    }
+                except Exception:
+                    connector_snap = None
+
+    # 2. For non-Langflow live targets, inherit the project's most recent active live TraceConnector
+    if connector_snap is None:
+        live_conn = db.execute(
+            select(TraceConnector)
+            .where(
+                TraceConnector.project_id == project_id,
+                TraceConnector.is_active.is_(True),
+                TraceConnector.connector_type.in_(sorted(LIVE_TRACE_CONNECTOR_TYPES)),
+            )
+            .order_by(TraceConnector.updated_at.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        if live_conn is not None:
+            return build_run_trace_config_snapshot(
+                db,
+                project_id=project_id,
+                trace_connector_id=live_conn.id,
+                trace_extraction_profile_id=trace_extraction_profile_id,
+            )
+
+    if connector_snap is None:
+        return None
+
+    default_prof = build_default_langfuse_extraction_profile()
+    profile_snap: dict[str, Any]
+    if trace_extraction_profile_id:
+        prof = db.get(TraceExtractionProfile, trace_extraction_profile_id)
+        if prof is not None and prof.project_id == project_id:
+            p_cfg = TraceExtractionProfileConfig.model_validate(json.loads(prof.config_json or "{}"))
+            profile_snap = {
+                "profile_id": prof.id,
+                "profile_key": prof.profile_key,
+                "version_number": prof.version_number,
+                "name": prof.name,
+                "config_hash": prof.config_hash,
+                "config": p_cfg.model_dump(mode="json"),
+            }
+        else:
+            profile_snap = {
+                "profile_id": None,
+                "profile_key": "default_langfuse_preset",
+                "version_number": 1,
+                "name": "Default Full Trace Preset",
+                "config_hash": compute_extraction_profile_hash(default_prof),
+                "config": default_prof.model_dump(mode="json"),
+            }
+    else:
+        profile_snap = {
+            "profile_id": None,
+            "profile_key": "default_langfuse_preset",
+            "version_number": 1,
+            "name": "Default Full Trace Preset",
+            "config_hash": compute_extraction_profile_hash(default_prof),
+            "config": default_prof.model_dump(mode="json"),
+        }
+
+    return {
+        "enabled": True,
+        "auto_derived": True,
         "connector": connector_snap,
         "extraction_profile": profile_snap,
     }
@@ -486,7 +610,11 @@ def _build_frozen_epoch_snapshots(
                 message="Trace connector not found in this project.",
             )
         cfg = TraceConnectorConfig.model_validate(json.loads(conn_row.config_json or "{}"))
-        if cfg.allow_live_calls and LIVE_TRACE_LOCKED_P42:
+        if (
+            cfg.connector_type not in LIVE_TRACE_CONNECTOR_TYPES
+            and cfg.allow_live_calls
+            and LIVE_TRACE_LOCKED_P42
+        ):
             raise AppError(
                 status_code=400,
                 code="LIVE_TRACE_LOCKED_P42",
@@ -502,7 +630,11 @@ def _build_frozen_epoch_snapshots(
     elif isinstance(trace_cfg_snap, dict) and isinstance(trace_cfg_snap.get("connector"), dict):
         conn_node = trace_cfg_snap["connector"]
         cfg = TraceConnectorConfig.model_validate(conn_node.get("config") or {})
-        if cfg.allow_live_calls and LIVE_TRACE_LOCKED_P42:
+        if (
+            cfg.connector_type not in LIVE_TRACE_CONNECTOR_TYPES
+            and cfg.allow_live_calls
+            and LIVE_TRACE_LOCKED_P42
+        ):
             raise AppError(
                 status_code=400,
                 code="LIVE_TRACE_LOCKED_P42",
@@ -757,7 +889,11 @@ def collect_trace_for_turn(
     if isinstance(frozen_conn_snap, dict):
         connector_id = frozen_conn_snap.get("connector_id")
         connector_cfg = TraceConnectorConfig.model_validate(frozen_conn_snap.get("config") or {})
-        if connector_cfg.allow_live_calls and LIVE_TRACE_LOCKED_P42:
+        if (
+            connector_cfg.connector_type not in LIVE_TRACE_CONNECTOR_TYPES
+            and connector_cfg.allow_live_calls
+            and LIVE_TRACE_LOCKED_P42
+        ):
             raise AppError(
                 status_code=400,
                 code="LIVE_TRACE_LOCKED_P42",
@@ -898,9 +1034,13 @@ def collect_trace_for_turn(
         else None
     )
 
+    is_live = connector_cfg.connector_type in LIVE_TRACE_CONNECTOR_TYPES
+    origins = list(allowed_local_origins or [])
+    if is_live and connector_cfg.base_url:
+        origins.append(connector_cfg.base_url)
     policy = NetworkPolicy(
-        allow_external_cloud=False,
-        allowed_origins=list(allowed_local_origins or []),
+        allow_external_cloud=is_live,
+        allowed_origins=origins,
     )
     connector = build_trace_connector(connector_cfg, policy=policy, http_client=http_client)
     fetch_res = connector.fetch_trace(
@@ -999,7 +1139,12 @@ def collect_trace_for_turn(
             event_type="trace_missing" if final_status == "missing" else "trace_error",
         )
 
-    # H02: Serialize cross-turn ownership of (run_id, matched_trace_id) across collector & offline
+    # H02: Serialize cross-turn ownership of (run_id, matched_trace_id) across collector & offline.
+    # Langflow Monitor uses distinct ID namespaces across HTTP responses, /monitor/transactions,
+    # and /monitor/traces (full Span Tree). Allow upgrading the same turn's trace_ref_id while
+    # still strictly enforcing cross-turn ownership (trace_id_owned_by_other_turn).
+    allow_self_rebind = fetch_res.provenance == "langflow_monitor_live"
+    effective_correlation_proof = dict(fetch_res.correlation_proof)
     if fetch_res.matched_trace_id:
         _acquire_trace_ownership_lock(db, run_id=run.id, trace_id=fetch_res.matched_trace_id)
         ownership_err = _check_trace_id_ownership_conflict(
@@ -1007,6 +1152,7 @@ def collect_trace_for_turn(
             run_id=run.id,
             turn=turn,
             trace_id=fetch_res.matched_trace_id,
+            allow_self_rebind=allow_self_rebind,
         )
         if ownership_err is not None:
             finalize_trace_poll_state(turn, attempts_used=effective_poll_attempt)
@@ -1022,7 +1168,7 @@ def collect_trace_for_turn(
                 profile_hash=profile_hash,
                 matched_trace_id=None,
                 correlation_proof={
-                    **fetch_res.correlation_proof,
+                    **effective_correlation_proof,
                     "rejected_trace_id": fetch_res.matched_trace_id,
                     "ownership_conflict": ownership_err,
                 },
@@ -1040,6 +1186,12 @@ def collect_trace_for_turn(
                 ),
                 event_type="trace_error",
             )
+        if (
+            allow_self_rebind
+            and turn.trace_ref_id
+            and turn.trace_ref_id != fetch_res.matched_trace_id
+        ):
+            effective_correlation_proof["previous_trace_ref_id"] = turn.trace_ref_id
 
     # Found raw trace payload -> extract & normalize
     norm = extract_and_normalize_trace(fetch_res.raw_trace_bytes, profile_cfg)
@@ -1117,7 +1269,7 @@ def collect_trace_for_turn(
         profile_id=profile_id,
         profile_hash=profile_hash,
         matched_trace_id=fetch_res.matched_trace_id,
-        correlation_proof=fetch_res.correlation_proof,
+        correlation_proof=effective_correlation_proof,
         raw_artifact_id=raw_art_id,
         raw_sha256=norm.raw_sha256,
         parse_status=norm.parse_status,

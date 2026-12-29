@@ -831,7 +831,9 @@ def run_preflight(
             }
         )
 
-    if trace_connector_id or trace_extraction_profile_id:
+    if trace_connector_id == "none":
+        pass
+    elif trace_connector_id or trace_extraction_profile_id:
         from vieval_backend.trace_service import build_run_trace_config_snapshot
 
         try:
@@ -1039,13 +1041,25 @@ def create_run_from_preflight(
         }
 
     trace_config_snap: dict[str, Any] | None = None
-    if trace_connector_id or trace_extraction_profile_id:
+    if trace_connector_id == "none":
+        trace_config_snap = None
+    elif trace_connector_id or trace_extraction_profile_id:
         from vieval_backend.trace_service import build_run_trace_config_snapshot
 
         trace_config_snap = build_run_trace_config_snapshot(
             db,
             project_id=project_id,
             trace_connector_id=trace_connector_id,
+            trace_extraction_profile_id=trace_extraction_profile_id,
+        )
+    elif run_mode == "live":
+        from vieval_backend.trace_service import build_auto_trace_config_snapshot
+
+        trace_config_snap = build_auto_trace_config_snapshot(
+            db,
+            project_id=project_id,
+            run_mode=run_mode,
+            target_snapshot=safe_target_snapshot,
             trace_extraction_profile_id=trace_extraction_profile_id,
         )
 

@@ -696,6 +696,31 @@ def create_evaluation_job(
     return job, False
 
 
+def _renew_evaluation_job_lease(
+    db: Session,
+    *,
+    evaluation_job_id: str,
+    claimed_epoch: int,
+    worker_id: str,
+    lease_duration_sec: int,
+) -> bool:
+    """Extend lease_expires_at during long-running Live LLM Judge loops to avoid false expiry."""
+    now = _utcnow()
+    job_hb = _lock_row(db, EvaluationJob, EvaluationJob.id, evaluation_job_id)
+    if (
+        job_hb is None
+        or job_hb.status != "running"
+        or job_hb.lease_epoch != claimed_epoch
+        or job_hb.lease_owner != worker_id
+    ):
+        db.rollback()
+        return False
+    job_hb.lease_expires_at = now + timedelta(seconds=lease_duration_sec)
+    job_hb.updated_at = now
+    db.commit()
+    return True
+
+
 def execute_evaluation_job_sync(
     db: Session,
     *,
@@ -1088,6 +1113,15 @@ def execute_evaluation_job_sync(
                     budget_tracker=budget_tracker,
                 )
                 turn_aggs.append(turn_agg)
+
+                if live_judge_caller is not None:
+                    _renew_evaluation_job_lease(
+                        db,
+                        evaluation_job_id=evaluation_job_id,
+                        claimed_epoch=claimed_epoch,
+                        worker_id=worker_id,
+                        lease_duration_sec=lease_duration_sec,
+                    )
 
                 provenance_base = {
                     "run_id": run.id,
@@ -1587,7 +1621,14 @@ def get_run_evaluation_overview(
 
     def _ser_job(j: EvaluationJob) -> dict[str, Any]:
         j_sum = json.loads(j.summary_json or "{}")
-        j_mode = j_sum.get("judge_mode") or ("offline_mock" if j.judge_enabled else "disabled")
+        frozen_cfg = json.loads(j.frozen_config_json or "{}")
+        frozen_mode = frozen_cfg.get("judge_mode")
+        fallback_mode = (
+            "live_authorized"
+            if frozen_mode == "live"
+            else ("offline_mock" if j.judge_enabled else "disabled")
+        )
+        j_mode = j_sum.get("judge_mode") or fallback_mode
         if locked_case_ids:
             j_sum = {"blind_locked": True, "blind_locked_cases": len(locked_case_ids)}
         return {
