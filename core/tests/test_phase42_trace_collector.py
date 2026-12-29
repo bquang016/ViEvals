@@ -569,3 +569,22 @@ def test_p071_live_trace_connector_hardens_client_flags_and_blocks_metadata(
     assert captured_kwargs.get("trust_env") is False
     assert captured_kwargs.get("follow_redirects") is False
 
+    # 3. Injected http_client branch MUST also enforce follow_redirects=False & SSRF validation
+    injected_kwargs: dict[str, object] = {}
+
+    class _DummyInjectedClient:
+        def get(self, url: str, **kwargs: object) -> httpx.Response:
+            injected_kwargs.update(kwargs)
+            return httpx.Response(200, json={"traces": []}, request=httpx.Request("GET", url))
+
+    injected_conn = LiveTraceConnector(
+        cfg,
+        policy=policy,
+        http_client=_DummyInjectedClient(),  # type: ignore[arg-type]
+    )
+    with pytest.raises(NetworkPolicyError):
+        injected_conn._http_get("http://169.254.169.254/latest/meta-data/")
+    resp2 = injected_conn._http_get("http://127.0.0.1:7860/api/v1/monitor/traces")
+    assert resp2.status_code == 200
+    assert injected_kwargs.get("follow_redirects") is False
+

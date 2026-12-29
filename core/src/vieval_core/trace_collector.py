@@ -1640,7 +1640,11 @@ class LiveTraceConnector(TraceConnector):
         headers = self._build_headers()
         if self.http_client is not None:
             return self.http_client.get(
-                url, params=params, headers=headers, timeout=self.config.timeout_sec
+                url,
+                params=params,
+                headers=headers,
+                timeout=self.config.timeout_sec,
+                follow_redirects=False,
             )
         with httpx.Client(
             timeout=self.config.timeout_sec,
