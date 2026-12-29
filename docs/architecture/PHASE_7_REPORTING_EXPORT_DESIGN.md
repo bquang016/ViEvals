@@ -34,28 +34,42 @@ Toàn bộ tầng Reporting & Export của Phase 7 đọc **chỉ-đọc (read-o
 1. **Project Reporting Overview:** tổng hợp các lần chạy (`runs`) trong dự án hiện tại (không làm Regression Diff so sánh 2 run và không làm Project Quality/Release Gate `L05` theo `ADD-P72-ROADMAP-V20`).
 2. **Run Report Detail:** phân tích chi tiết 1 lần chạy theo 2 mức độ (**Cấp Case** và **Cấp Turn**) kèm drill-down trực tiếp vào drawer chi tiết từng case/turn (tái sử dụng `TraceDetailsDrawer` & `TurnEvaluationSection`).
 
-### 2.2. Nguồn Verdict (`verdict_source`) & Quy tắc phân tách
-Người dùng chọn tường minh nguồn đánh giá trên thanh lọc báo cáo (không trộn lẫn mập mờ):
+### 2.2. Nguồn Verdict (`verdict_source`) & Quy tắc phân tách nhất quán
+Người dùng chọn tường minh nguồn đánh giá trên thanh lọc báo cáo (không trộn lẫn mập mờ giữa trạng thái, PIC và lý do):
 
-| `verdict_source` | Ý nghĩa | Nguồn dữ liệu |
+| `verdict_source` | Ý nghĩa | Quy tắc nguồn cho `status` / `pic` / `reason` |
 | :--- | :--- | :--- |
-| `hybrid_ai` *(mặc định khi có eval)* | Kết quả AI tổng hợp (Rule + LLM Judge nếu bật) | `evaluation_results` (`scope = case/turn`, `is_current = TRUE`) |
-| `rule_only` | Chỉ các tiêu chí deterministic bằng code | `evaluation_results` lọc `evaluator_kind = 'deterministic'` |
-| `llm_judge` | Chỉ các tiêu chí do LLM Judge chấm | `evaluation_results` lọc `evaluator_kind = 'llm_judge'` (trả `NOT_EVALUATED` nếu Judge tắt) |
-| `qc_final` | Quyết định cuối cùng có ưu tiên QC: lấy `human_reviews` mới nhất (`qc_final`/`revision`/`blind_original`), nếu chưa review thì giữ trạng thái `NOT_EVALUATED` (hoặc hiển thị song song AI verdict ở cột riêng với nhãn nguồn rõ ràng) | `human_reviews` (join `review_queue_items`) + hiển thị tách biệt `ai_verdict` |
+| `hybrid_ai` *(mặc định khi có eval)* | Kết quả AI tổng hợp (Rule + LLM Judge nếu bật) | Đọc từ `evaluation_results` (`is_current = TRUE`, `scope = case/turn`). |
+| `rule_only` | Chỉ các tiêu chí deterministic bằng code | Đọc từ `evaluation_results` lọc `evaluator_kind = 'deterministic'`. |
+| `llm_judge` | Chỉ các tiêu chí do LLM Judge chấm | Đọc từ `evaluation_results` lọc `evaluator_kind = 'llm_judge'` (trả `NOT_EVALUATED` nếu Judge tắt). |
+| `qc_final_strict` | Chỉ tính kết quả đã có QC xác nhận | Chỉ đọc từ `human_reviews` mới nhất (`qc_final`/`revision`/`blind_original`). Case chưa có human review giữ nguyên **`NOT_EVALUATED`** (tuyệt đối không fallback sang AI). |
+| `qc_override_or_ai` *(opt-in — dùng cho preset 13 cột)* | Ưu tiên QC-Final, fallback AI khi chưa review QC | Nếu có `human_reviews`: cả 3 cột `eval_final_status`, `eval_pic`, `eval_final_reason` **cùng lấy từ bản ghi QC đó**. Nếu chưa có human review: cả 3 cột **cùng lấy từ `hybrid_ai`** (chưa chấm AI → `NOT_EVALUATED`). Tuyệt đối không trộn status của QC với reason của AI. |
 
-### 2.3. Công thức Metric & Mẫu số tường minh (`MET07–MET09`, `RES12`)
+- **Gắn nhãn cấp độ QC trên dòng Turn (`case_level_qc`):** Do `human_reviews` được lưu ở cấp **`case_execution_id`** (Phase 6), khi báo cáo/export chạy ở mức `row_granularity = "turn"` mà hiển thị verdict/PIC/reason từ `human_reviews`, API & Preview bắt buộc trả kèm `verdict_grain = "case_level_qc"`, và chuỗi `eval_pic` / `eval_final_reason` được gắn nhãn rõ `(QC cấp Case)` / `(Case-level QC)` để tránh hiểu nhầm là QC chấm riêng từng turn.
 
-Mọi thẻ chỉ số trên Dashboard bắt buộc hiển thị **giá trị + tử số/mẫu số (`k / n`)**:
+### 2.3. Công thức Metric, Toàn Bộ Trạng Thái & Mẫu Số Tường Minh (`MET07–MET09`, `RES12`)
 
-- **Phân loại trạng thái (Mutual Exclusive theo từng đơn vị case/turn):**
-  - `PASS`, `FAIL`, `ERROR` (gồm execution `error` và `EVALUATION_ERROR`), `BLOCKED`, `NOT_EVALUATED`, `N/A`, `UNCERTAIN`.
+Mọi thẻ chỉ số trên Dashboard bắt buộc hiển thị **giá trị + tử số/mẫu số (`k / n`)** và đảm bảo tổng các trạng thái khớp chính xác `total_planned_items`:
+
+- **Phân loại trạng thái đầy đủ (Mutual Exclusive theo từng đơn vị case/turn):**
+  - `PASS`, `FAIL` (tập đã đánh giá đạt/không đạt — mẫu số của Pass Rate).
+  - `ERROR` (gồm execution `error` và `EVALUATION_ERROR`).
+  - `BLOCKED` (turn bị chặn do phụ thuộc hội thoại/precondition).
+  - `UNCERTAIN` (trạng thái thực thi/side-effect chưa xác định rõ).
+  - `CANCELLED` (bị hủy chủ động trước khi hoàn tất).
+  - `PENDING` (`queued` / `running` / in-flight chưa kết thúc).
+  - `NOT_EVALUATED` (đã chạy nhưng chưa chấm hoặc thiếu required evidence / Judge tắt).
+  - `N/A` (tiêu chí không áp dụng).
+  - Bất biến đối soát: `PASS + FAIL + ERROR + BLOCKED + UNCERTAIN + CANCELLED + PENDING + NOT_EVALUATED + N/A == total_planned_items`.
 - **Pass Rate:**
   $$\text{Pass Rate} = \frac{\text{PASS}}{\text{PASS} + \text{FAIL}} \times 100\%$$
   - Nếu `PASS + FAIL == 0` → trả về **`N/A`** (tuyệt đối không trả `0%` hay `100%`).
 - **Evaluation Coverage:**
-  $$\text{Coverage} = \frac{\text{PASS} + \text{FAIL}}{\text{Total Planned Items}} \times 100\%$$
-- **Category / Domain Breakdown:** nhóm theo `business_domain` (hoặc `section_name` trong frozen metadata, fallback `"Chưa phân loại"` / `"Uncategorized"`), xuất đủ cột `Total`, `PASS`, `FAIL`, `ERROR`, `NOT_EVALUATED`, `N/A`, `Pass Rate`, `Coverage`.
+  $$\text{Coverage} = \frac{\text{PASS} + \text{FAIL}}{\text{total\_planned\_items}} \times 100\%$$
+- **Execution Completion Rate:**
+  $$\text{Completion Rate} = \frac{\text{completed\_items}}{\text{total\_planned\_items}} \times 100\%$$
+  *(báo cáo tách riêng `ERROR`, `BLOCKED`, `UNCERTAIN`, `CANCELLED`, `PENDING`)*
+- **Category / Domain Breakdown:** nhóm theo `business_domain` (hoặc `section_name` trong frozen metadata, fallback `"Chưa phân loại"` / `"Uncategorized"`), xuất đủ cột `Total`, `PASS`, `FAIL`, `ERROR`, `BLOCKED`, `UNCERTAIN`, `CANCELLED`, `PENDING`, `NOT_EVALUATED`, `N/A`, `Pass Rate`, `Coverage`.
 - **Latency Percentiles (`P50`, `P95`, `P99`):**
   - Tính theo phương pháp **nearest-rank** trên tập `turn_executions.latency_ms IS NOT NULL` (đơn vị `ms`).
   - Luôn trả kèm `latency_sample_count` và `total_turns`; nếu `latency_sample_count == 0` → trả `null` (UI hiển thị `—`).
@@ -89,7 +103,7 @@ Mọi thẻ chỉ số trên Dashboard bắt buộc hiển thị **giá trị + 
 | **T06** | Granularity: `turn` vs `case` | `row_granularity = "turn"` (1 dòng/lượt, mặc định cho preset mentor) hoặc `"case"` (1 dòng/case, gom lịch sử hội thoại theo format có cấu trúc). |
 | **T07** | Bộ lọc dòng (`filters`) | Lọc theo `verdict_in`, `verdict_source`, `domains_in`, `trace_statuses_in`, `reviewed_only`, `repeat_index`. |
 | **T08** | Live Preview trước khi xuất | `POST /api/v1/runs/{run_id}/report/preview` trả về tối đa 20 dòng mẫu + tổng số dòng khớp + cảnh báo thiếu nguồn dữ liệu, 0 ghi DB, 0 gọi target/Judge. |
-| **T09** | Reproducible Export Snapshot | Mỗi lần xuất tạo bản ghi bất biến trong `report_exports` kèm `frozen_template_json`, `template_hash`, `filters_json`, `evaluation_job_id`, `row_count`, `artifact_ref_id`, `file_sha256`. |
+| **T09** | Reproducible Export Snapshot | Mỗi lần xuất tạo bản ghi bất biến trong `report_exports` kèm `frozen_template_json`, `template_hash`, `filters_json`, `evaluation_job_id`, **`source_manifest_json` + `source_manifest_hash` (chốt cứng danh sách `trace_evidence_ids[]`, `human_review_ids[]`, `run_snapshot_hash` tại thời điểm xuất)**, `row_count`, và giữ bất biến file `.xlsx` đã tạo (`artifact_ref_id`, `file_sha256` theo `SEC09`). Do `is_current` của trace/review có thể có bản ghi mới về sau, tải lại luôn phục vụ chính artifact `.xlsx` đóng băng kèm manifest đối chiếu. |
 | **T10** | Built-in Mentor 13-Column Preset | Seed sẵn preset cấu hình (`preset_key = "mentor_13_columns"`) thuần JSON — **Core engine tuyệt đối không hardcode logic riêng cho mentor hay FoodGo**. |
 | **T11** | An toàn & Định dạng Excel `.xlsx` | Dùng `openpyxl` (`write_only=True` cho quy mô 100–1.000+ dòng): hỗ trợ Unicode tiếng Việt, `wrap_text=True` cho multiline/JSON, serialize JSON gọn (`ensure_ascii=False`), **chống Formula Injection** (prefix `'` trước chuỗi bắt đầu bằng `=`, `+`, `-`, `@`, `\t`, `\r`), áp dụng mandatory secret masking (`SEC05`), kiểm tra quyền theo project (`get_owned_project`). |
 | **T12** | Phạm vi ngoài (Non-goals) | Không hỗ trợ người dùng viết công thức Excel tùy ý, không xây trình thiết kế layout/multi-sheet WYSIWYG, tuyệt đối **0 gọi target/Judge** lúc preview hay export. |
@@ -106,16 +120,25 @@ Preset được lưu dưới dạng `ReportTemplateConfig` chuẩn với `row_gr
 | 4 | `custom_nlp_sample` | `input.message` → `input.query` → `input.text` → `turn.resolved_input_json` | Serialize JSON nếu là object |
 | 5 | `custom_nlp_expected_dialog` | `expected.expected_behavior` → `expected.expected_output` | Trống `""` nếu không có expected |
 | 6 | `sheet_name` | `metadata.sheet_name` → `case.provenance.sheet_name` | Trống `""` |
-| 7 | `actual_chatbot_response` | `response.response_preview` → `trace.normalized_evidence.observed_response` | Trống `""` (kèm `error_code` nếu turn lỗi và bật cờ `show_error_fallback`) |
+| 7 | `actual_chatbot_response` | `response.full_text` (đọc từ `raw_response_artifact_id` qua `ArtifactStore` khi sẵn có) → fallback `response.preview` (`turn_executions.response_preview`, gắn cờ metadata `source_state = "truncated_preview"`) → `trace.normalized_evidence.observed_response` | Phân biệt rõ full response vs truncated preview; trống `""` nếu không có |
 | 8 | `card_render_object` | `trace.normalized_evidence.card_items` → `trace.selected_fields.card_items.value` | Serialize JSON (`ensure_ascii=False`) nếu có, trống `""` nếu thiếu |
 | 9 | `custom_actual_chatbot_suggestion` | `trace.normalized_evidence.suggestions` → `trace.selected_fields.suggestions.value` | Serialize JSON/multiline nếu có, trống `""` nếu thiếu |
-| 10 | `trace_id` | `trace.matched_trace_id` → `turn.trace_ref_id` | Trống `""` (tuyệt đối không bịa ID) |
-| 11 | `eval_final_status` | `verdict.resolved_status` (theo `verdict_source`: `qc_final` ưu tiên `human_reviews.human_verdict`, fallback `evaluation_results.verdict`, chưa chấm → `NOT_EVALUATED`) | Không bao giờ tự chuyển thành `PASS` |
-| 12 | `eval_pic` | `review.reviewer_name` (nếu có human review) → `"AI (" + evaluation.evaluator_kind + ")"` (nếu chỉ có AI) | Trống `""` nếu chưa đánh giá |
-| 13 | `eval_final_reason` | `review.reason` (nếu có human review) → `evaluation.reason` (nếu có AI) → `turn.error_message` (nếu lỗi thực thi) | Trống `""` |
+| 10 | `trace_id` | **Chỉ lấy canonical external trace ID:** `trace.matched_trace_id` (từ `turn_trace_evidences` với `is_current = TRUE` và `status IN ('collected', 'imported_offline', 'partial')`) | **Không** fallback sang internal `turn.id` hoặc `turn.trace_ref_id` chưa xác minh ngoài; nếu thiếu trả trống `""` với trạng thái `missing_external_trace` |
+| 11 | `eval_final_status` | `verdict.resolved_status` (preset mặc định dùng `verdict_source = "qc_override_or_ai"`, đồng bộ cùng nguồn với cột 12–13; nếu người dùng đổi sang `qc_final_strict` thì case chưa review trả `NOT_EVALUATED`) | Không bao giờ tự chuyển thành `PASS` |
+| 12 | `eval_pic` | Cùng nguồn thắng ở cột 11: nếu từ `human_reviews` → `review.reviewer_name` kèm nhãn `(QC cấp Case)` khi xuất mức Turn; nếu từ AI → `"AI (" + evaluation.evaluator_kind + ")"` | Trống `""` nếu `NOT_EVALUATED` |
+| 13 | `eval_final_reason` | Cùng nguồn thắng ở cột 11: nếu từ `human_reviews` → `review.reason` (kèm `[QC cấp Case]` ở mức Turn); nếu từ AI → `evaluation.reason`; nếu lỗi thực thi → `turn.error_message` | Trống `""` nếu không có |
 
-### 3.3. Quy tắc xử lý trạng thái Null / Missing / Invalid / Unknown
-- **Giá trị `null` hoặc đường dẫn JSONPath không tồn tại:** trả về chuỗi rỗng `""` trong ô Excel (không ghi `"None"` hay `"null"`), đồng thời trả `missing_cell_count` theo từng cột trong metadata preview để QA nhận diện trường thiếu.
+### 3.3. Quy tắc xử lý trạng thái Null / Missing / Invalid / Unknown & Bảo Vệ Blind Review Phía Server
+- **Phân biệt rõ 3 trạng thái nguồn dữ liệu trong preview & metadata:**
+  - `missing`: đường dẫn hợp lệ nhưng giá trị `null` hoặc khóa không tồn tại → ô Excel để trống `""` (không ghi `"None"`/`"null"`), ghi nhận vào `missing_cell_count`.
+  - `invalid`: đường dẫn JSONPath sai cú pháp hoặc raw artifact JSON hỏng không parse được → đánh dấu `invalid_source_count` trong preview/export metadata, giữ nguyên thông báo lỗi rõ ràng mà không crash export.
+  - `unknown`: dữ liệu không xác định được (ví dụ `cost_usd` / `usage_metadata_json` không có từ provider) → hiển thị `"Unknown"`, tuyệt đối không quy về `0`.
+- **Phân biệt Full Response vs Truncated Preview:** Namespace `response.full_text` đọc nội dung đầy đủ từ `raw_response_artifact_id` qua `ArtifactStore`; chỉ fallback sang `response.preview` khi không có raw artifact và gắn cờ `truncated_preview` trong metadata preview.
+- **Bảo vệ Blind Review bắt buộc ở phía Server (`enforce_blind_review_mask`):**
+  - Mọi endpoint Phase 7 (`GET /report`, `GET /report/rows`, `POST /report/preview`, `POST /report/export`, `GET /report/exports`) **và cả tuyến tải artifact `GET /api/v1/artifacts/{artifact_id}`** khi truy cập artifact thuộc `report_exports` đều chạy chung một lớp kiểm tra server-side:
+  - Nếu người dùng hiện tại đang có bất kỳ `ReviewQueueItem` ở trạng thái `pending` (`is_original_blind` chưa submit) cho `run_id` đó:
+    - Chặn trả về / ẩn hoàn toàn `ai_verdict`, `ai_reason`, `ai_score`, `hybrid_ai`/`llm_judge` trên các item đang pending blind (`403 BLIND_REVIEW_PENDING` cho export/download chứa AI verdict, hoặc mask trường AI thành `[Ẩn — chờ đánh giá mù]` trên drill-down).
+    - Không tồn tại bất kỳ đường dẫn thay thế (alternate route) nào làm rò rỉ nhãn AI của item đang chờ blind review.
 - **Dữ liệu object/array:** serialize bằng `json.dumps(val, ensure_ascii=False, indent=2)` (cắt ngưỡng an toàn 32,000 ký tự theo giới hạn 32,767 ký tự/ô của Excel kèm hậu tố `...[truncated]`).
 - **Formula Injection Defense:** mọi chuỗi sau khi chuẩn hóa bắt đầu bằng `=`, `+`, `-`, `@`, `\t`, `\r` đều được chèn dấu `'` ở đầu trước khi ghi vào ô `.xlsx` (trừ giá trị số thuần `int`/`float`).
 - **Secret Redaction:** chạy lại bộ masking chuẩn (`SEC05`) trên toàn bộ giá trị chuỗi/JSON trước khi xuất preview hoặc file `.xlsx`.
@@ -142,7 +165,7 @@ erDiagram
         text description
         varchar preset_key "nullable (e.g. mentor_13_columns)"
         varchar row_granularity "turn | case"
-        varchar default_verdict_source "hybrid_ai | rule_only | llm_judge | qc_final"
+        varchar default_verdict_source "hybrid_ai | rule_only | llm_judge | qc_final_strict | qc_override_or_ai"
         jsonb config_json "columns, filters, formatting options"
         varchar config_hash "sha256"
         boolean is_default
@@ -164,6 +187,8 @@ erDiagram
         jsonb frozen_template_json
         varchar template_hash
         jsonb filters_json
+        jsonb source_manifest_json "pinned trace_evidence_ids, human_review_ids, run_snapshot_hash"
+        varchar source_manifest_hash "sha256"
         integer row_count
         uuid artifact_ref_id FK
         varchar file_sha256
@@ -271,3 +296,22 @@ Tái sử dụng 100% UI Kit hiện có (`Card`, `DataTable`, `SelectMenu`, `Sem
 | **P7-AC11** | Full regression Phase 0–7 (Ruff, full Pytest, TSC, ESLint, Vitest, Vite build, Playwright E2E) | Raw logs toàn bộ quality gates |
 | **P7-AC12** | Tài liệu cài đặt & hướng dẫn sử dụng đầy đủ (`FIN24`) | Kiểm tra README, hướng dẫn chạy Docker/native và Limitations |
 | **P7-AC13** | Demo E2E thành công trên FoodGo hoặc target hiện có (không yêu cầu bot thứ 2, không Regression Diff, không Release Gate) | Evidence gói demo & file `.xlsx` mẫu xuất thực tế ở P7.4 |
+
+### 6.3. Quy Trình Bàn Giao UAT Cho Người Dùng (Áp Dụng Ở P7.3–P7.4 — Chỉ Thiết Kế Ở P7.2)
+
+Trước khi đóng P7.3 hoặc P7.4, hệ thống bắt buộc bàn giao gói UAT thực tế trên giao diện đang chạy (chờ người dùng nghiệm thu trực tiếp trước khi chốt closeout):
+
+1. **Môi trường & Đường dẫn UI đã xác minh:**
+   - URL cục bộ: `http://127.0.0.1:5178` (backend `http://127.0.0.1:8100`, 5 container Docker healthy, DB PostgreSQL 16 + Redis 7 giữ nguyên dữ liệu UAT).
+   - Đường dẫn menu: Sidebar **`Chạy kiểm thử`** → chọn Run đã chạy trên FoodGo / target hiện có → bấm **`Xem báo cáo`** / **`Xuất Excel`** (hoặc tab workspace **`Báo cáo & xuất dữ liệu`**).
+2. **Dữ liệu kiểm thử chuẩn bị sẵn:**
+   - Ít nhất 1 lần chạy đã hoàn tất trên FoodGo hoặc target hiện có gồm: hội thoại multi-turn, metadata (`user_id`, `section_name`, `sheet_name`), trace (kèm cả case có trace và case thiếu trace để kiểm tra trạng thái missing), kết quả AI evaluation và ít nhất 1 ca đã chấm QC review + 1 ca đang chờ Blind Review.
+3. **Các bước thao tác UAT cho người dùng:**
+   - Bước 1: Mở Reporting Dashboard, đối chiếu Pass Rate, Coverage, tử số/mẫu số, phân bổ danh mục, P50/P95/P99 latency, Trace coverage và trạng thái `Unknown` cost; chuyển đổi giữa `hybrid_ai` / `rule_only` / `qc_final_strict` / `qc_override_or_ai`.
+   - Bước 2: Mở modal **Xuất báo cáo Excel**, chọn **Preset Mentor (13 cột)** → bấm **Xem trước** (xác nhận 0 gọi bot/Judge) → bấm **Xuất .xlsx** → tải file về kiểm tra đúng 13 cột theo thứ tự và nhãn `(QC cấp Case)` ở mức Turn.
+   - Bước 3: Tạo mới / nhân bản 1 **Custom Template** với các cột hoàn toàn khác (đổi tên cột, đảo thứ tự, ánh xạ nested JSON path, bật bộ lọc) → **Xem trước** → **Xuất .xlsx**.
+   - Bước 4: Xác minh bảo vệ Blind Review (mục chưa submit blind không bị lộ AI verdict qua báo cáo, preview, export hay link tải artifact).
+4. **Bằng chứng Read-Back bắt buộc kèm bàn giao:**
+   - File `.xlsx` thực tế sinh từ engine cho cả **Mentor 13-column preset** và **Custom Template**.
+   - Kết quả đọc ngược bằng `openpyxl` xác nhận chính xác danh sách header, số dòng, Unicode tiếng Việt, JSON lồng nhau và chống Formula Injection.
+   - **Cổng chốt:** Dừng chờ xác nhận UAT của người dùng trước khi đánh dấu hoàn thành P7.3/P7.4.
