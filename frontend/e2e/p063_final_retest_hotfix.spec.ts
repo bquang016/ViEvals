@@ -18,10 +18,12 @@ function ensureShotDir() {
 
 interface SeededFixture {
   projectId: string;
+  draftDatasetId: string;
   draftDatasetName: string;
   publishedDatasetName: string;
   targetName: string;
   runName: string;
+  headers: Record<string, string>;
 }
 
 async function login(page: Page): Promise<string> {
@@ -60,6 +62,7 @@ async function seedFixtureInCurrentProject(page: Page, csrfToken: string): Promi
     data: { name: draftDatasetName, description: "P063 H01 E2E fixture" },
   });
   expect(dsDraftRes.status()).toBe(201);
+  const dsDraft = (await dsDraftRes.json()) as { id: string };
 
   // 2) Create Published Dataset (for H02 Live Preflight & H03 Run detail)
   const dsPubRes = await page.request.post(`${API_BASE}/api/v1/projects/${proj.id}/datasets`, {
@@ -134,10 +137,12 @@ async function seedFixtureInCurrentProject(page: Page, csrfToken: string): Promi
 
   return {
     projectId: proj.id,
+    draftDatasetId: dsDraft.id,
     draftDatasetName,
     publishedDatasetName,
     targetName,
     runName,
+    headers,
   };
 }
 
@@ -187,12 +192,49 @@ test.describe(`VIEVALS-P06.3 Real Browser E2E (${MODE.toUpperCase()})`, () => {
     } else {
       expect(headerPublishCount).toBe(1);
       expect(p40PublishCount).toBe(0);
-      // Also verify publishing via the single CTA creates 1 immutable snapshot with zero duplicate
+      // Also verify publishing via the single CTA creates strictly 1 immutable snapshot (API persisted check)
       await page.getByTestId("open-publish-dataset").click();
       await page.getByTestId("confirm-publish-dataset").click();
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(900);
       await expect(page.getByText(/Immutable/i).first()).toBeVisible({ timeout: 10_000 });
       await expect(page.getByTestId("open-publish-dataset")).toHaveCount(0);
+
+      const versRes = await page.request.get(`${API_BASE}/api/v1/datasets/${fx.draftDatasetId}/versions`);
+      expect(versRes.status()).toBe(200);
+      const vers = (await versRes.json()) as Array<{
+        version_number: number;
+        status: string;
+        is_immutable: boolean;
+        content_hash?: string;
+      }>;
+      const publishedVers = vers.filter((v) => v.status === "published");
+      expect(publishedVers).toHaveLength(1);
+      expect(publishedVers[0].version_number).toBe(1);
+      expect(publishedVers[0].is_immutable).toBe(true);
+      expect((publishedVers[0].content_hash ?? "").length).toBeGreaterThanOrEqual(32);
+
+      // Negative publish guard: re-publishing already-published dataset (no draft) MUST be rejected
+      const dupPubRes = await page.request.post(`${API_BASE}/api/v1/datasets/${fx.draftDatasetId}/publish`, {
+        headers: fx.headers,
+        data: {},
+      });
+      expect([400, 409, 422]).toContain(dupPubRes.status());
+
+      // Negative publish guard: empty draft dataset (0 cases) MUST be blocked from publishing
+      const emptyDsRes = await page.request.post(`${API_BASE}/api/v1/projects/${fx.projectId}/datasets`, {
+        headers: fx.headers,
+        data: { name: `P063 Empty Guard ${Date.now().toString().slice(-4)}`, description: "Negative publish guard" },
+      });
+      expect(emptyDsRes.status()).toBe(201);
+      const emptyDs = (await emptyDsRes.json()) as { id: string };
+      const emptyPubRes = await page.request.post(`${API_BASE}/api/v1/datasets/${emptyDs.id}/publish`, {
+        headers: fx.headers,
+        data: {},
+      });
+      expect([400, 409, 422]).toContain(emptyPubRes.status());
+      console.log(
+        `[H01:after:persisted] publishedVersions=${publishedVers.length} v=${publishedVers[0].version_number} dupStatus=${dupPubRes.status()} emptyGuardStatus=${emptyPubRes.status()}`,
+      );
     }
 
     // --- H02 (BUG-016 RT06): Execution Runs -> New Run -> Live Preflight (ZERO live calls) ---
@@ -256,6 +298,23 @@ test.describe(`VIEVALS-P06.3 Real Browser E2E (${MODE.toUpperCase()})`, () => {
       );
       expect(primaryText).not.toContain("UNKNOWN_COST_NO_HARD_MONETARY_CAP");
       expect(primaryText).not.toContain("Target monetary cost is Unknown");
+
+      // Technical diagnostic MUST be collapsed by default, and reveal raw code only when expanded
+      const techDetails = page.getByTestId("preflight-warning-technical").first();
+      await expect(techDetails).toBeVisible();
+      expect(await techDetails.getAttribute("open")).toBeNull();
+      await techDetails.locator("summary").click();
+      await expect(techDetails).toHaveAttribute("open", "");
+      const techText = await techDetails.innerText();
+      expect(techText).toContain("[UNKNOWN_COST_NO_HARD_MONETARY_CAP]");
+      expect(techText).toContain(`${expectedCap} requests`);
+
+      // Hard request cap & Live guardrail remain intact (zero paid live calls executed)
+      expect(expectedCap).toBeGreaterThan(0);
+      expect(visibleText).toContain(String(expectedCap));
+      console.log(
+        `[H02:after:guardrails] dynamicCap=${expectedCap} collapsedByDefault=true techRevealed=true`,
+      );
     }
 
     // Close Create Run modal without creating/starting a Live run (ZERO paid calls!)
@@ -289,25 +348,43 @@ test.describe(`VIEVALS-P06.3 Real Browser E2E (${MODE.toUpperCase()})`, () => {
       await page.waitForTimeout(300);
     }
 
-    // Targets & Versions -> Trace status banner + "Cấu hình Trace" CTA opens TraceConfigModal
+    // Targets & Versions -> Trace status banner + click NEW banner CTA opens TraceConfigModal
     await page.getByRole("button", { name: /Targets & Phiên bản/i }).click();
     await page.waitForTimeout(600);
     const targetTraceBtn = page.getByTestId("open-target-trace-config");
     await expect(targetTraceBtn).toBeVisible({ timeout: 10_000 });
     if (MODE === "after") {
-      await expect(page.getByTestId("targets-trace-status-banner")).toBeVisible({
-        timeout: 10_000,
+      const banner = page.getByTestId("targets-trace-status-banner");
+      await expect(banner).toBeVisible({ timeout: 10_000 });
+      const bannerText = await banner.innerText();
+      // Truthful unconfigured/configured status (never equating connector with live trace working)
+      expect(bannerText).toMatch(/Chưa cấu hình Trace|Đã cấu hình Trace/);
+      // Click the NEW banner CTA (targets-trace-banner-cta)
+      const bannerCta = page.getByTestId("targets-trace-banner-cta");
+      await expect(bannerCta).toBeEnabled();
+      await bannerCta.click();
+      await page.waitForTimeout(400);
+      await expect(
+        page.getByText(/Cấu hình Trace & Trích xuất bằng chứng|Trace Connector/i).first(),
+      ).toBeVisible({ timeout: 10_000 });
+      await page.screenshot({
+        path: path.join(SHOT_DIR, `${MODE}_h03_targets_trace_modal.png`),
+        fullPage: false,
       });
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(200);
+      console.log(`[H03:after:targets] bannerText=${bannerText.replace(/\s+/g, " ")} bannerCtaOpenedModal=true`);
+    } else {
+      await targetTraceBtn.click();
+      await page.waitForTimeout(400);
+      await expect(
+        page.getByText(/Cấu hình Trace & Trích xuất bằng chứng|Trace Connector/i).first(),
+      ).toBeVisible({ timeout: 10_000 });
+      await page.screenshot({
+        path: path.join(SHOT_DIR, `${MODE}_h03_targets_trace_modal.png`),
+        fullPage: false,
+      });
+      await page.keyboard.press("Escape");
     }
-    await targetTraceBtn.click();
-    await page.waitForTimeout(400);
-    await expect(
-      page.getByText(/Cấu hình Trace & Trích xuất bằng chứng|Trace Connector/i).first(),
-    ).toBeVisible({ timeout: 10_000 });
-    await page.screenshot({
-      path: path.join(SHOT_DIR, `${MODE}_h03_targets_trace_modal.png`),
-      fullPage: false,
-    });
-    await page.keyboard.press("Escape");
   });
 });

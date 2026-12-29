@@ -410,7 +410,11 @@ export function TargetsView() {
       <div data-testid="targets-trace-status-banner">
         <Card className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
           <div className="flex flex-wrap items-center gap-2">
-            {traceConnectorsQuery.isError ? (
+            {traceConnectorsQuery.isLoading ? (
+              <SemanticBadge tone="neutral" variant="dot">
+                {locale === "vi" ? "Đang tải trạng thái Trace..." : "Loading trace status..."}
+              </SemanticBadge>
+            ) : traceConnectorsQuery.isError ? (
               <SemanticBadge tone="fail" variant="dot">
                 {locale === "vi" ? "Lỗi tải cấu hình Trace" : "Trace config load error"}
               </SemanticBadge>
@@ -426,23 +430,28 @@ export function TargetsView() {
               </SemanticBadge>
             )}
             <span className="text-[var(--ve-text-secondary)]">
-              {traceConnectorsQuery.isError
+              {traceConnectorsQuery.isLoading
                 ? locale === "vi"
-                  ? "Không thể tải danh sách kết nối Trace. Nhấn Cấu hình Trace để kiểm tra lại."
-                  : "Could not load trace connectors. Open Configure trace to retry."
-                : (traceConnectorsQuery.data?.length ?? 0) > 0
+                  ? "Đang kiểm tra danh sách kết nối Trace của dự án hiện tại."
+                  : "Checking trace connectors for the current project."
+                : traceConnectorsQuery.isError
                   ? locale === "vi"
-                    ? "Kết nối Trace sẵn sàng gán khi tạo lượt chạy mới và chấm tiêu chí tool_trace."
-                    : "Trace connectors are ready to attach to new runs for tool_trace evaluation."
-                  : locale === "vi"
-                    ? "Chưa có nguồn Trace (Langfuse/OTel) cho dự án này. Bạn vẫn chạy kiểm thử bình thường; cấu hình Trace khi cần chấm tool_trace."
-                    : "No trace source (Langfuse/OTel) configured yet. Configure trace when evaluating tool_trace criteria."}
+                    ? "Không thể tải danh sách kết nối Trace. Nhấn Cấu hình Trace để kiểm tra lại."
+                    : "Could not load trace connectors. Open Configure trace to retry."
+                  : (traceConnectorsQuery.data?.length ?? 0) > 0
+                    ? locale === "vi"
+                      ? "Đã khai báo kết nối Trace trong dự án (cần collector thực tế hoạt động để thu thập bằng chứng live)."
+                      : "Trace connectors are registered (an active external collector is still required for live trace evidence)."
+                    : locale === "vi"
+                      ? "Chưa có nguồn Trace (Langfuse/OTel) cho dự án này. Bạn vẫn chạy kiểm thử bình thường; cấu hình Trace khi cần chấm tool_trace."
+                      : "No trace source (Langfuse/OTel) configured yet. Configure trace when evaluating tool_trace criteria."}
             </span>
           </div>
           <Button
             size="sm"
             variant="secondary"
             data-testid="targets-trace-banner-cta"
+            disabled={traceConnectorsQuery.isLoading}
             onClick={() => setTraceConfigOpen(true)}
           >
             <Activity className="h-3.5 w-3.5" aria-hidden="true" />

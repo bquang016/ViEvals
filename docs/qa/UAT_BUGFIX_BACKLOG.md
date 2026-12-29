@@ -13,17 +13,17 @@
 | Retest ID | User Result | Linked Bug / Scope | Verbatim User Feedback / Status | P06.3 Automated Status | Manual Retest Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **RT01** | **PASS** | Targets & Versions basic flow | User reported PASS (does NOT imply Trace discoverability PASS; see RT12). | PASS | Closed (PASS) |
-| **RT02** | **PASS** | Providers & dynamic models | User reported PASS (`BUG-005`–`009`). | PASS | Closed (PASS) |
-| **RT03** | **FAIL** | **`BUG-010` REOPENED (`H01`)** | User reported seeing two buttons: `"Xuất bản Snapshot"` and `"Xuất bản phiên bản"` on the actual import/draft/publish screen. | **Fixed + Real Browser E2E PASS** (removed duplicate `p40-publish-btn` in `IntegrationPrepPanel.tsx`; single header CTA `open-publish-dataset` publishes 1 immutable snapshot) | **Pending manual retest** |
-| **RT04** | **PASS** | Invalid file upload / metadata / preconditions | User reported PASS (`BUG-011`–`014`). | PASS | Closed (PASS) |
-| **RT05** | **PASS** | `$RESET` grouping & boundaries | User reported PASS (`BUG-015`). | PASS | Closed (PASS) |
-| **RT06** | **FAIL** | **`BUG-016` REOPENED (`H02`)** | User reported still seeing: `"[UNKNOWN_COST_NO_HARD_MONETARY_CAP] Target monetary cost is Unknown; execution limit is 156 requests."` | **Fixed + Real Browser E2E PASS** (localized `RunsView.tsx` & `QuickTestWizard.tsx` to Vietnamese with dynamic cap + collapsed technical `<details>` preserving cap/consent/diagnostic) | **Pending manual retest** |
-| **RT07** | **PASS** | Multi-turn completion integrity | User reported PASS (`BUG-017`). | PASS | Closed (PASS) |
-| **RT08** | **PASS** | Required `tool_trace` missing -> `NOT_EVALUATED` | User reported PASS (`BUG-019`). | PASS | Closed (PASS) |
-| **RT09** | **PASS** | Live LLM Judge & model allowlist | User reported PASS (`BUG-020`). | PASS | Closed (PASS) |
-| **RT10** | **PASS** | Blind review separated LLM/Rule/Hybrid/QC-Final | User reported PASS (`BUG-021`). | PASS | Closed (PASS) |
-| **RT11** | **PASS** | OJT Gate, `metric_basis`, Calibration vs Held-out guide | User reported PASS (`BUG-022`, `UX-023` on respective scopes). | PASS | Closed (PASS) |
-| **RT12** | **FAIL** | **`BUG-002` REOPENED / `BUG-018` (`H03`)** | User reported could not find Trace configuration in UI. (`BUG-018` external FoodGo trace collector blocker remains open; zero fake trace.) | **Fixed Discoverability + Real Browser E2E PASS** (added `targets-trace-status-banner` in `TargetsView.tsx` + `run-detail-open-trace-config` CTA in `RunsView.tsx` opening `TraceConfigModal`; `BUG-018` remains `BLOCKED_EXTERNAL`) | **Pending manual retest (discoverability); `BUG-018` BLOCKED_EXTERNAL** |
+| **RT02** | **PASS** | Providers & dynamic models (`BUG-005`–`009`) | User reported PASS. | PASS | Closed (PASS) |
+| **RT03** | **FAIL** | **`BUG-010` REOPENED (`H01`)** | User reported seeing two buttons: `"Xuất bản Snapshot"` and `"Xuất bản phiên bản"` on the actual import/draft/publish screen. | **Fixed + Real Browser E2E PASS** (removed duplicate `p40-publish-btn`; API verified 1 immutable published version + negative invalid-publish guard) | **Pending manual retest** |
+| **RT04** | **PASS** | **Test Case Detail** (`BUG-011`–`014`) | User reported PASS. | PASS | Closed (PASS) |
+| **RT05** | **PASS** | **Execution Integrity** (`BUG-015`, `BUG-017`) | User reported PASS. | PASS | Closed (PASS) |
+| **RT06** | **FAIL** | **`BUG-016` REOPENED (`H02`)** | User reported still seeing: `"[UNKNOWN_COST_NO_HARD_MONETARY_CAP] Target monetary cost is Unknown; execution limit is 156 requests."` | **Fixed + Real Browser E2E PASS** (Vietnamese dynamic cap in primary UI; raw diagnostic only inside collapsed `<details>`; cap & consent guard preserved) | **Pending manual retest** |
+| **RT07** | **PASS** | **LLM Judge** (`BUG-020`) | User reported PASS. | PASS | Closed (PASS) |
+| **RT08** | **PASS** | **Blind Review AI Comparison** (`BUG-021`) | User reported PASS. | PASS | Closed (PASS) |
+| **RT09** | **PASS** | **OJT Gate** (`BUG-022`) | User reported PASS. | PASS | Closed (PASS) |
+| **RT10** | **PASS** | **Calibration & Held-out** (`UX-023`) | User reported PASS. | PASS | Closed (PASS) |
+| **RT11** | **PASS** | **Required Trace** (`BUG-019`) | User reported PASS. | PASS | Closed (PASS) |
+| **RT12** | **FAIL** | **`BUG-002` REOPENED / `BUG-018` (`H03`)** | User reported could not find Trace configuration in UI. (`BUG-018` external FoodGo trace collector blocker remains open; zero fake trace.) | **Fixed Discoverability + Real Browser E2E PASS** (Targets `targets-trace-status-banner` + `targets-trace-banner-cta` & Run Detail `run-detail-open-trace-config` verified; `BUG-018` remains `BLOCKED_EXTERNAL`) | **Pending manual retest (discoverability); `BUG-018` BLOCKED_EXTERNAL** |
 
 ---
 
