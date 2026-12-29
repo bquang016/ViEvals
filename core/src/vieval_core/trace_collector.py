@@ -1642,7 +1642,11 @@ class LiveTraceConnector(TraceConnector):
             return self.http_client.get(
                 url, params=params, headers=headers, timeout=self.config.timeout_sec
             )
-        with httpx.Client(timeout=self.config.timeout_sec) as client:
+        with httpx.Client(
+            timeout=self.config.timeout_sec,
+            trust_env=False,
+            follow_redirects=False,
+        ) as client:
             return client.get(url, params=params, headers=headers)
 
     def health_check(self) -> dict[str, Any]:
@@ -1799,7 +1803,8 @@ class LiveTraceConnector(TraceConnector):
                     "latency_ms": sp.get("latencyMs"),
                 }
             )
-            ag = sp_outs.get("agent_result") if isinstance(sp_outs.get("agent_result"), dict) else {}
+            raw_ag = sp_outs.get("agent_result")
+            ag = raw_ag if isinstance(raw_ag, dict) else {}
             ag_msg = ag.get("message") if isinstance(ag.get("message"), dict) else {}
             ag_trace = ag_msg.get("trace") if isinstance(ag_msg.get("trace"), dict) else {}
             if ag_trace:

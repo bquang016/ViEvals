@@ -1214,7 +1214,7 @@ class TraceExtractionProfile(Base):
 
 
 class TurnTraceEvidence(Base):
-    """Immutable per-turn trace evidence snapshot preserving full collection history (P4.2 R07, R12)."""
+    """Immutable per-turn trace evidence snapshot preserving collection history (P4.2 R07/R12)."""
 
     __tablename__ = "turn_trace_evidences"
     __table_args__ = (

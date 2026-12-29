@@ -521,3 +521,51 @@ def test_f01_rejects_conflicting_aliases_and_nested_top_level_ids() -> None:
     assert parsed.records[3].invalid_identity_fields == []
     assert parsed.records[3].session_id == "S"
     assert parsed.records[3].turn_index == 2
+
+
+def test_p071_live_trace_connector_hardens_client_flags_and_blocks_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P07.1 F-01: LiveTraceConnector enforces trust_env=False, no redirects & SSRF."""
+    import httpx
+
+    from vieval_core.network_guard import NetworkPolicy, NetworkPolicyError
+    from vieval_core.trace_collector import LiveTraceConnector
+
+    cfg = TraceConnectorConfig(
+        connector_type="langflow_monitor",
+        base_url="http://127.0.0.1:7860",
+        allow_live_calls=True,
+    )
+    policy = NetworkPolicy(
+        allow_external_cloud=True,
+        allowed_origins=["http://127.0.0.1:7860"],
+    )
+    connector = LiveTraceConnector(cfg, policy=policy)
+
+    # 1. Cloud metadata URL MUST be blocked even when allow_external_cloud=True
+    with pytest.raises(NetworkPolicyError):
+        connector._http_get("http://169.254.169.254/latest/meta-data/")
+
+    # 2. Constructed httpx.Client MUST explicitly disable env proxies and redirects
+    captured_kwargs: dict[str, object] = {}
+
+    class _DummyClient:
+        def __init__(self, **kwargs: object) -> None:
+            captured_kwargs.update(kwargs)
+
+        def __enter__(self) -> _DummyClient:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def get(self, url: str, **kwargs: object) -> httpx.Response:
+            return httpx.Response(200, json={"traces": []}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "Client", _DummyClient)
+    resp = connector._http_get("http://127.0.0.1:7860/api/v1/monitor/traces")
+    assert resp.status_code == 200
+    assert captured_kwargs.get("trust_env") is False
+    assert captured_kwargs.get("follow_redirects") is False
+

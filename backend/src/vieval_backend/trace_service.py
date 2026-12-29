@@ -415,7 +415,10 @@ def build_auto_trace_config_snapshot(
     target_snapshot: dict[str, Any] | None,
     trace_extraction_profile_id: str | None = None,
 ) -> dict[str, Any] | None:
-    """Zero-config auto-trace for live runs: derive Langflow Monitor from Target or inherit project's live connector."""
+    """Zero-config auto-trace for live runs.
+
+    Derives Langflow Monitor from Target or inherits the project's live connector.
+    """
     if run_mode != "live":
         return None
 
@@ -442,9 +445,10 @@ def build_auto_trace_config_snapshot(
                         max_poll_attempts=3,
                         allow_live_calls=True,
                     )
+                    target_label = target_snapshot.get("target_name") or "Langflow"
                     connector_snap = {
                         "connector_id": None,
-                        "name": f"{target_snapshot.get('target_name') or 'Langflow'} (Auto Monitor)",
+                        "name": f"{target_label} (Auto Monitor)",
                         "connector_type": "langflow_monitor",
                         "has_secret_ref": bool(target_snapshot.get("secret_ref_id")),
                         "auto_derived": True,
@@ -481,7 +485,8 @@ def build_auto_trace_config_snapshot(
     if trace_extraction_profile_id:
         prof = db.get(TraceExtractionProfile, trace_extraction_profile_id)
         if prof is not None and prof.project_id == project_id:
-            p_cfg = TraceExtractionProfileConfig.model_validate(json.loads(prof.config_json or "{}"))
+            raw_cfg = json.loads(prof.config_json or "{}")
+            p_cfg = TraceExtractionProfileConfig.model_validate(raw_cfg)
             profile_snap = {
                 "profile_id": prof.id,
                 "profile_key": prof.profile_key,
