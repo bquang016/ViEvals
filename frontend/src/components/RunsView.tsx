@@ -253,10 +253,18 @@ export function RunsView({
 
   const traceConnectorsQuery = useQuery<TraceConnectorItem[]>({
     queryKey: ["trace-connectors", activeProjectId],
-    enabled: Boolean(activeProjectId) && (createOpen || traceConfigOpen),
+    enabled: Boolean(activeProjectId),
     queryFn: () =>
       apiFetch<TraceConnectorItem[]>(`/api/v1/projects/${activeProjectId}/trace-connectors`),
   });
+
+  const defaultProjectTraceConnectorId = useMemo(() => {
+    const list = (traceConnectorsQuery.data ?? []).filter((c) => c.is_active);
+    const live = list.find((c) =>
+      ["langflow_monitor", "langfuse_live", "generic_json_http"].includes(c.connector_type),
+    );
+    return (live ?? list[0])?.id ?? null;
+  }, [traceConnectorsQuery.data]);
 
   const traceProfilesQuery = useQuery<TraceProfileItem[]>({
     queryKey: ["trace-profiles", activeProjectId],
@@ -272,11 +280,21 @@ export function RunsView({
   });
 
   const bulkTraceRefetchMutation = useMutation({
-    mutationFn: (runId: string) =>
-      apiFetch<Record<string, unknown>>(`/api/v1/runs/${runId}/traces/refetch`, {
+    mutationFn: (runId: string) => {
+      const hasUnconfigured = (runTraceSummaryQuery.data?.status_counts?.not_configured ?? 0) > 0;
+      const overrideId =
+        hasUnconfigured && defaultProjectTraceConnectorId
+          ? defaultProjectTraceConnectorId
+          : undefined;
+      return apiFetch<Record<string, unknown>>(`/api/v1/runs/${runId}/traces/refetch`, {
         method: "POST",
-        body: JSON.stringify({ scope: "missing_or_error", execute_sync: true }),
-      }),
+        body: JSON.stringify({
+          scope: overrideId ? "all" : "missing_or_error",
+          execute_sync: true,
+          ...(overrideId ? { connector_override_id: overrideId } : {}),
+        }),
+      });
+    },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["run-trace-summary", selectedRunId] });
       void queryClient.invalidateQueries({ queryKey: ["turn-trace", selectedRunId] });
@@ -1031,7 +1049,7 @@ export function RunsView({
       {!isDedicatedRunTab && (
         <>
           <PageHeader
-            title={isVi ? "Chạy kiểm thử (Runs)" : "Execution Runs"}
+            title={qc.navRuns}
             subtitle={qc.qcRunListSubtitle}
             actions={
               <div className="flex items-center gap-2">
@@ -1915,6 +1933,7 @@ export function RunsView({
                           turnIndex={trn.turn_index}
                           traceStatus={trn.trace_status}
                           locale={locale}
+                          fallbackConnectorId={defaultProjectTraceConnectorId}
                           onRefetched={() => {
                             void queryClient.invalidateQueries({
                               queryKey: ["case-turns", selectedCaseId],
@@ -2134,11 +2153,12 @@ export function RunsView({
                   <FormField label={qc.qcTraceConnection}>
                     <SelectMenu
                       ariaLabel="Trace connector"
-                      placeholder={isVi ? "Không thu thập trace" : "No trace collection"}
+                      placeholder={qc.traceAutoByTarget}
                       value={traceConnectorId}
                       onChange={setTraceConnectorId}
                       options={[
-                        { value: "", label: isVi ? "Không thu thập trace" : "No trace collection" },
+                        { value: "", label: qc.traceAutoByTarget },
+                        { value: "none", label: qc.traceDisableForRun },
                         ...(traceConnectorsQuery.data ?? []).map((c) => ({
                           value: c.id,
                           label: `${c.name} (${c.connector_type})`,

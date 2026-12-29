@@ -946,7 +946,7 @@ export function DatasetsView({ tabId }: { tabId?: string } = {}) {
   return (
     <div className="space-y-4">
       <PageHeader
-        title={locale === "vi" ? "Datasets, Test Cases & Rules" : "Datasets, Test Cases & Rules"}
+        title={locale === "vi" ? "Bộ dữ liệu kiểm thử" : "Test datasets"}
         subtitle={
           locale === "vi"
             ? "No-code First: xây dựng test case đa lượt, nhập/xuất 4 định dạng, biến/persona/fixture và phiên bản bất biến."

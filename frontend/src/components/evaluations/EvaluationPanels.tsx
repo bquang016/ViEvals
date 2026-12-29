@@ -164,71 +164,90 @@ export function RunEvaluationSummaryBar({
   return (
     <div
       data-testid="run-evaluation-summary"
-      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-3 py-2 text-xs"
+      className="space-y-1.5 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-3 py-2 text-xs"
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="inline-flex items-center gap-1 font-semibold text-[var(--ve-text-primary)]">
-          <Scale className="h-3.5 w-3.5" aria-hidden="true" />
-          {isVi ? "Kết quả đánh giá" : "Evaluation"} #{job.evaluation_attempt_no}
-        </span>
-        <SemanticBadge variant="soft" tone={job.status === "completed" ? "pass" : "running"}>
-          {({ completed: qc.qcCompleted, failed: qc.qcFailed, queued: qc.qcQueued, running: qc.qcRunning } as Record<string, string>)[job.status] ?? job.status}
-        </SemanticBadge>
-        <span data-testid="eval-judge-disclosure">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1 font-semibold text-[var(--ve-text-primary)]">
+            <Scale className="h-3.5 w-3.5" aria-hidden="true" />
+            {isVi ? "Kết quả đánh giá" : "Evaluation"} #{job.evaluation_attempt_no}
+          </span>
           <SemanticBadge
-            variant="outline"
+            variant="soft"
             tone={
-              job.judge_mode === "live_authorized"
-                ? "uncertain"
-                : job.judge_enabled
-                  ? "running"
-                  : "neutral"
+              job.status === "completed"
+                ? "pass"
+                : job.status === "failed"
+                  ? "fail"
+                  : "running"
             }
           >
-            {job.judge_mode === "live_authorized"
-              ? isVi
-                ? `Judge: Live (${job.judge_model_id || "không khả dụng"})`
-                : `Judge: Live (${job.judge_model_id || "unavailable"})`
-              : job.judge_enabled
+            {({ completed: qc.qcCompleted, failed: qc.qcFailed, queued: qc.qcQueued, running: qc.qcRunning } as Record<string, string>)[job.status] ?? job.status}
+          </SemanticBadge>
+          <span data-testid="eval-judge-disclosure">
+            <SemanticBadge
+              variant="outline"
+              tone={
+                job.judge_mode === "live_authorized" || job.judge_mode === "live"
+                  ? "uncertain"
+                  : job.judge_enabled
+                    ? "running"
+                    : "neutral"
+              }
+            >
+              {job.judge_mode === "live_authorized" || job.judge_mode === "live"
                 ? isVi
-                  ? `Judge: Mock Offline (${job.judge_model_id || "không khả dụng"}) — 0 live calls`
-                  : `Judge: Mock Offline (${job.judge_model_id || "unavailable"}) — 0 live calls`
-                : isVi
-                  ? "Judge: Tắt (mặc định)"
-                  : "Judge: OFF (default)"}
-          </SemanticBadge>
-        </span>
-        {s.live_judge_usage && (
-          <span
-            data-testid="eval-live-usage-disclosure"
-            className="font-mono text-[11px] tabular-nums text-[var(--ve-text-muted)]"
-          >
-            {isVi ? "Gọi Judge:" : "Judge calls:"} {s.live_judge_usage.requests_used ?? 0}/
-            {s.live_judge_usage.max_requests ?? "?"} ·{" "}
-            {isVi ? "Tokens:" : "Tokens:"} {s.live_judge_usage.total_tokens ?? qc.qcUnknown} ·{" "}
-            {isVi ? "Chi phí:" : "Cost:"}{" "}
-            {s.live_judge_usage.cost_classification === "actual" &&
-            s.live_judge_usage.actual_cost_usd != null
-              ? `$${s.live_judge_usage.actual_cost_usd.toFixed(6)}`
-              : qc.qcUnknown}
+                  ? `Judge: Live (${job.judge_model_id || "không khả dụng"})`
+                  : `Judge: Live (${job.judge_model_id || "unavailable"})`
+                : job.judge_enabled
+                  ? isVi
+                    ? `Judge: Mock Offline (${job.judge_model_id || "không khả dụng"}) — 0 live calls`
+                    : `Judge: Mock Offline (${job.judge_model_id || "unavailable"}) — 0 live calls`
+                  : isVi
+                    ? "Judge: Tắt (mặc định)"
+                    : "Judge: OFF (default)"}
+            </SemanticBadge>
           </span>
-        )}
-        {job.same_model_disclosure && (
-          <SemanticBadge variant="soft" tone="uncertain">
-            {isVi ? "Cùng model với target" : "Same model as target"}
-          </SemanticBadge>
-        )}
+          {s.live_judge_usage && (
+            <span
+              data-testid="eval-live-usage-disclosure"
+              className="font-mono text-[11px] tabular-nums text-[var(--ve-text-muted)]"
+            >
+              {isVi ? "Gọi Judge:" : "Judge calls:"} {s.live_judge_usage.requests_used ?? 0}/
+              {s.live_judge_usage.max_requests ?? "?"} ·{" "}
+              {isVi ? "Tokens:" : "Tokens:"} {s.live_judge_usage.total_tokens ?? qc.qcUnknown} ·{" "}
+              {isVi ? "Chi phí:" : "Cost:"}{" "}
+              {s.live_judge_usage.cost_classification === "actual" &&
+              s.live_judge_usage.actual_cost_usd != null
+                ? `$${s.live_judge_usage.actual_cost_usd.toFixed(6)}`
+                : qc.qcUnknown}
+            </span>
+          )}
+          {job.same_model_disclosure && (
+            <SemanticBadge variant="soft" tone="uncertain">
+              {isVi ? "Cùng model với target" : "Same model as target"}
+            </SemanticBadge>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums text-[var(--ve-text-secondary)]">
+          <span className="text-[var(--ve-success-text)]">PASS: {s.pass_count ?? 0}</span>
+          <span className="text-[var(--ve-danger-text)]">FAIL: {s.fail_count ?? 0}</span>
+          <span>NOT_EVAL: {s.not_evaluated_count ?? 0}</span>
+          <span>N/A: {s.na_count ?? 0}</span>
+          <span>ERR: {s.evaluation_error_count ?? 0}</span>
+          <strong className="text-[var(--ve-text-primary)]">
+            {qc.qcCasePassRate} {passRatePct}
+          </strong>
+        </div>
       </div>
-      <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums text-[var(--ve-text-secondary)]">
-        <span className="text-[var(--ve-success-text)]">PASS: {s.pass_count ?? 0}</span>
-        <span className="text-[var(--ve-danger-text)]">FAIL: {s.fail_count ?? 0}</span>
-        <span>NOT_EVAL: {s.not_evaluated_count ?? 0}</span>
-        <span>N/A: {s.na_count ?? 0}</span>
-        <span>ERR: {s.evaluation_error_count ?? 0}</span>
-        <strong className="text-[var(--ve-text-primary)]">
-          {qc.qcCasePassRate} {passRatePct}
-        </strong>
-      </div>
+      {job.status === "failed" && job.error_message && (
+        <div
+          data-testid="eval-job-error-message"
+          className="rounded border border-[var(--ve-danger-border)] bg-[var(--ve-danger-bg)] px-2.5 py-1.5 text-[11px] text-[var(--ve-danger-text)]"
+        >
+          {job.error_message}
+        </div>
+      )}
     </div>
   );
 }
@@ -702,7 +721,7 @@ export function EvaluationConfigModal({
           max_judge_requests: judgeMode === "live" ? parsedMaxReq : null,
           max_output_tokens: Number(maxOutputTokens || "512"),
           force_re_evaluate: true,
-          execute_inline: true,
+          execute_inline: judgeMode !== "live",
         }),
       });
     },
@@ -796,7 +815,12 @@ export function EvaluationConfigModal({
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <button
               type="button"
-              onClick={() => setJudgeMode("off")}
+              onClick={() => {
+                setJudgeMode("off");
+                setCriteria((prev) =>
+                  prev.filter((c) => c.criterion_code !== "llm_rubric_judge"),
+                );
+              }}
               className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left transition-colors ${
                 judgeMode === "off"
                   ? "border-[var(--ve-text-primary)] bg-[var(--ve-bg-muted)]/70 ring-1 ring-[var(--ve-text-primary)]"
@@ -827,7 +851,28 @@ export function EvaluationConfigModal({
 
             <button
               type="button"
-              onClick={() => setJudgeMode("live")}
+              onClick={() => {
+                setJudgeMode("live");
+                setCriteria((prev) => {
+                  if (prev.some((c) => c.evaluator_type === "llm_judge")) return prev;
+                  return [
+                    ...prev,
+                    {
+                      criterion_code: "llm_rubric_judge",
+                      label: isVi ? "Chấm điểm theo Rubric (AI Judge)" : "Rubric evaluation (AI Judge)",
+                      evaluator_type: "llm_judge",
+                      scope: "turn",
+                      requirement_level: "required",
+                      config: {
+                        rubric: isVi
+                          ? "Đánh giá phản hồi của chatbot dựa trên hành vi kỳ vọng (expected_behavior): chính xác, đúng nghiệp vụ, không bịa thông tin và lịch sự."
+                          : "Evaluate chatbot response against expected_behavior: accurate, follows business rules, no hallucination, and polite.",
+                        pass_threshold: 0.6,
+                      },
+                    },
+                  ];
+                });
+              }}
               className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left transition-colors ${
                 judgeMode === "live"
                   ? "border-[var(--ve-text-primary)] bg-[var(--ve-bg-muted)]/70 ring-1 ring-[var(--ve-text-primary)]"
@@ -957,7 +1002,35 @@ export function EvaluationConfigModal({
             )}
 
             {judgeMode === "live" && (
-              <div className="pt-0.5">
+              <div className="space-y-2.5 pt-0.5">
+                {(() => {
+                  const judgeCritIdx = criteria.findIndex((c) => c.evaluator_type === "llm_judge");
+                  if (judgeCritIdx < 0) return null;
+                  const rubricVal = String(criteria[judgeCritIdx].config?.rubric ?? "");
+                  return (
+                    <FormField
+                      label={isVi ? "Tiêu chí chấm điểm AI (Rubric)" : "AI Judge rubric"}
+                      htmlFor="eval-modal-judge-rubric"
+                    >
+                      <Textarea
+                        id="eval-modal-judge-rubric"
+                        data-testid="eval-judge-rubric-input"
+                        rows={2}
+                        value={rubricVal}
+                        onChange={(e) => {
+                          const nextRubric = e.target.value;
+                          setCriteria((prev) =>
+                            prev.map((item, i) =>
+                              i === judgeCritIdx
+                                ? { ...item, config: { ...item.config, rubric: nextRubric } }
+                                : item,
+                            ),
+                          );
+                        }}
+                      />
+                    </FormField>
+                  );
+                })()}
                 <Checkbox
                   data-testid="eval-live-fee-ack"
                   checked={feeWarningAck}

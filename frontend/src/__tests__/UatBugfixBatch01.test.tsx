@@ -159,7 +159,7 @@ describe("VIEVALS-UAT-BUGFIX-BATCH-01 Regression Tests", () => {
     renderWithProviders(<ProvidersView />);
 
     expect(await screen.findByText("Danh mục cũ (cần làm mới)")).toBeInTheDocument();
-    expect(screen.getByText("Đã tải từ danh mục")).toBeInTheDocument();
+    expect(screen.getByText("Đã chọn (chưa thử gọi)")).toBeInTheDocument();
 
     fireEvent.click(screen.getByText("DeepSeek Prod"));
     expect(await screen.findByTestId("edit-provider-inline-btn")).toBeInTheDocument();

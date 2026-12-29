@@ -620,7 +620,7 @@ describe("Phase 4.1 Runs Workspace (P41-AC31, GUX01-08, L03)", () => {
     });
 
     renderRuns();
-    expect(await screen.findByText("Chạy kiểm thử (Runs)")).toBeTruthy();
+    expect(await screen.findByText("Chạy kiểm thử")).toBeTruthy();
     fireEvent.click(await screen.findByTestId("run-row-run-vi-1"));
     expect(await screen.findByText("Chưa chấm điểm · Judge tắt")).toBeTruthy();
 

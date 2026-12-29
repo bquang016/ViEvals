@@ -34,7 +34,7 @@ import { ReviewsView } from "./components/ReviewsView";
 import { RunsView } from "./components/RunsView";
 import { sceneBrandWordmark } from "./components/SceneToggle";
 import { TargetsView } from "./components/TargetsView";
-import { Button, DropdownMenu, Input, ModalDialog, SelectMenu, Tooltip } from "./components/ui";
+import { Button, DropdownMenu, Input, ModalDialog, SelectMenu, Tooltip, UiIcon } from "./components/ui";
 import { messages, type Locale } from "./i18n/messages";
 import {
   useAppStore,
@@ -96,6 +96,20 @@ export function App() {
   const [tabSearch, setTabSearch] = useState("");
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
+  const [visitedByProject, setVisitedByProject] = useState<{
+    projectId: string | null;
+    sections: WorkspaceTabKind[];
+  }>({ projectId: activeProjectId, sections: [activeSection] });
+
+  useEffect(() => {
+    setVisitedByProject((prev) => {
+      if (prev.projectId !== activeProjectId) {
+        return { projectId: activeProjectId, sections: [activeSection] };
+      }
+      if (prev.sections.includes(activeSection)) return prev;
+      return { ...prev, sections: [...prev.sections, activeSection] };
+    });
+  }, [activeProjectId, activeSection]);
 
   const [pendingCloseAction, setPendingCloseAction] = useState<
     | { type: "single"; tabId: string; dirtyLabels: string[] }
@@ -393,115 +407,281 @@ export function App() {
     tabScrollContainerRef.current?.scrollBy({ left: delta, behavior: "smooth" });
   };
 
+  const activeProject =
+    (projectsQuery.data ?? []).find((p) => p.id === activeProjectId) ?? null;
   const currentSectionLabel = t[SECTION_TITLE_KEYS[activeSection]] ?? activeSection;
   const closableUnpinnedCount = tabs.filter((tb) => tb.closable && !tb.pinned).length;
   const closableOtherUnpinnedCount = activeTab
     ? tabs.filter((tb) => tb.closable && !tb.pinned && tb.id !== activeTab.id).length
     : 0;
+  const isQuickTestActive = activeTab
+    ? activeTab.kind === "quick_test"
+    : activeSection === "quick_test";
+
+  const renderNavItem = ({
+    kind,
+    titleKey,
+    icon: Icon,
+  }: {
+    kind: WorkspaceTabKind;
+    titleKey: string;
+    icon: typeof LayoutDashboard;
+  }) => {
+    const isActive = activeTab ? activeTab.kind === kind : activeSection === kind;
+    const label = t[titleKey] ?? titleKey;
+    const btn = (
+      <button
+        key={kind}
+        type="button"
+        data-testid={`nav-${kind}`}
+        aria-label={sidebarCollapsed ? label : undefined}
+        aria-current={isActive ? "page" : undefined}
+        onClick={() => setActiveSection(kind)}
+        className={`group relative flex h-8 cursor-pointer items-center rounded-md text-[13px] transition-colors duration-150 ${
+          sidebarCollapsed ? "w-8 justify-center px-0" : "w-full gap-2.5 px-2.5"
+        } ${
+          isActive
+            ? "bg-[var(--ve-bg-muted)] font-medium text-[var(--ve-text-primary)]"
+            : "font-normal text-[var(--ve-text-secondary)] hover:bg-[var(--ve-bg-muted)]/60 hover:text-[var(--ve-text-primary)]"
+        }`}
+      >
+        {isActive && !sidebarCollapsed && (
+          <span
+            aria-hidden="true"
+            className="absolute top-1.5 bottom-1.5 left-0 w-[2.5px] rounded-r-full bg-[var(--ve-text-primary)]"
+          />
+        )}
+        <UiIcon
+          icon={Icon}
+          size="md"
+          className={
+            isActive
+              ? "text-[var(--ve-text-primary)]"
+              : "text-[var(--ve-text-muted)] transition-colors group-hover:text-[var(--ve-text-primary)]"
+          }
+        />
+        {!sidebarCollapsed && <span className="truncate">{label}</span>}
+      </button>
+    );
+
+    if (sidebarCollapsed) {
+      return (
+        <Tooltip key={kind} side="right" content={label} className="flex w-full justify-center">
+          {btn}
+        </Tooltip>
+      );
+    }
+    return btn;
+  };
+
+  const isSectionMounted = (kind: WorkspaceTabKind) =>
+    activeSection === kind ||
+    (visitedByProject.projectId === activeProjectId && visitedByProject.sections.includes(kind));
+
+  const projectOptions = (projectsQuery.data ?? []).map((p) => ({
+    value: p.id,
+    label: p.name,
+    dotTone: (p.id === activeProjectId ? "pass" : "neutral") as "pass" | "neutral",
+  }));
 
   return (
     <div className="flex min-h-screen bg-[var(--ve-bg-canvas)] text-[var(--ve-text-primary)]">
-      {/* Collapsible Left Sidebar: 240px <-> 56px icon rail (DR-05) */}
+      {/* Collapsible Left Sidebar: 248px <-> 60px icon rail (Neon / Browserbase / Vercel pattern) */}
       <aside
         data-testid="app-sidebar"
         data-collapsed={sidebarCollapsed ? "true" : "false"}
-        className={`flex shrink-0 flex-col border-r border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] transition-[width] duration-150 ${
-          sidebarCollapsed ? "w-14" : "w-60"
+        className={`sticky top-0 flex h-screen shrink-0 flex-col border-r border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] transition-[width] duration-150 ${
+          sidebarCollapsed ? "w-[60px]" : "w-[248px]"
         }`}
       >
+        {/* Top Brand Row */}
         <div
-          className={`flex h-11 items-center border-b border-[var(--ve-border-default)] px-3 ${
+          className={`flex h-12 shrink-0 items-center px-3 ${
             sidebarCollapsed ? "justify-center" : "justify-between"
           }`}
         >
-          {!sidebarCollapsed && (
-            <div className="flex items-center overflow-hidden">
+          {!sidebarCollapsed ? (
+            <div className="flex min-w-0 items-center overflow-hidden">
               <img
                 src={sceneBrandWordmark[scene]}
                 alt={t.appName}
-                className="h-7 w-auto max-w-[164px] shrink-0 object-contain"
+                className="h-7 w-auto max-w-[168px] shrink-0 object-contain"
               />
             </div>
+          ) : (
+            <Tooltip side="right" content={t.appName} className="flex justify-center">
+              <button
+                type="button"
+                aria-label={t.navOverview}
+                onClick={() => setActiveSection("overview")}
+                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-xs font-semibold text-[var(--ve-text-primary)] hover:bg-[var(--ve-bg-muted)]"
+              >
+                VE
+              </button>
+            </Tooltip>
           )}
-          <Tooltip side="right" content={sidebarCollapsed ? t.expandSidebar : t.collapseSidebar}>
+        </div>
+
+        {/* Primary Quick Action CTA */}
+        <div className={`shrink-0 px-2.5 pb-2 ${sidebarCollapsed ? "flex justify-center" : ""}`}>
+          {sidebarCollapsed ? (
+            <Tooltip side="right" content={t.navQuickTest} className="flex justify-center">
+              <Button
+                size="sm"
+                variant={isQuickTestActive ? "primary" : "secondary"}
+                data-testid="nav-quick_test"
+                aria-label={t.navQuickTest}
+                onClick={() => setActiveSection("quick_test")}
+                className="h-8 w-8 px-0"
+              >
+                <UiIcon icon={Sparkles} size="sm" />
+              </Button>
+            </Tooltip>
+          ) : (
+            <Button
+              size="sm"
+              variant={isQuickTestActive ? "primary" : "secondary"}
+              data-testid="nav-quick_test"
+              onClick={() => setActiveSection("quick_test")}
+              className="w-full justify-start"
+            >
+              <UiIcon icon={Sparkles} size="sm" />
+              <span className="truncate">{t.navQuickTest}</span>
+            </Button>
+          )}
+        </div>
+
+        {/* Project Switcher (kept outside scrolling nav to avoid scroll-triggered popover jitter) */}
+        <div className="shrink-0 border-y border-[var(--ve-border-subtle)] px-2.5 py-2">
+          {!sidebarCollapsed ? (
+            <div className="space-y-1">
+              <div className="px-1 text-[11px] font-medium text-[var(--ve-text-muted)]">
+                {t.navProject}
+              </div>
+              <SelectMenu
+                ariaLabel={t.selectProject}
+                placeholder={t.selectProject}
+                value={activeProjectId ?? ""}
+                onChange={(val) => {
+                  if (val && val !== activeProjectId) {
+                    setActiveProjectId(val);
+                  }
+                }}
+                className="w-full"
+                options={
+                  projectOptions.length > 0
+                    ? projectOptions
+                    : [{ value: "", label: t.noProjects, disabled: true }]
+                }
+              />
+            </div>
+          ) : (
+            <div className="flex justify-center">
+              <Tooltip
+                side="right"
+                content={
+                  activeProject
+                    ? `${t.navProject}: ${activeProject.name}`
+                    : t.selectProject
+                }
+                className="flex justify-center"
+              >
+                <button
+                  type="button"
+                  aria-label={t.selectProject}
+                  onClick={toggleSidebar}
+                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] text-[11px] font-semibold text-[var(--ve-text-primary)] hover:bg-[var(--ve-bg-muted)]"
+                >
+                  {(activeProject?.name ?? "P").slice(0, 1).toUpperCase()}
+                </button>
+              </Tooltip>
+            </div>
+          )}
+        </div>
+
+        {/* Grouped Navigation */}
+        <nav
+          aria-label={t.navGlobal}
+          className={`min-h-0 flex-1 space-y-3 px-2.5 py-2.5 ${
+            sidebarCollapsed ? "overflow-visible" : "overflow-y-auto"
+          }`}
+        >
+          {/* Group 1: Workspace */}
+          <div className={`flex flex-col gap-0.5 ${sidebarCollapsed ? "items-center" : ""}`}>
+            {!sidebarCollapsed && (
+              <div className="px-2.5 pb-1 text-[11px] font-medium text-[var(--ve-text-muted)]">
+                {t.navGlobal}
+              </div>
+            )}
+            {renderNavItem({ kind: "overview", titleKey: "navOverview", icon: LayoutDashboard })}
+            {renderNavItem({ kind: "projects", titleKey: "navProjects", icon: FolderKanban })}
+          </div>
+
+          {/* Group 2: Active Project */}
+          <div
+            className={`flex flex-col gap-0.5 border-t border-[var(--ve-border-subtle)] pt-3 ${
+              sidebarCollapsed ? "items-center" : ""
+            }`}
+          >
+            {!sidebarCollapsed && (
+              <div className="px-2.5 pb-1 text-[11px] font-medium text-[var(--ve-text-muted)]">
+                {t.navProject}
+              </div>
+            )}
+            {renderNavItem({ kind: "targets", titleKey: "navTargets", icon: Target })}
+            {renderNavItem({ kind: "datasets", titleKey: "navDatasets", icon: Database })}
+            {renderNavItem({ kind: "runs", titleKey: "navRuns", icon: Play })}
+            {renderNavItem({ kind: "reviews", titleKey: "navReviews", icon: ClipboardCheck })}
+          </div>
+
+          {/* Group 3: System / Shared Configuration */}
+          <div
+            className={`flex flex-col gap-0.5 border-t border-[var(--ve-border-subtle)] pt-3 ${
+              sidebarCollapsed ? "items-center" : ""
+            }`}
+          >
+            {!sidebarCollapsed && (
+              <div className="px-2.5 pb-1 text-[11px] font-medium text-[var(--ve-text-muted)]">
+                {t.navSystem}
+              </div>
+            )}
+            {renderNavItem({ kind: "providers", titleKey: "navProviders", icon: Server })}
+          </div>
+        </nav>
+
+        {/* Grounded Footer Collapse Toggle (Neon pattern) */}
+        <div
+          className={`shrink-0 border-t border-[var(--ve-border-default)] p-2 ${
+            sidebarCollapsed ? "flex justify-center" : ""
+          }`}
+        >
+          <Tooltip
+            side="right"
+            content={sidebarCollapsed ? t.expandSidebar : t.collapseSidebar}
+            className={sidebarCollapsed ? "flex justify-center" : "flex w-full"}
+          >
             <button
               type="button"
               data-testid="toggle-sidebar"
               aria-label={sidebarCollapsed ? t.expandSidebar : t.collapseSidebar}
               onClick={toggleSidebar}
-              className="cursor-pointer rounded p-1 text-[var(--ve-text-muted)] hover:bg-[var(--ve-bg-muted)] hover:text-[var(--ve-text-primary)]"
+              className={`flex h-8 cursor-pointer items-center rounded-md text-xs font-medium text-[var(--ve-text-muted)] transition-colors hover:bg-[var(--ve-bg-muted)] hover:text-[var(--ve-text-primary)] ${
+                sidebarCollapsed ? "w-8 justify-center px-0" : "w-full gap-2.5 px-2.5"
+              }`}
             >
-              {sidebarCollapsed ? (
-                <PanelLeftOpen className="h-4 w-4" />
-              ) : (
-                <PanelLeftClose className="h-4 w-4" />
-              )}
+              <UiIcon
+                icon={sidebarCollapsed ? PanelLeftOpen : PanelLeftClose}
+                size="md"
+              />
+              {!sidebarCollapsed && <span className="truncate">{t.collapseSidebar}</span>}
             </button>
           </Tooltip>
         </div>
-
-        {!sidebarCollapsed && (
-          <div className="border-b border-[var(--ve-border-default)] p-2.5">
-            <span className="mb-1 block text-[10px] font-semibold tracking-wider text-[var(--ve-text-muted)] uppercase">
-              {t.navProject}
-            </span>
-            <SelectMenu
-              ariaLabel={t.selectProject}
-              placeholder={t.selectProject}
-              value={activeProjectId ?? ""}
-              onChange={(val) => setActiveProjectId(val || null)}
-              className="w-full"
-              options={[
-                { value: "", label: t.selectProject },
-                ...(projectsQuery.data ?? []).map((p) => ({ value: p.id, label: p.name })),
-              ]}
-            />
-          </div>
-        )}
-
-        <nav className="flex-1 space-y-0.5 p-2 text-xs">
-          {(
-            [
-              { kind: "overview", key: "navOverview", icon: LayoutDashboard },
-              { kind: "quick_test", key: "navQuickTest", icon: Sparkles },
-              { kind: "projects", key: "navProjects", icon: FolderKanban },
-              { kind: "targets", key: "navTargets", icon: Target },
-              { kind: "datasets", key: "navDatasets", icon: Database },
-              { kind: "runs", key: "navRuns", icon: Play },
-              { kind: "reviews", key: "navReviews", icon: ClipboardCheck },
-              { kind: "providers", key: "navProviders", icon: Server },
-            ] as const
-          ).map(({ kind, key, icon: Icon }) => {
-            const isActive = activeTab ? activeTab.kind === kind : activeSection === kind;
-            return (
-              <button
-                key={kind}
-                type="button"
-                data-testid={`nav-${kind}`}
-                onClick={() => setActiveSection(kind)}
-                className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors duration-150 ${
-                  isActive
-                    ? "bg-[var(--ve-bg-muted)] font-semibold text-[var(--ve-text-primary)]"
-                    : "font-medium text-[var(--ve-text-secondary)] hover:bg-[var(--ve-bg-muted)]/60 hover:text-[var(--ve-text-primary)]"
-                }`}
-              >
-                <Icon
-                  strokeWidth={1.75}
-                  className={`h-4 w-4 shrink-0 ${
-                    isActive ? "text-[var(--ve-text-primary)]" : "text-[var(--ve-text-muted)]"
-                  }`}
-                  aria-hidden="true"
-                />
-                {!sidebarCollapsed && <span>{t[key]}</span>}
-              </button>
-            );
-          })}
-        </nav>
       </aside>
 
       {/* Main Content Area: Object-Only Top Tab Bar + Mounted Workspace */}
       <div className="flex min-w-0 flex-1 flex-col bg-[var(--ve-bg-canvas)]">
-        <header className="flex h-11 items-center justify-between gap-2 border-b border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] px-3">
+        <header className="flex h-12 items-center justify-between gap-2 border-b border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] px-3">
           {/* Left: Current Section Anchor + Object-Only Scrollable Tab Strip (no ugly scrollbar) */}
           <div className="flex min-w-0 flex-1 items-center gap-1">
             <button
@@ -874,59 +1054,75 @@ export function App() {
           ref={mainScrollRef}
           className="flex-1 overflow-y-auto bg-[var(--ve-bg-canvas)] px-4 py-3"
         >
-          {/* Primary Sidebar Section Views (kept mounted for filter/scroll preservation) */}
-          <div
-            data-testid="section-panel-overview"
-            className={!activeTab && activeSection === "overview" ? "block min-w-0" : "hidden"}
-          >
-            <OverviewView />
-          </div>
-          <div
-            key={`sec-quick-test-${activeProjectId ?? "none"}`}
-            data-testid="section-panel-quick_test"
-            className={!activeTab && activeSection === "quick_test" ? "block min-w-0" : "hidden"}
-          >
-            <QuickTestWizard />
-          </div>
-          <div
-            data-testid="section-panel-projects"
-            className={!activeTab && activeSection === "projects" ? "block min-w-0" : "hidden"}
-          >
-            <ProjectsView />
-          </div>
-          <div
-            data-testid="section-panel-targets"
-            className={!activeTab && activeSection === "targets" ? "block min-w-0" : "hidden"}
-          >
-            <TargetsView />
-          </div>
-          <div
-            key={`sec-datasets-${activeProjectId ?? "none"}`}
-            data-testid="section-panel-datasets"
-            className={!activeTab && activeSection === "datasets" ? "block min-w-0" : "hidden"}
-          >
-            <DatasetsView />
-          </div>
-          <div
-            key={`sec-runs-${activeProjectId ?? "none"}`}
-            data-testid="section-panel-runs"
-            className={!activeTab && activeSection === "runs" ? "block min-w-0" : "hidden"}
-          >
-            <RunsView tabId="__section_runs__" isTabActive={!activeTab && activeSection === "runs"} />
-          </div>
-          <div
-            key={`sec-reviews-${activeProjectId ?? "none"}`}
-            data-testid="section-panel-reviews"
-            className={!activeTab && activeSection === "reviews" ? "block min-w-0" : "hidden"}
-          >
-            <ReviewsView />
-          </div>
-          <div
-            data-testid="section-panel-providers"
-            className={!activeTab && activeSection === "providers" ? "block min-w-0" : "hidden"}
-          >
-            <ProvidersView />
-          </div>
+          {/* Primary Sidebar Section Views (mounted on visit per project to avoid multi-view remount freeze) */}
+          {isSectionMounted("overview") && (
+            <div
+              data-testid="section-panel-overview"
+              className={!activeTab && activeSection === "overview" ? "block min-w-0" : "hidden"}
+            >
+              <OverviewView />
+            </div>
+          )}
+          {isSectionMounted("quick_test") && (
+            <div
+              key={`sec-quick-test-${activeProjectId ?? "none"}`}
+              data-testid="section-panel-quick_test"
+              className={!activeTab && activeSection === "quick_test" ? "block min-w-0" : "hidden"}
+            >
+              <QuickTestWizard />
+            </div>
+          )}
+          {isSectionMounted("projects") && (
+            <div
+              data-testid="section-panel-projects"
+              className={!activeTab && activeSection === "projects" ? "block min-w-0" : "hidden"}
+            >
+              <ProjectsView />
+            </div>
+          )}
+          {isSectionMounted("targets") && (
+            <div
+              data-testid="section-panel-targets"
+              className={!activeTab && activeSection === "targets" ? "block min-w-0" : "hidden"}
+            >
+              <TargetsView />
+            </div>
+          )}
+          {isSectionMounted("datasets") && (
+            <div
+              key={`sec-datasets-${activeProjectId ?? "none"}`}
+              data-testid="section-panel-datasets"
+              className={!activeTab && activeSection === "datasets" ? "block min-w-0" : "hidden"}
+            >
+              <DatasetsView />
+            </div>
+          )}
+          {isSectionMounted("runs") && (
+            <div
+              key={`sec-runs-${activeProjectId ?? "none"}`}
+              data-testid="section-panel-runs"
+              className={!activeTab && activeSection === "runs" ? "block min-w-0" : "hidden"}
+            >
+              <RunsView tabId="__section_runs__" isTabActive={!activeTab && activeSection === "runs"} />
+            </div>
+          )}
+          {isSectionMounted("reviews") && (
+            <div
+              key={`sec-reviews-${activeProjectId ?? "none"}`}
+              data-testid="section-panel-reviews"
+              className={!activeTab && activeSection === "reviews" ? "block min-w-0" : "hidden"}
+            >
+              <ReviewsView />
+            </div>
+          )}
+          {isSectionMounted("providers") && (
+            <div
+              data-testid="section-panel-providers"
+              className={!activeTab && activeSection === "providers" ? "block min-w-0" : "hidden"}
+            >
+              <ProvidersView />
+            </div>
+          )}
 
           {/* Open Object Tabs (Specific Runs, etc.) */}
           {tabs.map((tab) => {

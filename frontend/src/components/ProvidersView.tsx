@@ -477,27 +477,30 @@ export function ProvidersView() {
       }),
       colHelper.accessor("selected_model_id", {
         header: t.providerColModel,
-        cell: (info) => (
-          <div className="font-mono text-[11px]">
-            {info.getValue() ?? "—"}
-            {info.getValue() && (
-              <div className="mt-0.5 font-sans">
-                <SemanticBadge
-                  variant="outline"
-                  tone={
-                    info.row.original.selected_model_verification === "inference_verified"
-                      ? "pass"
-                      : info.row.original.selected_model_verification === "discovered"
-                        ? "neutral"
-                        : "blocked"
-                  }
-                >
-                  {formatModelVerification(info.row.original.selected_model_verification)}
-                </SemanticBadge>
-              </div>
-            )}
-          </div>
-        ),
+        cell: (info) => <span className="font-mono text-[11px]">{info.getValue() ?? "—"}</span>,
+      }),
+      colHelper.accessor("selected_model_verification", {
+        header: t.providerColModelStatus,
+        cell: (info) => {
+          if (!info.row.original.selected_model_id) {
+            return <span className="text-[11px] text-[var(--ve-text-muted)]">—</span>;
+          }
+          const verification = info.getValue();
+          return (
+            <SemanticBadge
+              variant="dot"
+              tone={
+                verification === "inference_verified"
+                  ? "pass"
+                  : verification === "discovered"
+                    ? "running"
+                    : "blocked"
+              }
+            >
+              {formatModelVerification(verification)}
+            </SemanticBadge>
+          );
+        },
       }),
       colHelper.accessor("last_health_status", {
         header: t.providerColHealth,
