@@ -99,6 +99,7 @@ export function ImportWizardModal({
   const [importFmt, setImportFmt] = useState<ImportFmt>("xlsx");
   const [importB64, setImportB64] = useState("");
   const [fileName, setFileName] = useState("");
+  const [fileError, setFileError] = useState<string | null>(null);
   const [columnMapping, setColumnMapping] = useState<Record<string, string>>({});
   const [refResolutions, setRefResolutions] = useState<Record<string, string>>({});
   const [skipDuplicates, setSkipDuplicates] = useState(false);
@@ -185,12 +186,32 @@ export function ImportWizardModal({
             onChange={async (e) => {
               const f = e.target.files?.[0];
               if (!f) return;
-              setFileName(f.name);
               const ext = f.name.split(".").pop()?.toLowerCase();
-              const fmt: ImportFmt =
-                ext === "xlsx" || ext === "csv" || ext === "json" || ext === "jsonl"
-                  ? ext
-                  : importFmt;
+              if (ext !== "xlsx" && ext !== "csv" && ext !== "json" && ext !== "jsonl") {
+                setFileError(
+                  locale === "vi"
+                    ? `Tệp '${f.name}' không được hỗ trợ. Chỉ chấp nhận .xlsx, .csv, .json hoặc .jsonl.`
+                    : `Unsupported file '${f.name}'. Allowed formats: .xlsx, .csv, .json, .jsonl.`,
+                );
+                setFileName("");
+                setImportB64("");
+                e.target.value = "";
+                return;
+              }
+              if (f.size === 0 || f.size > 10 * 1024 * 1024) {
+                setFileError(
+                  locale === "vi"
+                    ? "Tệp rỗng hoặc vượt quá giới hạn 10 MB."
+                    : "File is empty or exceeds the 10 MB limit.",
+                );
+                setFileName("");
+                setImportB64("");
+                e.target.value = "";
+                return;
+              }
+              setFileError(null);
+              setFileName(f.name);
+              const fmt: ImportFmt = ext;
               setImportFmt(fmt);
               const b64 = await fileToBase64(f);
               setImportB64(b64);
@@ -206,6 +227,15 @@ export function ImportWizardModal({
               });
             }}
           />
+          {fileError && (
+            <p
+              data-testid="import-file-error"
+              role="alert"
+              className="rounded-md border border-[var(--ve-danger-border)] bg-[var(--ve-danger-bg)] px-2.5 py-1.5 text-[11px] text-[var(--ve-danger-text)]"
+            >
+              {fileError}
+            </p>
+          )}
           {fileName && (
             <p className="font-mono text-[11px] text-[var(--ve-text-muted)]">
               {t.selectedFile(fileName)}

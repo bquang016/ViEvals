@@ -1,10 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  Bot,
+  ChevronLeft,
   ChevronRight,
   Database,
   ExternalLink,
   FileUp,
+  MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pause,
   Play,
   Plus,
@@ -12,6 +17,7 @@ import {
   RotateCcw,
   Settings2,
   Square,
+  Target,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { apiClient, apiFetch, normalizeApiError } from "../api/client";
@@ -189,6 +195,7 @@ export function RunsView({
   const [selectedCaseId, setSelectedCaseId] = useState<string | null>(null);
   const [caseStatusFilter, setCaseStatusFilter] = useState<string>("");
   const [caseVerdictFilter, setCaseVerdictFilter] = useState<string>("");
+  const [isCaseListCollapsed, setIsCaseListCollapsed] = useState<boolean>(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   // Create Run Modal state
@@ -273,7 +280,7 @@ export function RunsView({
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["run-trace-summary", selectedRunId] });
       void queryClient.invalidateQueries({ queryKey: ["turn-trace", selectedRunId] });
-      void queryClient.invalidateQueries({ queryKey: ["run-case-turns", selectedRunId] });
+      void queryClient.invalidateQueries({ queryKey: ["case-turns"] });
     },
     onError: (err) => setActionError(normalizeApiError(err).message),
   });
@@ -413,6 +420,20 @@ export function RunsView({
     },
   });
 
+  const filteredCases = useMemo(() => {
+    const items = casesQuery.data?.items ?? [];
+    if (!caseVerdictFilter) return items;
+    return items.filter((ce: CaseExec) => {
+      const v = runEvaluationsQuery.data?.case_results?.[ce.id]?.verdict ?? "NOT_EVALUATED";
+      return v === caseVerdictFilter;
+    });
+  }, [casesQuery.data, caseVerdictFilter, runEvaluationsQuery.data]);
+
+  const selectedCaseIndex = useMemo(
+    () => filteredCases.findIndex((c) => c.id === selectedCaseId),
+    [filteredCases, selectedCaseId],
+  );
+
   const selectedCaseExec = useMemo(
     () => (casesQuery.data?.items ?? []).find((c) => c.id === selectedCaseId) ?? null,
     [casesQuery.data, selectedCaseId],
@@ -497,6 +518,8 @@ export function RunsView({
         );
         void queryClient.invalidateQueries({ queryKey: ["run-detail", selectedRunId] });
         void queryClient.invalidateQueries({ queryKey: ["run-cases", selectedRunId] });
+        void queryClient.invalidateQueries({ queryKey: ["case-turns"] });
+        void queryClient.invalidateQueries({ queryKey: ["run-evaluations", selectedRunId] });
         void queryClient.invalidateQueries({ queryKey: ["runs", activeProjectId] });
       }
     };
@@ -1494,55 +1517,113 @@ export function RunsView({
             </details>
           </div>
 
-          {/* Full-Height Hairline Master-Detail Split (Linear/Braintrust style — no nested cards) */}
-          <div className="grid grid-cols-1 overflow-hidden rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] lg:grid-cols-12">
-            <div className="border-b border-[var(--ve-border-default)] p-3 lg:col-span-4 lg:border-r lg:border-b-0">
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
-                <h4 className="text-xs font-semibold">
-                  {isVi ? "Danh sách Test Case" : "Case Executions"}
-                </h4>
-                <div className="flex items-center gap-1.5">
-                  <div className="w-32">
-                    <SelectMenu
-                      ariaLabel="Filter verdicts"
-                      testId="case-verdict-filter"
-                      value={caseVerdictFilter}
-                      onChange={setCaseVerdictFilter}
-                      options={[
-                        { value: "", label: isVi ? "Mọi kết quả" : "All verdicts" },
-                        { value: "PASS", label: "PASS" },
-                        { value: "FAIL", label: "FAIL" },
-                        { value: "NOT_EVALUATED", label: isVi ? "Chưa đánh giá" : "Not evaluated" },
-                        { value: "EVALUATION_ERROR", label: isVi ? "Lỗi chấm điểm" : "Eval error" },
-                        { value: "N/A", label: "N/A" },
-                      ]}
-                    />
+          {/* Full-Height Hairline Master-Detail Split with Collapsible Case Sidebar (Braintrust style) */}
+          <div className="grid grid-cols-1 overflow-hidden rounded-xl border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] lg:grid-cols-12">
+            {!isCaseListCollapsed && (
+              <div
+                data-testid="case-list-panel"
+                className="border-b border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)]/40 p-3 lg:col-span-4 lg:border-r lg:border-b-0"
+              >
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <h4 className="text-xs font-semibold text-[var(--ve-text-primary)]">
+                      {isVi ? "Danh sách Test Case" : "Case executions"}
+                    </h4>
+                    <span className="rounded-full bg-[var(--ve-bg-muted)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--ve-text-secondary)]">
+                      {filteredCases.length}
+                    </span>
                   </div>
-                  <div className="w-32">
-                    <SelectMenu
-                      ariaLabel="Filter cases"
-                      value={caseStatusFilter}
-                      onChange={setCaseStatusFilter}
-                      options={[
-                        { value: "", label: isVi ? "Mọi trạng thái" : "All statuses" },
-                        { value: "completed", label: formatStatusLabel("completed", locale) },
-                        { value: "running", label: formatStatusLabel("running", locale) },
-                        { value: "error", label: formatStatusLabel("error", locale) },
-                        { value: "blocked", label: formatStatusLabel("blocked", locale) },
-                        { value: "uncertain", label: formatStatusLabel("uncertain", locale) },
-                      ]}
-                    />
-                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    data-testid="collapse-case-list-btn"
+                    aria-label={isVi ? "Thu gọn danh sách Test Case" : "Collapse test case list"}
+                    onClick={() => setIsCaseListCollapsed(true)}
+                  >
+                    <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden xl:inline">{isVi ? "Thu gọn" : "Hide"}</span>
+                  </Button>
                 </div>
-              </div>
-              <div className="max-h-[64vh] divide-y divide-[var(--ve-border-subtle)] overflow-y-auto">
-                {(casesQuery.data?.items ?? [])
-                  .filter((ce: CaseExec) => {
-                    if (!caseVerdictFilter) return true;
-                    const v = runEvaluationsQuery.data?.case_results?.[ce.id]?.verdict ?? "NOT_EVALUATED";
-                    return v === caseVerdictFilter;
-                  })
-                  .map((ce: CaseExec) => (
+                <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
+                  <SelectMenu
+                    ariaLabel="Filter verdicts"
+                    testId="case-verdict-filter"
+                    variant="pill"
+                    size="sm"
+                    value={caseVerdictFilter}
+                    onChange={setCaseVerdictFilter}
+                    className="min-w-[126px] flex-1"
+                    options={[
+                      { value: "", label: isVi ? "Mọi kết quả" : "All verdicts" },
+                      { value: "PASS", label: "PASS", dotTone: "pass" },
+                      { value: "FAIL", label: "FAIL", dotTone: "fail" },
+                      {
+                        value: "NOT_EVALUATED",
+                        label: isVi ? "Chưa đánh giá" : "Not evaluated",
+                        dotTone: "neutral",
+                      },
+                      {
+                        value: "EVALUATION_ERROR",
+                        label: isVi ? "Lỗi chấm điểm" : "Eval error",
+                        dotTone: "fail",
+                      },
+                      { value: "N/A", label: "N/A", dotTone: "neutral" },
+                    ]}
+                  />
+                  <SelectMenu
+                    ariaLabel="Filter cases"
+                    variant="pill"
+                    size="sm"
+                    value={caseStatusFilter}
+                    onChange={setCaseStatusFilter}
+                    className="min-w-[126px] flex-1"
+                    options={[
+                      { value: "", label: isVi ? "Mọi trạng thái" : "All statuses" },
+                      {
+                        value: "completed",
+                        label: formatStatusLabel("completed", locale),
+                        dotTone: "pass",
+                      },
+                      {
+                        value: "running",
+                        label: formatStatusLabel("running", locale),
+                        dotTone: "running",
+                      },
+                      {
+                        value: "error",
+                        label: formatStatusLabel("error", locale),
+                        dotTone: "fail",
+                      },
+                      {
+                        value: "blocked",
+                        label: formatStatusLabel("blocked", locale),
+                        dotTone: "blocked",
+                      },
+                      {
+                        value: "uncertain",
+                        label: formatStatusLabel("uncertain", locale),
+                        dotTone: "uncertain",
+                      },
+                    ]}
+                  />
+                </div>
+                <div className="max-h-[66vh] divide-y divide-[var(--ve-border-subtle)] overflow-y-auto rounded-lg border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-canvas)]">
+                  {filteredCases.map((ce: CaseExec) => {
+                    const totalTurns = ce.total_turns ?? 0;
+                    const completedTurns = ce.completed_turns ?? 0;
+                    const loadedTurnsForCase =
+                      selectedCaseId === ce.id ? (turnsQuery.data ?? []) : null;
+                    const hasIncompleteLoadedTurn = Boolean(
+                      loadedTurnsForCase &&
+                        loadedTurnsForCase.length > 0 &&
+                        loadedTurnsForCase.some((t) => t.status !== "completed"),
+                    );
+                    const effectiveStatus =
+                      ce.status === "completed" &&
+                      ((totalTurns > 0 && completedTurns < totalTurns) || hasIncompleteLoadedTurn)
+                        ? "running"
+                        : ce.status;
+                    return (
                   <button
                     key={ce.id}
                     type="button"
@@ -1559,6 +1640,13 @@ export function RunsView({
                         {ce.external_case_key}
                         {ce.repeat_index > 1 ? ` (lần ${ce.repeat_index})` : ""}
                       </div>
+                      {totalTurns > 1 && (
+                        <div className="font-mono text-[10px] tabular-nums text-[var(--ve-text-muted)]">
+                          {isVi
+                            ? `${completedTurns}/${totalTurns} lượt đã nhận phản hồi`
+                            : `${completedTurns}/${totalTurns} turns completed`}
+                        </div>
+                      )}
                       {ce.fixture_status !== "not_required" && (
                         <div className="text-[10px] text-[var(--ve-text-muted)]">
                           Fixture: {ce.fixture_status}
@@ -1574,26 +1662,70 @@ export function RunsView({
                           {runEvaluationsQuery.data.case_results[ce.id].verdict}
                         </SemanticBadge>
                       )}
-                      <SemanticBadge variant="soft" tone={statusTone(ce.status)}>
-                        {formatStatusLabel(ce.status, locale)}
+                      <SemanticBadge variant="soft" tone={statusTone(effectiveStatus)}>
+                        {formatStatusLabel(effectiveStatus, locale)}
                       </SemanticBadge>
                     </div>
                   </button>
-                ))}
+                    );
+                  })}
               </div>
             </div>
+            )}
 
-            <div className="p-3 lg:col-span-8">
-              <div className="mb-2 flex items-center justify-between gap-2 border-b border-[var(--ve-border-subtle)] pb-2">
-                <h4 className="text-xs font-semibold">
-                  {isVi
-                    ? "Chi tiết từng lượt: Đầu vào · Kỳ vọng · Phản hồi thực tế"
-                    : "Turn Details: Input · Expected · Actual Output"}
-                </h4>
-                {selectedCaseExec && (
-                  <span className="font-mono text-[11px] text-[var(--ve-text-muted)]">
-                    {selectedCaseExec.external_case_key}
-                  </span>
+            <div className={isCaseListCollapsed ? "p-4 lg:col-span-12" : "p-4 lg:col-span-8"}>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ve-border-subtle)] pb-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  {isCaseListCollapsed && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      data-testid="expand-case-list-btn"
+                      onClick={() => setIsCaseListCollapsed(false)}
+                    >
+                      <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                      {isVi ? "Mở danh sách" : "Show list"}
+                    </Button>
+                  )}
+                  <h4 className="text-sm font-semibold text-[var(--ve-text-primary)]">
+                    {isVi ? "Chi tiết từng lượt" : "Turn details"}
+                  </h4>
+                  {selectedCaseExec && (
+                    <span className="rounded-md bg-[var(--ve-bg-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ve-text-primary)]">
+                      {selectedCaseExec.external_case_key}
+                    </span>
+                  )}
+                </div>
+                {filteredCases.length > 1 && selectedCaseIndex >= 0 && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs tabular-nums text-[var(--ve-text-muted)]">
+                      {selectedCaseIndex + 1} / {filteredCases.length}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      aria-label={isVi ? "Ca trước" : "Previous case"}
+                      disabled={selectedCaseIndex <= 0}
+                      onClick={() => {
+                        const prev = filteredCases[selectedCaseIndex - 1];
+                        if (prev) setSelectedCaseId(prev.id);
+                      }}
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      aria-label={isVi ? "Ca tiếp theo" : "Next case"}
+                      disabled={selectedCaseIndex >= filteredCases.length - 1}
+                      onClick={() => {
+                        const next = filteredCases[selectedCaseIndex + 1];
+                        if (next) setSelectedCaseId(next.id);
+                      }}
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Button>
+                  </div>
                 )}
               </div>
               {selectedCaseId && turnsQuery.data ? (
@@ -1650,95 +1782,108 @@ export function RunsView({
                           </div>
                         </div>
 
-                        {/* 1. Input (Actual sent question/payload — UX04) */}
-                        <div className="space-y-1" data-testid={`turn-${trn.turn_index}-input`}>
-                          <div className="text-[11px] font-semibold text-[var(--ve-text-secondary)]">
-                            {isVi ? "Đầu vào đã gửi" : "Input sent"}
+                        {/* 1. Input — distinct header strip with MessageSquare icon */}
+                        <div
+                          className="overflow-hidden rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)]/50"
+                          data-testid={`turn-${trn.turn_index}-input`}
+                        >
+                          <div className="flex items-center gap-1.5 border-b border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-3 py-1.5 text-xs font-semibold text-[var(--ve-text-primary)]">
+                            <MessageSquare className="h-3.5 w-3.5 text-[var(--ve-text-muted)]" aria-hidden="true" />
+                            <span>{isVi ? "Đầu vào đã gửi" : "Input sent"}</span>
                           </div>
-                          <div className="rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-2 text-xs whitespace-pre-wrap">
+                          <div className="p-3 text-[13px] leading-relaxed text-[var(--ve-text-primary)] whitespace-pre-wrap">
                             {inputDisplay.kind === "empty" ? (
                               <span className="italic text-[var(--ve-text-muted)]">
                                 {isVi ? "(Đầu vào rỗng)" : "(Empty input)"}
                               </span>
                             ) : inputDisplay.kind === "json" ? (
-                              <pre className="font-mono text-[11px]">{inputDisplay.content}</pre>
+                              <pre className="text-xs">{inputDisplay.content}</pre>
                             ) : (
                               inputDisplay.content
                             )}
                           </div>
                         </div>
 
-                        {/* 2. Expected (Strictly from immutable snapshot — NEVER fabricated — UX04) */}
-                        <div className="space-y-1" data-testid={`turn-${trn.turn_index}-expected`}>
-                          <div className="text-[11px] font-semibold text-[var(--ve-text-secondary)]">
-                            {isVi ? "Kỳ vọng" : "Expected"}
-                          </div>
-                          <div className="rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-2 text-xs whitespace-pre-wrap">
-                            {frozenCaseQuery.isLoading ? (
-                              <span className="text-[var(--ve-text-muted)]">
-                                {isVi
-                                  ? "Đang tải dữ liệu kỳ vọng từ snapshot..."
-                                  : "Loading frozen expected snapshot..."}
-                              </span>
-                            ) : !hasAnyExpected ? (
-                              <span className="italic text-[var(--ve-text-muted)]">
-                                {isVi
-                                  ? "Không có dữ liệu kỳ vọng"
-                                  : "No expected data available"}
-                              </span>
-                            ) : (
-                              <div className="space-y-1.5">
-                                {hasExpBehavior && (
-                                  <div>
-                                    {frozenTurn.expected_behavior === "" ? (
-                                      <span className="italic text-[var(--ve-text-muted)]">
-                                        {isVi
-                                          ? "(Hành vi kỳ vọng được cấu hình là chuỗi rỗng)"
-                                          : "(Configured empty expected behavior)"}
-                                      </span>
-                                    ) : (
-                                      frozenTurn.expected_behavior
-                                    )}
-                                  </div>
-                                )}
-                                {(hasExpOutput || caseExpectedObj) && (
-                                  <details className="rounded border border-[var(--ve-border-subtle)] p-2">
-                                    <summary className="cursor-pointer text-[var(--ve-text-muted)]">
-                                      {qc.qcExpectedDetails}
-                                    </summary>
-                                    <div className="mt-2 space-y-2">
-                                      {hasExpOutput && (
-                                        <pre className="whitespace-pre-wrap break-words font-mono text-xs">{JSON.stringify(frozenTurn.expected_output, null, 2)}</pre>
-                                      )}
-                                      {caseExpectedObj && (
-                                        <div>
-                                          <div>{qc.qcExpectedCase}</div>
-                                          <pre className="whitespace-pre-wrap break-words font-mono text-xs">{JSON.stringify(caseExpectedObj, null, 2)}</pre>
-                                        </div>
+                        {/* 2 & 3. Side-by-side Expected vs Actual comparison for instant visual scanning */}
+                        <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+                          <div
+                            className="flex flex-col overflow-hidden rounded-lg border border-[var(--ve-border-default)] border-l-[3px] border-l-[var(--ve-border-strong)] bg-[var(--ve-bg-subtle)]/35"
+                            data-testid={`turn-${trn.turn_index}-expected`}
+                          >
+                            <div className="flex items-center gap-1.5 border-b border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-3 py-1.5 text-xs font-semibold text-[var(--ve-text-secondary)]">
+                              <Target className="h-3.5 w-3.5 text-[var(--ve-text-muted)]" aria-hidden="true" />
+                              <span>{isVi ? "Kỳ vọng" : "Expected"}</span>
+                            </div>
+                            <div className="flex-1 p-3 text-[13px] leading-relaxed text-[var(--ve-text-primary)] whitespace-pre-wrap">
+                              {frozenCaseQuery.isLoading ? (
+                                <span className="text-[var(--ve-text-muted)]">
+                                  {isVi
+                                    ? "Đang tải dữ liệu kỳ vọng từ snapshot..."
+                                    : "Loading frozen expected snapshot..."}
+                                </span>
+                              ) : !hasAnyExpected ? (
+                                <span className="italic text-[var(--ve-text-muted)]">
+                                  {isVi
+                                    ? "Không có dữ liệu kỳ vọng"
+                                    : "No expected data available"}
+                                </span>
+                              ) : (
+                                <div className="space-y-2">
+                                  {hasExpBehavior && (
+                                    <div>
+                                      {frozenTurn.expected_behavior === "" ? (
+                                        <span className="italic text-[var(--ve-text-muted)]">
+                                          {isVi
+                                            ? "(Hành vi kỳ vọng được cấu hình là chuỗi rỗng)"
+                                            : "(Configured empty expected behavior)"}
+                                        </span>
+                                      ) : (
+                                        frozenTurn.expected_behavior
                                       )}
                                     </div>
-                                  </details>
-                                )}
-                              </div>
-                            )}
+                                  )}
+                                  {(hasExpOutput || caseExpectedObj) && (
+                                    <details className="rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-canvas)] p-2 text-xs">
+                                      <summary className="cursor-pointer font-medium text-[var(--ve-text-muted)]">
+                                        {qc.qcExpectedDetails}
+                                      </summary>
+                                      <div className="mt-2 space-y-2">
+                                        {hasExpOutput && (
+                                          <pre className="whitespace-pre-wrap break-words text-xs">{JSON.stringify(frozenTurn.expected_output, null, 2)}</pre>
+                                        )}
+                                        {caseExpectedObj && (
+                                          <div>
+                                            <div className="mb-1 font-medium text-[var(--ve-text-secondary)]">{qc.qcExpectedCase}</div>
+                                            <pre className="whitespace-pre-wrap break-words text-xs">{JSON.stringify(caseExpectedObj, null, 2)}</pre>
+                                          </div>
+                                        )}
+                                      </div>
+                                    </details>
+                                  )}
+                                </div>
+                              )}
+                            </div>
                           </div>
-                        </div>
 
-                        {/* 3. Actual Output (Response preview — UX04) */}
-                        <div className="space-y-1" data-testid={`turn-${trn.turn_index}-actual`}>
-                          <div className="text-[11px] font-semibold text-[var(--ve-text-secondary)]">
-                            {isVi ? "Phản hồi thực tế" : "Actual output"}
-                          </div>
-                          <div className="rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-2 text-xs whitespace-pre-wrap">
-                            {trn.response_preview ? (
-                              trn.response_preview
-                            ) : (
-                              <span className="font-sans italic text-[var(--ve-text-muted)]">
-                                {isVi
-                                  ? "Không có phản hồi (trống hoặc lỗi thực thi)"
-                                  : "No response preview (empty or execution error)"}
-                              </span>
-                            )}
+                          <div
+                            className="flex flex-col overflow-hidden rounded-lg border border-[var(--ve-border-default)] border-l-[3px] border-l-[var(--ve-brand-primary)] bg-[var(--ve-bg-canvas)]"
+                            data-testid={`turn-${trn.turn_index}-actual`}
+                          >
+                            <div className="flex items-center gap-1.5 border-b border-[var(--ve-border-subtle)] bg-[var(--ve-brand-soft)]/50 px-3 py-1.5 text-xs font-semibold text-[var(--ve-text-primary)]">
+                              <Bot className="h-3.5 w-3.5 text-[var(--ve-brand-primary)]" aria-hidden="true" />
+                              <span>{isVi ? "Phản hồi thực tế" : "Actual output"}</span>
+                            </div>
+                            <div className="flex-1 p-3 text-[13px] leading-relaxed text-[var(--ve-text-primary)] whitespace-pre-wrap">
+                              {trn.response_preview ? (
+                                trn.response_preview
+                              ) : (
+                                <span className="italic text-[var(--ve-text-muted)]">
+                                  {isVi
+                                    ? "Không có phản hồi (trống hoặc lỗi thực thi)"
+                                    : "No response preview (empty or execution error)"}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
 
@@ -1759,7 +1904,7 @@ export function RunsView({
                           locale={locale}
                           onRefetched={() => {
                             void queryClient.invalidateQueries({
-                              queryKey: ["run-case-turns", runDetail.id, selectedCaseId],
+                              queryKey: ["case-turns", selectedCaseId],
                             });
                           }}
                         />
@@ -1914,6 +2059,14 @@ export function RunsView({
                     ]}
                   />
                 </FormField>
+                {runMode === "live" && (
+                  <div
+                    data-testid="live-cost-notice"
+                    className="col-span-full rounded-lg border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-3 py-2 text-xs text-[var(--ve-text-secondary)]"
+                  >
+                    {qc.qcLiveCostNotice}
+                  </div>
+                )}
                 <FormField
                   label={isVi ? "Phiên bản Dataset đã xuất bản" : "Published Dataset Version"}
                   required
@@ -2107,8 +2260,8 @@ export function RunsView({
                     <Checkbox
                       label={
                         isVi
-                          ? "Chấp nhận chi phí chưa xác định (yêu cầu đặt Giới hạn số request)"
-                          : "Explicit opt-in for Unknown monetary cost (requires Max Requests)"
+                          ? "Cho phép chạy khi chưa rõ đơn giá API (đã giới hạn số lượt gọi)"
+                          : "Allow run when API unit cost is unknown (bounded by max requests)"
                       }
                       checked={unknownCostOptIn}
                       onChange={(e) => setUnknownCostOptIn(e.target.checked)}
@@ -2165,8 +2318,8 @@ export function RunsView({
                 · {isVi ? "Chi phí" : "Cost"}:{" "}
                 {preflightResult.cost_classification === "unknown"
                   ? isVi
-                    ? "Chưa xác định (không phải $0)"
-                    : "Unknown (not $0)"
+                    ? `Chưa rõ đơn giá (giới hạn tối đa ${preflightResult.effective_max_requests} lượt gọi)`
+                    : `Unknown unit price (capped at ${preflightResult.effective_max_requests} requests)`
                   : `${preflightResult.cost_classification} ($${preflightResult.estimated_cost_usd ?? "0"})`}
               </div>
               {preflightResult.blocking_issues.map((iss, idx) => (
@@ -2325,7 +2478,7 @@ export function RunsView({
           onImported={() => {
             void queryClient.invalidateQueries({ queryKey: ["run-trace-summary", selectedRunId] });
             void queryClient.invalidateQueries({ queryKey: ["turn-trace", selectedRunId] });
-            void queryClient.invalidateQueries({ queryKey: ["run-case-turns", selectedRunId] });
+            void queryClient.invalidateQueries({ queryKey: ["case-turns"] });
           }}
         />
       )}

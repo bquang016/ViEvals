@@ -220,6 +220,8 @@ class CaseExecutionOut(BaseModel):
     reset_policy_applied: str
     fixture_status: str
     status: str
+    total_turns: int = 0
+    completed_turns: int = 0
     started_at: str | None
     completed_at: str | None
 
@@ -700,8 +702,25 @@ def list_case_executions_endpoint(
         .scalars()
         .all()
     )
-    return CaseExecutionListResponse(
-        items=[
+    turn_counts: dict[str, tuple[int, int]] = {}
+    if rows:
+        case_ids = [c.id for c in rows]
+        turn_rows = db.execute(
+            select(TurnExecution.case_execution_id, TurnExecution.status).where(
+                TurnExecution.case_execution_id.in_(case_ids)
+            )
+        ).all()
+        for cid, t_status in turn_rows:
+            tot, comp = turn_counts.get(cid, (0, 0))
+            turn_counts[cid] = (tot + 1, comp + (1 if t_status == "completed" else 0))
+
+    items_out: list[CaseExecutionOut] = []
+    for c in rows:
+        tot_t, comp_t = turn_counts.get(c.id, (0, 0))
+        effective_status = c.status
+        if effective_status == "completed" and tot_t > 0 and comp_t < tot_t:
+            effective_status = "running"
+        items_out.append(
             CaseExecutionOut(
                 id=c.id,
                 run_id=c.run_id,
@@ -712,12 +731,15 @@ def list_case_executions_endpoint(
                 session_id=c.session_id,
                 reset_policy_applied=c.reset_policy_applied,
                 fixture_status=c.fixture_status,
-                status=c.status,
+                status=effective_status,
+                total_turns=tot_t,
+                completed_turns=comp_t,
                 started_at=c.started_at.isoformat() if c.started_at else None,
                 completed_at=c.completed_at.isoformat() if c.completed_at else None,
             )
-            for c in rows
-        ],
+        )
+    return CaseExecutionListResponse(
+        items=items_out,
         total=total,
         page=page,
         page_size=page_size,

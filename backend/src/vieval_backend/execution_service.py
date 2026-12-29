@@ -2199,7 +2199,18 @@ def _recompute_case_and_run_completion(
         .scalars()
         .all()
     )
-    if all(t.status in TERMINAL_TURN_STATUSES for t in turns):
+    expected_turn_count = int(
+        db.execute(
+            select(func.count())
+            .select_from(TestTurn)
+            .where(TestTurn.test_case_id == ce.test_case_id)
+        ).scalar_one()
+        or 0
+    )
+    all_expected_turns_present = bool(turns) and (
+        expected_turn_count == 0 or len(turns) >= expected_turn_count
+    )
+    if all_expected_turns_present and all(t.status in TERMINAL_TURN_STATUSES for t in turns):
         statuses = {t.status for t in turns}
         if "uncertain" in statuses:
             ce.status = "uncertain"
@@ -2212,6 +2223,11 @@ def _recompute_case_and_run_completion(
         else:
             ce.status = "completed"
         ce.completed_at = ce.completed_at or now
+        ce.updated_at = now
+        db.flush()
+    elif ce.status == "completed":
+        ce.status = "running"
+        ce.completed_at = None
         ce.updated_at = now
         db.flush()
 

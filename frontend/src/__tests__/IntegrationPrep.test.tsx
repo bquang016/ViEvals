@@ -235,6 +235,7 @@ describe("IntegrationPrepPanel (Phase 4.0 No-code First UI)", () => {
       </QueryClientProvider>,
     );
 
+    fireEvent.click(screen.getByTestId("p40-toggle-advanced"));
     const loadBtn = await screen.findByTestId("load-synthetic-foodgo");
     await waitFor(() => expect(loadBtn).not.toBeDisabled());
     fireEvent.click(loadBtn);
@@ -457,6 +458,7 @@ describe("IntegrationPrepPanel (Phase 4.0 No-code First UI)", () => {
       </QueryClientProvider>,
     );
 
+    fireEvent.click(screen.getByTestId("p40-toggle-advanced"));
     const loadHd = await screen.findByTestId("load-synthetic-helpdesk");
     await waitFor(() => expect(loadHd).not.toBeDisabled());
     fireEvent.click(loadHd);

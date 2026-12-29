@@ -1708,6 +1708,10 @@ export interface components {
             fixture_status: string;
             /** Status */
             status: string;
+            /** Total Turns */
+            total_turns?: number;
+            /** Completed Turns */
+            completed_turns?: number;
             /** Started At */
             started_at: string | null;
             /** Completed At */
