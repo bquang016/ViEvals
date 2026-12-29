@@ -1,6 +1,21 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Code2, Play, Plus, Scale, ShieldAlert, SlidersHorizontal, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Code2,
+  ListChecks,
+  Play,
+  Plus,
+  RefreshCw,
+  Save,
+  Scale,
+  ShieldAlert,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { apiFetch, normalizeApiError } from "../../api/client";
 import { messages } from "../../i18n/messages";
 import { ErrorBanner } from "../shared";
@@ -325,14 +340,21 @@ export function TurnEvaluationSection({
     return null;
   }
 
+  const borderAccent =
+    turnAgg?.verdict === "PASS"
+      ? "border-l-[var(--ve-verdict-pass-dot)]"
+      : turnAgg?.verdict === "FAIL" || turnAgg?.verdict === "EVALUATION_ERROR"
+        ? "border-l-[var(--ve-verdict-fail-dot)]"
+        : "border-l-[var(--ve-border-strong)]";
+
   return (
     <div
       data-testid={`turn-${turnIndex}-evaluation`}
-      className="space-y-1.5 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-2.5"
+      className={`overflow-hidden rounded-lg border border-[var(--ve-border-default)] border-l-[3px] ${borderAccent} bg-[var(--ve-bg-elevated)]`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ve-text-secondary)]">
-          <Scale className="h-3.5 w-3.5" />
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-3 py-2">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ve-text-primary)]">
+          <Scale className="h-3.5 w-3.5 text-[var(--ve-text-muted)]" aria-hidden="true" />
           {isVi ? "Đánh giá tự động" : "Evaluation verdict"}
         </div>
         {turnAgg && (
@@ -341,7 +363,7 @@ export function TurnEvaluationSection({
               {turnAgg.verdict}
             </SemanticBadge>
             {turnAgg.numeric_score !== null && (
-              <span className="font-mono text-[11px] tabular-nums text-[var(--ve-text-muted)]">
+              <span className="text-xs font-medium tabular-nums text-[var(--ve-text-secondary)]">
                 {isVi ? "Điểm:" : "Score:"} {turnAgg.numeric_score}
               </span>
             )}
@@ -349,40 +371,44 @@ export function TurnEvaluationSection({
         )}
       </div>
 
-      {turnAgg?.reason && (
-        <div className="text-[11px] text-[var(--ve-text-secondary)]">{turnAgg.reason}</div>
-      )}
+      <div className="space-y-2 p-3">
+        {turnAgg?.reason && (
+          <div className="text-xs leading-relaxed text-[var(--ve-text-secondary)]">
+            {turnAgg.reason}
+          </div>
+        )}
 
-      {criteria.length > 0 && (
-        <div className="space-y-1 pt-1">
-          {criteria.map((c) => (
-            <div
-              key={c.id}
-              className="flex flex-wrap items-start justify-between gap-2 rounded border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-elevated)] px-2 py-1.5 text-[11px]"
-            >
-              <div className="space-y-0.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-mono font-medium text-[var(--ve-text-primary)]">
-                    {c.criterion_code}
-                  </span>
-                  <SemanticBadge variant="outline" tone="neutral">
-                    {c.requirement_level}
-                  </SemanticBadge>
-                  <SemanticBadge variant="outline" tone="neutral">
-                    {c.evaluator_kind}
+        {criteria.length > 0 && (
+          <div className="space-y-1.5">
+            {criteria.map((c) => (
+              <div
+                key={c.id}
+                className="flex flex-wrap items-start justify-between gap-2 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)]/50 px-2.5 py-2 text-xs"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-[var(--ve-text-primary)]">
+                      {c.criterion_code}
+                    </span>
+                    <SemanticBadge variant="outline" tone="neutral">
+                      {c.requirement_level}
+                    </SemanticBadge>
+                    <SemanticBadge variant="outline" tone="neutral">
+                      {c.evaluator_kind}
+                    </SemanticBadge>
+                  </div>
+                  <div className="leading-relaxed text-[var(--ve-text-secondary)]">{c.reason}</div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <SemanticBadge variant="soft" tone={verdictTone(c.verdict)}>
+                    {c.verdict}
                   </SemanticBadge>
                 </div>
-                <div className="text-[var(--ve-text-secondary)]">{c.reason}</div>
               </div>
-              <div className="flex items-center gap-1.5">
-                <SemanticBadge variant="soft" tone={verdictTone(c.verdict)}>
-                  {c.verdict}
-                </SemanticBadge>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -405,14 +431,18 @@ export function EvaluationConfigModal({
   const isVi = locale === "vi";
   const queryClient = useQueryClient();
 
-  const [profileName, setProfileName] = useState("Bộ tiêu chí đánh giá Hybrid");
+  const [profileName, setProfileName] = useState("Bộ tiêu chí đánh giá");
+  const [selectedTemplateId, setSelectedTemplateId] = useState("");
+  const [selectedProfileId, setSelectedProfileId] = useState("");
   const [judgeMode, setJudgeMode] = useState<"off" | "live">("off");
   const [judgeProviderId, setJudgeProviderId] = useState("");
   const [judgeModelId, setJudgeModelId] = useState("");
   const [maxJudgeRequests, setMaxJudgeRequests] = useState("");
   const [maxOutputTokens, setMaxOutputTokens] = useState("512");
   const judgeEnabled = judgeMode !== "off";
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [advancedJsonMode, setAdvancedJsonMode] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
   const [criteria, setCriteria] = useState<CriterionSpecItem[]>([
     {
       criterion_code: "resp_non_empty",
@@ -455,7 +485,7 @@ export function EvaluationConfigModal({
   });
 
   const providersQuery = useQuery({
-    queryKey: ["eval-modal-providers", projectId],
+    queryKey: ["providers"],
     queryFn: () =>
       apiFetch<
         Array<{
@@ -464,17 +494,109 @@ export function EvaluationConfigModal({
           provider_type: string;
           is_enabled: boolean;
           selected_model_id?: string | null;
-          discovered_models?: Array<{ model_id?: string; id?: string; judge_eligible?: boolean }>;
         }>
       >("/api/v1/providers"),
     enabled: open && judgeMode !== "off",
   });
 
+  const providerCatalogQuery = useQuery({
+    queryKey: ["provider-models", judgeProviderId],
+    queryFn: () =>
+      apiFetch<{
+        provider_profile_id: string;
+        status: string;
+        is_stale: boolean;
+        provenance?: string | null;
+        refreshed_at?: string | null;
+        models: Array<{
+          model_id: string;
+          display_name?: string;
+          judge_eligible?: boolean;
+        }>;
+      }>(`/api/v1/providers/${judgeProviderId}/models`),
+    enabled: open && judgeMode !== "off" && Boolean(judgeProviderId),
+  });
+
+  const allowlistQuery = useQuery({
+    queryKey: ["project-allowlist", projectId],
+    queryFn: () =>
+      apiFetch<
+        Array<{
+          provider_profile_id: string;
+          allowed_model_ids?: string[] | null;
+        }>
+      >(`/api/v1/projects/${projectId}/provider-allowlist`),
+    enabled: open && judgeMode !== "off" && Boolean(projectId),
+  });
+
+  const refreshModelsMutation = useMutation({
+    mutationFn: async (providerId: string) =>
+      apiFetch(`/api/v1/providers/${providerId}/models/refresh`, {
+        method: "POST",
+      }),
+    onSuccess: (_data, providerId) => {
+      setErrMsg(null);
+      void queryClient.invalidateQueries({ queryKey: ["provider-models", providerId] });
+      void queryClient.invalidateQueries({ queryKey: ["providers"] });
+    },
+    onError: (e) => setErrMsg(normalizeApiError(e).message),
+  });
+
   const selectedProvider = (providersQuery.data ?? []).find((p) => p.id === judgeProviderId);
-  const eligibleModels = (selectedProvider?.discovered_models ?? [])
-    .filter((m) => m.judge_eligible === true)
-    .map((m) => String(m.model_id || m.id || "").trim())
-    .filter(Boolean);
+  const allowlistEntry = (allowlistQuery.data ?? []).find(
+    (a) => a.provider_profile_id === judgeProviderId,
+  );
+  const isProviderLinked = Boolean(allowlistEntry);
+  const isCatalogStale = Boolean(providerCatalogQuery.data?.is_stale);
+
+  const eligibleModels = useMemo(() => {
+    if (!judgeProviderId || isCatalogStale) return [];
+    if (allowlistQuery.isSuccess && !isProviderLinked) return [];
+    const rawEligible = (providerCatalogQuery.data?.models ?? [])
+      .filter((m) => m.judge_eligible === true)
+      .map((m) => String(m.model_id || "").trim())
+      .filter(Boolean);
+    const allowedIds = allowlistEntry?.allowed_model_ids;
+    if (Array.isArray(allowedIds) && allowedIds.length > 0) {
+      const allowedSet = new Set(allowedIds);
+      return rawEligible.filter((id) => allowedSet.has(id));
+    }
+    return rawEligible;
+  }, [
+    judgeProviderId,
+    isCatalogStale,
+    allowlistQuery.isSuccess,
+    isProviderLinked,
+    providerCatalogQuery.data,
+    allowlistEntry,
+  ]);
+
+  // Auto-select applied model (selected_model_id) when catalog & allowlist load,
+  // while preserving an explicit valid user selection.
+  useEffect(() => {
+    if (!open || judgeMode === "off" || !judgeProviderId) return;
+    if (providerCatalogQuery.isLoading || allowlistQuery.isLoading) return;
+    if (eligibleModels.length === 0) {
+      if (judgeModelId) setJudgeModelId("");
+      return;
+    }
+    if (judgeModelId && eligibleModels.includes(judgeModelId)) return;
+    const preferred = selectedProvider?.selected_model_id?.trim() || "";
+    if (preferred && eligibleModels.includes(preferred)) {
+      setJudgeModelId(preferred);
+    } else {
+      setJudgeModelId(eligibleModels[0]);
+    }
+  }, [
+    open,
+    judgeMode,
+    judgeProviderId,
+    judgeModelId,
+    eligibleModels,
+    selectedProvider?.selected_model_id,
+    providerCatalogQuery.isLoading,
+    allowlistQuery.isLoading,
+  ]);
 
   useEffect(() => {
     if (advancedJsonMode) {
@@ -537,6 +659,8 @@ export function EvaluationConfigModal({
     },
     onSuccess: () => {
       setErrMsg(null);
+      setSavedNotice(true);
+      window.setTimeout(() => setSavedNotice(false), 2500);
       void queryClient.invalidateQueries({ queryKey: ["evaluator-profiles", projectId] });
     },
     onError: (e) => setErrMsg(normalizeApiError(e).message),
@@ -572,6 +696,8 @@ export function EvaluationConfigModal({
   });
 
   const applyTemplate = (tplId: string) => {
+    setSelectedTemplateId(tplId);
+    setSelectedProfileId("");
     const tpl = templatesQuery.data?.templates.find((t) => t.template_id === tplId);
     if (!tpl) return;
     setProfileName(tpl.name);
@@ -579,10 +705,19 @@ export function EvaluationConfigModal({
   };
 
   const applySavedProfile = (profId: string) => {
+    setSelectedProfileId(profId);
+    setSelectedTemplateId("");
     const prof = profilesQuery.data?.evaluators.find((p) => p.id === profId);
     if (!prof) return;
     setProfileName(prof.name);
     setJudgeMode(prof.config?.judge_enabled ? "live" : "off");
+    const cfg = (prof.config ?? {}) as Record<string, unknown>;
+    if (typeof cfg.judge_provider_profile_id === "string" && cfg.judge_provider_profile_id) {
+      setJudgeProviderId(cfg.judge_provider_profile_id);
+    }
+    if (typeof cfg.judge_model_id === "string" && cfg.judge_model_id) {
+      setJudgeModelId(cfg.judge_model_id);
+    }
     if (Array.isArray(prof.config?.criteria)) {
       setCriteria(prof.config.criteria);
     }
@@ -592,7 +727,7 @@ export function EvaluationConfigModal({
     setCriteria((prev) => [
       ...prev,
       {
-        criterion_code: `criterion_${prev.length + 1}`,
+        criterion_code: `tieu_chi_${prev.length + 1}`,
         label: isVi ? `Tiêu chí ${prev.length + 1}` : `Criterion ${prev.length + 1}`,
         evaluator_type: "contains",
         scope: "turn",
@@ -602,296 +737,585 @@ export function EvaluationConfigModal({
     ]);
   };
 
+  const activeCriteriaSummary = criteria
+    .slice(0, 3)
+    .map((c) => c.label || c.criterion_code)
+    .join(", ");
+
   return (
     <ModalDialog
       open={open}
       onOpenChange={onOpenChange}
-      className="max-w-2xl"
-      title={isVi ? "Cấu hình và chấm điểm lần chạy" : "Configure and evaluate run"}
+      className="max-w-xl"
+      title={isVi ? "Chấm điểm lượt chạy" : "Evaluate run"}
       description={
         isVi
-          ? "Chấm điểm bằng tiêu chí tất định trước, LLM Judge tùy chọn (mặc định tắt). Tuyệt đối không gọi lại chatbot."
-          : "Deterministic-first evaluation with optional LLM Judge (OFF by default). Never replays the chatbot."
+          ? "Chọn nhanh cách chấm điểm và bắt đầu ngay. Toàn bộ đánh giá chạy trên dữ liệu đã lưu, không gọi lại chatbot."
+          : "Pick an evaluation mode and start right away. Runs strictly on stored outputs without replaying the chatbot."
       }
     >
-      <div className="space-y-3">
+      <div className="space-y-4">
         {errMsg && <ErrorBanner message={errMsg} />}
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <FormField label={isVi ? "Mẫu tiêu chí có sẵn" : "Built-in Templates"}>
-            <SelectMenu
-              ariaLabel="Built-in evaluator template"
-              value=""
-              placeholder={isVi ? "Chọn mẫu để áp dụng nhanh..." : "Select a template..."}
-              onChange={applyTemplate}
-              options={(templatesQuery.data?.templates ?? []).map((t) => ({
-                value: t.template_id,
-                label: t.name,
-              }))}
-            />
-          </FormField>
-          <FormField label={isVi ? "Bộ tiêu chí đã lưu" : "Saved Profiles"}>
-            <SelectMenu
-              ariaLabel="Saved evaluator profile"
-              value=""
-              placeholder={isVi ? "Chọn bộ tiêu chí đã lưu..." : "Select saved profile..."}
-              onChange={applySavedProfile}
-              options={(profilesQuery.data?.evaluators ?? []).map((p) => ({
-                value: p.id,
-                label: `${p.name} (v${p.version_number})`,
-              }))}
-            />
-          </FormField>
+        {/* Step 1: Primary evaluation mode cards */}
+        <div className="space-y-2">
+          <div className="text-xs font-medium text-[var(--ve-text-secondary)]">
+            {isVi ? "Phương thức chấm điểm" : "Evaluation mode"}
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => setJudgeMode("off")}
+              className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left transition-colors ${
+                judgeMode === "off"
+                  ? "border-[var(--ve-text-primary)] bg-[var(--ve-bg-muted)]/70 ring-1 ring-[var(--ve-text-primary)]"
+                  : "border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] hover:border-[var(--ve-border-strong)] hover:bg-[var(--ve-bg-subtle)]"
+              }`}
+            >
+              <ListChecks
+                strokeWidth={1.75}
+                className={`mt-0.5 h-4 w-4 shrink-0 ${
+                  judgeMode === "off" ? "text-[var(--ve-text-primary)]" : "text-[var(--ve-text-muted)]"
+                }`}
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ve-text-primary)]">
+                  <span>{isVi ? "Chỉ chấm quy tắc" : "Rules only"}</span>
+                  <SemanticBadge tone="pass" variant="soft">
+                    {isVi ? "Nhanh" : "Fast"}
+                  </SemanticBadge>
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--ve-text-muted)]">
+                  {isVi
+                    ? "Kiểm tra tự động bằng tiêu chí có sẵn, không dùng AI."
+                    : "Deterministic checks with zero AI cost."}
+                </p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setJudgeMode("live")}
+              className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left transition-colors ${
+                judgeMode === "live"
+                  ? "border-[var(--ve-text-primary)] bg-[var(--ve-bg-muted)]/70 ring-1 ring-[var(--ve-text-primary)]"
+                  : "border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] hover:border-[var(--ve-border-strong)] hover:bg-[var(--ve-bg-subtle)]"
+              }`}
+            >
+              <Sparkles
+                strokeWidth={1.75}
+                className={`mt-0.5 h-4 w-4 shrink-0 ${
+                  judgeMode === "live" ? "text-[var(--ve-text-primary)]" : "text-[var(--ve-text-muted)]"
+                }`}
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ve-text-primary)]">
+                  <span>{isVi ? "Kết hợp AI giám khảo" : "Rules + AI Judge"}</span>
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--ve-text-muted)]">
+                  {isVi
+                    ? "Chấm sâu theo ngữ nghĩa bằng mô hình AI đã kết nối."
+                    : "Semantic grading with your connected AI model."}
+                </p>
+              </div>
+            </button>
+          </div>
         </div>
 
-        <FormField label={isVi ? "Tên bộ tiêu chí" : "Profile Name"}>
-          <Input value={profileName} onChange={(e) => setProfileName(e.target.value)} />
-        </FormField>
-
-        <div className="space-y-2.5 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-[260px] flex-1">
-              <FormField label={isVi ? "Chế độ LLM-as-Judge" : "LLM-as-Judge Mode"}>
+        {/* Live AI Judge quick selector (only when enabled) */}
+        {judgeMode === "live" && (
+          <div className="space-y-2.5 rounded-xl border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)] p-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <FormField label={isVi ? "Nhà cung cấp AI" : "AI Provider"}>
                 <SelectMenu
-                  ariaLabel="LLM Judge mode"
-                  value={judgeMode}
-                  onChange={(val) => {
-                    setJudgeMode(val as "off" | "live");
-                  }}
-                  options={[
-                    { value: "off", label: isVi ? "Tắt (chỉ chấm quy tắc)" : "OFF (rules only)" },
-                    { value: "live", label: isVi ? "Bật LLM Judge (Chấm thật)" : "Live LLM Judge" },
-                  ]}
-                />
-              </FormField>
-            </div>
-            <Button
-              size="sm"
-              variant="secondary"
-              data-testid="toggle-eval-json-btn"
-              onClick={() => setAdvancedJsonMode((v) => !v)}
-            >
-              {advancedJsonMode ? (
-                <>
-                  <SlidersHorizontal className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-                  {isVi ? "Chế độ No-code" : "No-code Form"}
-                </>
-              ) : (
-                <>
-                  <Code2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-                  {isVi ? "JSON nâng cao" : "Advanced JSON"}
-                </>
-              )}
-            </Button>
-          </div>
-
-          {judgeMode !== "off" && (
-            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-              <FormField label={isVi ? "Provider Profile (đã cấp phép)" : "Provider Profile"}>
-                <SelectMenu
-                  ariaLabel="Judge provider profile"
+                  className="w-full"
+                  testId="eval-judge-provider-select"
+                  ariaLabel={isVi ? "Chọn nhà cung cấp AI" : "Judge provider profile"}
                   value={judgeProviderId}
-                  placeholder={isVi ? "Chọn Provider..." : "Select Provider..."}
+                  searchable
+                  searchPlaceholder={isVi ? "Tìm nhà cung cấp..." : "Search provider..."}
+                  placeholder={isVi ? "Chọn nhà cung cấp..." : "Select provider..."}
                   onChange={(val) => {
                     setJudgeProviderId(val);
-                    const p = (providersQuery.data ?? []).find((x) => x.id === val);
-                    setJudgeModelId(p?.selected_model_id || "");
+                    setJudgeModelId("");
                   }}
                   options={(providersQuery.data ?? [])
                     .filter((p) => p.is_enabled)
-                    .map((p) => ({ value: p.id, label: `${p.name} (${p.provider_type})` }))}
+                    .map((p) => {
+                      const linked = (allowlistQuery.data ?? []).some(
+                        (a) => a.provider_profile_id === p.id,
+                      );
+                      return {
+                        value: p.id,
+                        label: p.name,
+                        badge: linked
+                          ? isVi
+                            ? "Đã gắn dự án"
+                            : "Linked"
+                          : p.provider_type,
+                        badgeTone: linked ? ("pass" as const) : ("neutral" as const),
+                      };
+                    })}
                 />
               </FormField>
-              <FormField label={isVi ? "Model đã khám phá (chỉ chọn từ catalog)" : "Discovered Model (catalog only)"}>
+              <FormField label={isVi ? "Mô hình chấm điểm" : "Judge model"}>
                 <SelectMenu
-                  ariaLabel="Judge discovered model"
+                  className="w-full"
+                  testId="eval-judge-model-select"
+                  ariaLabel={isVi ? "Chọn mô hình chấm điểm" : "Judge discovered model"}
                   value={judgeModelId}
+                  searchable
+                  disabled={
+                    !judgeProviderId ||
+                    providerCatalogQuery.isLoading ||
+                    allowlistQuery.isLoading ||
+                    eligibleModels.length === 0
+                  }
+                  searchPlaceholder={isVi ? "Tìm mô hình..." : "Search model..."}
                   placeholder={
-                    eligibleModels.length > 0
+                    !judgeProviderId
                       ? isVi
-                        ? "Chọn model..."
-                        : "Select model..."
-                      : isVi
-                        ? "Chưa có model judge_eligible"
-                        : "No judge_eligible models"
+                        ? "Chọn nhà cung cấp trước"
+                        : "Select provider first"
+                      : providerCatalogQuery.isLoading || allowlistQuery.isLoading
+                        ? isVi
+                          ? "Đang tải mô hình..."
+                          : "Loading models..."
+                        : eligibleModels.length > 0
+                          ? isVi
+                            ? "Chọn mô hình..."
+                            : "Select model..."
+                          : isVi
+                            ? "Không có mô hình đủ điều kiện"
+                            : "No eligible models"
                   }
                   onChange={setJudgeModelId}
                   options={eligibleModels.map((m) => ({ value: m, label: m }))}
                 />
               </FormField>
             </div>
-          )}
 
-          {judgeMode === "live" && (
-            <div
-              data-testid="live-judge-opt-in-panel"
-              className="space-y-2 rounded border border-[var(--ve-warning-border,var(--ve-border-default))] bg-[var(--ve-bg-elevated)] p-2.5 text-xs"
-            >
-              <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                <FormField label={isVi ? "Giới hạn số lượt gọi Live Judge (tùy chọn)" : "Max Live Judge Requests (optional)"}>
-                  <Input
-                    type="number"
-                    min={1}
-                    max={500}
-                    placeholder={messages[locale].qcJudgeAutoLimit}
-                    value={maxJudgeRequests}
-                    onChange={(e) => setMaxJudgeRequests(e.target.value)}
-                  />
-                </FormField>
-                <FormField label={isVi ? "Trần output tokens / lượt (64–2048)" : "Max Output Tokens / Call (64–2048)"}>
-                  <Input
-                    type="number"
-                    min={64}
-                    max={2048}
-                    value={maxOutputTokens}
-                    onChange={(e) => setMaxOutputTokens(e.target.value)}
-                  />
-                </FormField>
+            {judgeProviderId &&
+              (providerCatalogQuery.isLoading || allowlistQuery.isLoading) && (
+                <p
+                  data-testid="judge-model-loading-hint"
+                  className="text-[11px] text-[var(--ve-text-muted)]"
+                >
+                  {isVi
+                    ? "Đang tải danh sách mô hình Judge đủ điều kiện..."
+                    : "Loading eligible Judge models..."}
+                </p>
+              )}
+
+            {judgeProviderId && providerCatalogQuery.isError && (
+              <div
+                data-testid="judge-model-error-hint"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ve-danger-border)] bg-[var(--ve-danger-bg)] px-2.5 py-2 text-[11px] text-[var(--ve-danger-text)]"
+              >
+                <span>
+                  {isVi
+                    ? "Không tải được danh mục mô hình từ nhà cung cấp. Hãy kiểm tra kết nối hoặc làm mới danh mục."
+                    : "Failed to load model catalog from provider. Check connectivity or refresh models."}
+                </span>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  data-testid="eval-refresh-models-btn"
+                  loading={refreshModelsMutation.isPending}
+                  onClick={() => refreshModelsMutation.mutate(judgeProviderId)}
+                >
+                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                  {isVi ? "Làm mới" : "Refresh"}
+                </Button>
+              </div>
+            )}
+
+            {judgeProviderId &&
+              !allowlistQuery.isLoading &&
+              allowlistQuery.isSuccess &&
+              !isProviderLinked && (
+                <div
+                  data-testid="judge-provider-unlinked-hint"
+                  className="rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] px-2.5 py-2 text-[11px] text-[var(--ve-text-secondary)]"
+                >
+                  {isVi
+                    ? "Nhà cung cấp này chưa được gắn vào dự án hiện tại. Vào mục Shared Providers, chọn nhà cung cấp và bấm 'Cho phép dự án hiện tại sử dụng' để dùng làm Judge."
+                    : "This provider is not linked to the active project. Open Shared Providers and allow this project to use it before running Judge."}
+                </div>
+              )}
+
+            {judgeProviderId &&
+              !providerCatalogQuery.isLoading &&
+              !providerCatalogQuery.isError &&
+              isProviderLinked &&
+              isCatalogStale && (
+                <div
+                  data-testid="judge-catalog-stale-hint"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] px-2.5 py-2 text-[11px] text-[var(--ve-text-secondary)]"
+                >
+                  <span>
+                    {isVi
+                      ? "Danh mục mô hình đã cũ (stale). Bấm 'Làm mới danh mục' để đồng bộ lại trước khi chọn mô hình."
+                      : "Model catalog is stale. Refresh the catalog before selecting a Judge model."}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    data-testid="eval-refresh-models-btn"
+                    loading={refreshModelsMutation.isPending}
+                    onClick={() => refreshModelsMutation.mutate(judgeProviderId)}
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    {isVi ? "Làm mới danh mục" : "Refresh catalog"}
+                  </Button>
+                </div>
+              )}
+
+            {judgeProviderId &&
+              !providerCatalogQuery.isLoading &&
+              !providerCatalogQuery.isError &&
+              !allowlistQuery.isLoading &&
+              isProviderLinked &&
+              !isCatalogStale &&
+              eligibleModels.length === 0 && (
+                <div
+                  data-testid="judge-no-eligible-models-hint"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] px-2.5 py-2 text-[11px] text-[var(--ve-text-secondary)]"
+                >
+                  <span>
+                    {isVi
+                      ? "Không có mô hình nào đạt điều kiện làm Judge (judge_eligible) trong danh sách được phép của dự án. Hãy làm mới danh mục hoặc kiểm tra allowlist trong Shared Providers."
+                      : "No judge-eligible models match this project's allowlist. Refresh discovery or update the project allowlist in Shared Providers."}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    data-testid="eval-refresh-models-btn"
+                    loading={refreshModelsMutation.isPending}
+                    onClick={() => refreshModelsMutation.mutate(judgeProviderId)}
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    {isVi ? "Làm mới danh mục" : "Refresh catalog"}
+                  </Button>
+                </div>
+              )}
+          </div>
+        )}
+
+        {/* Step 2: Quick preset / saved profile picker */}
+        <div className="space-y-2.5 rounded-xl border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)]/60 p-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FormField label={isVi ? "Mẫu tiêu chí có sẵn" : "Built-in templates"}>
+              <SelectMenu
+                className="w-full"
+                ariaLabel={isVi ? "Mẫu tiêu chí có sẵn" : "Built-in evaluator template"}
+                value={selectedTemplateId}
+                placeholder={isVi ? "Chọn mẫu áp dụng nhanh..." : "Select a template..."}
+                onChange={applyTemplate}
+                options={(templatesQuery.data?.templates ?? []).map((t) => ({
+                  value: t.template_id,
+                  label: t.name,
+                }))}
+              />
+            </FormField>
+            <FormField label={isVi ? "Bộ tiêu chí đã lưu" : "Saved profiles"}>
+              <SelectMenu
+                className="w-full"
+                ariaLabel={isVi ? "Bộ tiêu chí đã lưu" : "Saved evaluator profile"}
+                value={selectedProfileId}
+                placeholder={isVi ? "Chọn bộ tiêu chí đã lưu..." : "Select saved profile..."}
+                onChange={applySavedProfile}
+                options={(profilesQuery.data?.evaluators ?? []).map((p) => ({
+                  value: p.id,
+                  label: `${p.name} (v${p.version_number})`,
+                }))}
+              />
+            </FormField>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ve-text-muted)]">
+            <span className="font-medium text-[var(--ve-text-secondary)]">
+              {isVi ? `Đang áp dụng ${criteria.length} tiêu chí:` : `Active (${criteria.length}):`}
+            </span>
+            <span className="truncate">
+              {activeCriteriaSummary || (isVi ? "Chưa có tiêu chí" : "No criteria")}
+              {criteria.length > 3 ? ` (+${criteria.length - 3})` : ""}
+            </span>
+          </div>
+        </div>
+
+        {/* Step 3: Collapsible Advanced Settings (collapsed by default) */}
+        <div className="rounded-xl border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)]">
+          <button
+            type="button"
+            data-testid="toggle-eval-advanced-btn"
+            onClick={() => setShowAdvanced((v) => !v)}
+            className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-[var(--ve-text-secondary)] transition-colors hover:bg-[var(--ve-bg-subtle)] hover:text-[var(--ve-text-primary)]"
+          >
+            <span className="flex items-center gap-2">
+              <SlidersHorizontal strokeWidth={1.75} className="h-3.5 w-3.5 text-[var(--ve-text-muted)]" aria-hidden="true" />
+              <span>{isVi ? "Cài đặt nâng cao" : "Advanced settings"}</span>
+              <SemanticBadge tone="neutral" variant="soft">
+                {isVi ? `${criteria.length} tiêu chí` : `${criteria.length} criteria`}
+              </SemanticBadge>
+            </span>
+            {showAdvanced ? (
+              <ChevronUp strokeWidth={1.75} className="h-4 w-4 text-[var(--ve-text-muted)]" aria-hidden="true" />
+            ) : (
+              <ChevronDown strokeWidth={1.75} className="h-4 w-4 text-[var(--ve-text-muted)]" aria-hidden="true" />
+            )}
+          </button>
+
+          {showAdvanced && (
+            <div className="space-y-3.5 border-t border-[var(--ve-border-subtle)] p-3.5">
+              {/* Profile name & Save */}
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                <div className="flex-1">
+                  <FormField label={isVi ? "Tên bộ tiêu chí" : "Profile name"}>
+                    <Input value={profileName} onChange={(e) => setProfileName(e.target.value)} />
+                  </FormField>
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={saveProfileMutation.isPending}
+                  onClick={() => saveProfileMutation.mutate()}
+                >
+                  <Save strokeWidth={1.75} className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                  {savedNotice
+                    ? isVi
+                      ? "Đã lưu"
+                      : "Saved"
+                    : isVi
+                      ? "Lưu bộ tiêu chí"
+                      : "Save profile"}
+                </Button>
+              </div>
+
+              {/* Optional Live Judge limits */}
+              {judgeMode === "live" && (
+                <div
+                  data-testid="live-judge-opt-in-panel"
+                  className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] p-2.5 sm:grid-cols-2"
+                >
+                  <FormField
+                    label={
+                      isVi
+                        ? "Giới hạn số lượt gọi AI (tùy chọn)"
+                        : "Max AI judge requests (optional)"
+                    }
+                  >
+                    <Input
+                      type="number"
+                      min={1}
+                      max={500}
+                      placeholder={messages[locale].qcJudgeAutoLimit}
+                      value={maxJudgeRequests}
+                      onChange={(e) => setMaxJudgeRequests(e.target.value)}
+                    />
+                  </FormField>
+                  <FormField
+                    label={
+                      isVi
+                        ? "Giới hạn token đầu ra / lượt (64–2048)"
+                        : "Max output tokens / call (64–2048)"
+                    }
+                  >
+                    <Input
+                      type="number"
+                      min={64}
+                      max={2048}
+                      value={maxOutputTokens}
+                      onChange={(e) => setMaxOutputTokens(e.target.value)}
+                    />
+                  </FormField>
+                </div>
+              )}
+
+              {/* Criteria list / JSON toggle */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[var(--ve-text-secondary)]">
+                    {isVi
+                      ? `Tùy chỉnh danh sách tiêu chí (${criteria.length})`
+                      : `Customize criteria (${criteria.length})`}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      data-testid="toggle-eval-json-btn"
+                      onClick={() => setAdvancedJsonMode((v) => !v)}
+                    >
+                      {advancedJsonMode ? (
+                        <>
+                          <SlidersHorizontal className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                          {isVi ? "Biểu mẫu" : "Form"}
+                        </>
+                      ) : (
+                        <>
+                          <Code2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                          {isVi ? "JSON nâng cao" : "JSON"}
+                        </>
+                      )}
+                    </Button>
+                    {!advancedJsonMode && (
+                      <Button size="sm" variant="secondary" onClick={addCriterion}>
+                        <Plus className="mr-1 h-3 w-3" aria-hidden="true" />
+                        {isVi ? "Thêm tiêu chí" : "Add criterion"}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {advancedJsonMode ? (
+                  <FormField label={isVi ? "Cấu hình JSON nguyên vẹn" : "Raw JSON config"}>
+                    <Textarea
+                      rows={9}
+                      className="text-xs"
+                      value={rawJson}
+                      onChange={(e) => setRawJson(e.target.value)}
+                    />
+                  </FormField>
+                ) : (
+                  <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
+                    {criteria.map((c, idx) => (
+                      <div
+                        key={`${c.criterion_code}-${idx}`}
+                        className="space-y-2 rounded-lg border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)]/50 p-2.5"
+                      >
+                        <div className="flex items-center gap-2">
+                          <Input
+                            className="flex-1"
+                            placeholder={isVi ? "Mã tiêu chí..." : "Criterion code..."}
+                            value={c.criterion_code}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setCriteria((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, criterion_code: val } : item,
+                                ),
+                              );
+                            }}
+                          />
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            aria-label={isVi ? "Xóa tiêu chí" : "Remove criterion"}
+                            onClick={() => setCriteria((prev) => prev.filter((_, i) => i !== idx))}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </Button>
+                        </div>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          <SelectMenu
+                            className="w-full"
+                            ariaLabel={isVi ? "Loại tiêu chí" : "Evaluator type"}
+                            value={c.evaluator_type}
+                            onChange={(val) =>
+                              setCriteria((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? {
+                                        ...item,
+                                        evaluator_type: val as CriterionSpecItem["evaluator_type"],
+                                      }
+                                    : item,
+                                ),
+                              )
+                            }
+                            options={[
+                              { value: "exact_match", label: isVi ? "Khớp chính xác" : "Exact match" },
+                              { value: "contains", label: isVi ? "Chứa từ khóa" : "Contains keywords" },
+                              { value: "regex", label: isVi ? "Biểu thức chính quy" : "Safe regex" },
+                              { value: "jsonpath", label: isVi ? "Trích xuất JSONPath" : "JSONPath" },
+                              { value: "json_schema", label: isVi ? "Cấu trúc JSON" : "JSON schema" },
+                              { value: "tool_trace", label: isVi ? "Công cụ & Trace" : "Tool & trace" },
+                              {
+                                value: "conversation_scope",
+                                label: isVi ? "Ngữ cảnh hội thoại" : "Conversation scope",
+                              },
+                              { value: "llm_judge", label: isVi ? "AI giám khảo" : "AI judge" },
+                            ]}
+                          />
+                          <SelectMenu
+                            className="w-full"
+                            ariaLabel={isVi ? "Phạm vi áp dụng" : "Criterion scope"}
+                            value={c.scope}
+                            onChange={(val) =>
+                              setCriteria((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? { ...item, scope: val as CriterionSpecItem["scope"] }
+                                    : item,
+                                ),
+                              )
+                            }
+                            options={[
+                              { value: "turn", label: isVi ? "Từng lượt" : "Turn" },
+                              { value: "case", label: isVi ? "Cả kịch bản" : "Case" },
+                              { value: "conversation", label: isVi ? "Cả hội thoại" : "Conversation" },
+                            ]}
+                          />
+                          <SelectMenu
+                            className="w-full"
+                            ariaLabel={isVi ? "Mức độ yêu cầu" : "Requirement level"}
+                            value={c.requirement_level}
+                            onChange={(val) =>
+                              setCriteria((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? {
+                                        ...item,
+                                        requirement_level:
+                                          val as CriterionSpecItem["requirement_level"],
+                                      }
+                                    : item,
+                                ),
+                              )
+                            }
+                            options={[
+                              {
+                                value: "critical",
+                                label: isVi ? "Nghiêm trọng" : "Critical",
+                                dotTone: "fail",
+                              },
+                              {
+                                value: "required",
+                                label: isVi ? "Bắt buộc" : "Required",
+                                dotTone: "running",
+                              },
+                              {
+                                value: "optional",
+                                label: isVi ? "Tùy chọn" : "Optional",
+                                dotTone: "neutral",
+                              },
+                            ]}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
         </div>
 
-        {advancedJsonMode ? (
-          <FormField label={isVi ? "Cấu hình JSON nguyên vẹn (Lossless)" : "Lossless JSON Config"}>
-            <Textarea
-              rows={10}
-              className="font-mono text-xs"
-              value={rawJson}
-              onChange={(e) => setRawJson(e.target.value)}
-            />
-          </FormField>
-        ) : (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[var(--ve-text-secondary)]">
-                {isVi ? `Danh sách tiêu chí (${criteria.length})` : `Criteria (${criteria.length})`}
-              </span>
-              <Button size="sm" variant="secondary" onClick={addCriterion}>
-                <Plus className="mr-1 h-3 w-3" />
-                {isVi ? "Thêm tiêu chí" : "Add Criterion"}
-              </Button>
-            </div>
-            <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
-              {criteria.map((c, idx) => (
-                <div
-                  key={`${c.criterion_code}-${idx}`}
-                  className="grid grid-cols-1 gap-2 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-elevated)] p-2 md:grid-cols-12"
-                >
-                  <div className="md:col-span-3">
-                    <Input
-                      value={c.criterion_code}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setCriteria((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, criterion_code: val } : item))
-                        );
-                      }}
-                    />
-                  </div>
-                  <div className="md:col-span-3">
-                    <SelectMenu
-                      ariaLabel="Evaluator type"
-                      value={c.evaluator_type}
-                      onChange={(val) =>
-                        setCriteria((prev) =>
-                          prev.map((item, i) =>
-                            i === idx
-                              ? { ...item, evaluator_type: val as CriterionSpecItem["evaluator_type"] }
-                              : item
-                          )
-                        )
-                      }
-                      options={[
-                        { value: "exact_match", label: "Exact Match" },
-                        { value: "contains", label: "Contains / Keywords" },
-                        { value: "regex", label: "Safe Regex" },
-                        { value: "jsonpath", label: "JSONPath" },
-                        { value: "json_schema", label: "JSON Schema" },
-                        { value: "tool_trace", label: "Tool & Trace (P4.2)" },
-                        { value: "conversation_scope", label: "Conversation / $RESET" },
-                        { value: "llm_judge", label: "LLM Judge (Optional)" },
-                      ]}
-                    />
-                  </div>
-                  <div className="md:col-span-2">
-                    <SelectMenu
-                      ariaLabel="Criterion scope"
-                      value={c.scope}
-                      onChange={(val) =>
-                        setCriteria((prev) =>
-                          prev.map((item, i) =>
-                            i === idx
-                              ? { ...item, scope: val as CriterionSpecItem["scope"] }
-                              : item
-                          )
-                        )
-                      }
-                      options={[
-                        { value: "turn", label: "Turn" },
-                        { value: "case", label: "Case" },
-                        { value: "conversation", label: "Conversation" },
-                      ]}
-                    />
-                  </div>
-                  <div className="md:col-span-3">
-                    <SelectMenu
-                      ariaLabel="Requirement level"
-                      value={c.requirement_level}
-                      onChange={(val) =>
-                        setCriteria((prev) =>
-                          prev.map((item, i) =>
-                            i === idx
-                              ? {
-                                  ...item,
-                                  requirement_level: val as CriterionSpecItem["requirement_level"],
-                                }
-                              : item
-                          )
-                        )
-                      }
-                      options={[
-                        { value: "critical", label: "Critical" },
-                        { value: "required", label: "Required" },
-                        { value: "optional", label: "Optional" },
-                      ]}
-                    />
-                  </div>
-                  <div className="flex items-center justify-end md:col-span-1">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      aria-label="Remove criterion"
-                      onClick={() => setCriteria((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        <div className="flex items-center justify-between border-t border-[var(--ve-border-subtle)] pt-3">
+        {/* Clean Footer */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ve-border-subtle)] pt-3">
           <div className="flex items-center gap-1.5 text-[11px] text-[var(--ve-text-muted)]">
             {judgeEnabled ? (
-              <ShieldAlert className="h-3.5 w-3.5" />
+              <ShieldAlert className="h-3.5 w-3.5 text-[var(--ve-brand-primary)]" aria-hidden="true" />
             ) : (
-              <CheckCircle2 className="h-3.5 w-3.5" />
+              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--ve-verdict-pass-dot)]" aria-hidden="true" />
             )}
-            {isVi
-              ? "Đánh giá trên dữ liệu đã lưu — không replay chatbot."
-              : "Evaluates stored outputs — zero chatbot replay."}
+            {isVi ? "Không gọi lại chatbot." : "Zero chatbot replay."}
           </div>
           <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={saveProfileMutation.isPending}
-              onClick={() => saveProfileMutation.mutate()}
-            >
-              {isVi ? "Lưu bộ tiêu chí" : "Save Profile"}
+            <Button size="sm" variant="ghost" onClick={() => onOpenChange(false)}>
+              {isVi ? "Hủy" : "Cancel"}
             </Button>
             <Button
               size="sm"
@@ -899,18 +1323,23 @@ export function EvaluationConfigModal({
               data-testid="submit-evaluate-run-btn"
               disabled={
                 evaluateRunMutation.isPending ||
-                (judgeMode === "live" && (!judgeProviderId || !judgeModelId))
+                (judgeMode === "live" &&
+                  (!judgeProviderId ||
+                    !judgeModelId ||
+                    !isProviderLinked ||
+                    isCatalogStale ||
+                    !eligibleModels.includes(judgeModelId)))
               }
               onClick={() => evaluateRunMutation.mutate()}
             >
-              <Play className="mr-1 h-3 w-3" />
+              <Play className="mr-1.5 h-3 w-3" aria-hidden="true" />
               {evaluateRunMutation.isPending
                 ? isVi
                   ? "Đang chấm điểm..."
                   : "Evaluating..."
                 : isVi
-                  ? "Chấm điểm Run"
-                  : "Evaluate Run"}
+                  ? "Bắt đầu chấm điểm"
+                  : "Start evaluation"}
             </Button>
           </div>
         </div>
