@@ -487,3 +487,270 @@ def test_r04_bug021_and_r07_ux023_blind_ai_provenance_drift_and_calibration_spli
     assert ro_comp["llm_judge"]["verdict"] is None
     assert ro_comp["rules"]["available"] is True
     assert ro_comp["hybrid_final"]["verdict"] == "PASS"
+
+
+def test_r04_r05_divergent_llm_fail_vs_hybrid_pass_metric_provenance(tmp_path: Path) -> None:
+    """R04/R05: Divergent LLM FAIL vs Hybrid PASS proves official metric uses frozen Hybrid
+    case aggregate + original blind verdict only, with zero silent mixing of LLM or QC-Final.
+    """
+    app, client, headers = _make_app_and_client(tmp_path)
+
+    proj_id = client.post(
+        "/api/v1/projects",
+        json={"name": "P062 Div Proj", "slug": "p062-div", "description": "Divergent provenance"},
+        headers=headers,
+    ).json()["id"]
+    ds_id = client.post(
+        f"/api/v1/projects/{proj_id}/datasets",
+        json={"name": "P062 Div DS"},
+        headers=headers,
+    ).json()["id"]
+
+    for key in ("FG-DIV-1", "FG-DIV-2"):
+        r = client.post(
+            f"/api/v1/datasets/{ds_id}/cases",
+            json={
+                "external_case_key": key,
+                "title": f"Divergent case {key}",
+                "lifecycle_status": "ready",
+                "turns": [
+                    {
+                        "turn_index": 1,
+                        "input_type": "text",
+                        "input_payload": {"text": "Dat bun bo"},
+                        "expected_behavior": "Xac nhan mon",
+                    }
+                ],
+            },
+            headers=headers,
+        )
+        assert r.status_code == 201
+    dv_id = client.post(f"/api/v1/datasets/{ds_id}/publish", json={}, headers=headers).json()["id"]
+
+    tgt_id = client.post(
+        f"/api/v1/projects/{proj_id}/targets",
+        json={
+            "name": "Mock Bot Div",
+            "target_type": "chatbot",
+            "adapter_type": "rest",
+            "environment": "test",
+            "initial_config": {"endpoint_url": "http://127.0.0.1:8199/chat", "auth_type": "none"},
+        },
+        headers=headers,
+    ).json()["id"]
+    tv_id = client.get(f"/api/v1/targets/{tgt_id}/versions", headers=headers).json()[0]["id"]
+
+    pre_token = client.post(
+        f"/api/v1/projects/{proj_id}/runs/preflight",
+        json={
+            "name": "P062 Div Run",
+            "run_mode": "mock",
+            "dataset_version_id": dv_id,
+            "target_version_id": tv_id,
+        },
+        headers=headers,
+    ).json()["preflight_token"]
+    run_id = client.post(
+        f"/api/v1/projects/{proj_id}/runs",
+        json={
+            "name": "P062 Div Run",
+            "run_mode": "mock",
+            "dataset_version_id": dv_id,
+            "target_version_id": tv_id,
+            "preflight_token": pre_token,
+        },
+        headers=headers,
+    ).json()["id"]
+
+    def _dispatch_next(event_type: str, payload: dict[str, Any]) -> None:
+        app.state.dispatched.append({"event_type": event_type, **payload})
+
+    assert client.post(f"/api/v1/runs/{run_id}/start", headers=headers).status_code == 200
+    while app.state.dispatched:
+        item = app.state.dispatched.pop(0)
+        if item.get("turn_execution_id"):
+            execute_turn_job(
+                turn_execution_id=item["turn_execution_id"],
+                session_factory=app.state.session_factory,
+                artifact_store=app.state.artifact_store,
+                worker_id="test-worker",
+                dispatch_fn=_dispatch_next,
+            )
+
+    eval_resp = client.post(
+        f"/api/v1/runs/{run_id}/evaluate",
+        json={
+            "inline_config": {
+                "profile_name": "Div Hybrid",
+                "judge_enabled": False,
+                "judge_mode": "off",
+                "criteria": [
+                    {
+                        "criterion_code": "resp_non_empty",
+                        "label": "Non empty",
+                        "evaluator_type": "regex",
+                        "scope": "turn",
+                        "requirement_level": "required",
+                        "config": {"pattern": ".{3,}"},
+                    }
+                ],
+            },
+            "judge_enabled": False,
+            "judge_mode": "off",
+            "force_re_evaluate": True,
+            "execute_inline": True,
+        },
+        headers=headers,
+    )
+    assert eval_resp.status_code in (200, 201, 202)
+    eval_job_id = client.get(f"/api/v1/runs/{run_id}/evaluations", headers=headers).json()[
+        "latest_job"
+    ]["id"]
+    ce_items = client.get(f"/api/v1/runs/{run_id}/case-executions", headers=headers).json()["items"]
+    ce_div1 = next(c["id"] for c in ce_items if c["external_case_key"] == "FG-DIV-1")
+    ce_div2 = next(c["id"] for c in ce_items if c["external_case_key"] == "FG-DIV-2")
+
+    # Seed divergent LLM Judge results:
+    # FG-DIV-1: LLM Judge = FAIL (0.25) while Hybrid case aggregate = PASS
+    # FG-DIV-2: LLM Judge = PASS (0.95) while Hybrid case aggregate = PASS
+    with app.state.session_factory() as db:
+        db.add_all(
+            [
+                EvaluationResult(
+                    id="llm-div-1",
+                    evaluation_job_id=eval_job_id,
+                    run_id=run_id,
+                    case_execution_id=ce_div1,
+                    turn_execution_id=None,
+                    scope="conversation",
+                    criterion_code="llm_rubric_judge",
+                    evaluator_kind="llm_judge",
+                    evaluator_version="1.0.0",
+                    requirement_level="optional",
+                    verdict="FAIL",
+                    numeric_score=0.25,
+                    categorical_label="fail",
+                    reason="LLM Judge danh gia thieu thong tin dia chi quan.",
+                    reason_code="LLM_JUDGE_FAIL",
+                    evidence_json="[]",
+                    provenance_json=json.dumps(
+                        {"judge_model_id": "gemini-3.1-flash-lite", "judge_mode": "mock"}
+                    ),
+                ),
+                EvaluationResult(
+                    id="llm-div-2",
+                    evaluation_job_id=eval_job_id,
+                    run_id=run_id,
+                    case_execution_id=ce_div2,
+                    turn_execution_id=None,
+                    scope="conversation",
+                    criterion_code="llm_rubric_judge",
+                    evaluator_kind="llm_judge",
+                    evaluator_version="1.0.0",
+                    requirement_level="optional",
+                    verdict="PASS",
+                    numeric_score=0.95,
+                    categorical_label="pass",
+                    reason="LLM Judge danh gia tot.",
+                    reason_code="LLM_JUDGE_PASS",
+                    evidence_json="[]",
+                    provenance_json=json.dumps(
+                        {"judge_model_id": "gemini-3.1-flash-lite", "judge_mode": "mock"}
+                    ),
+                ),
+            ]
+        )
+        db.commit()
+
+    q_id = client.post(
+        f"/api/v1/projects/{proj_id}/review-queues",
+        json={
+            "run_id": run_id,
+            "name": "P062 Divergent Queue",
+            "sampling_strategy": "random_stratified",
+            "target_size": 2,
+            "seed": "seed-div",
+            "include_priority_critical_fail": False,
+        },
+        headers=headers,
+    ).json()["id"]
+    q_detail = client.get(
+        f"/api/v1/projects/{proj_id}/review-queues/{q_id}", headers=headers
+    ).json()
+    q_items = q_detail["items"]
+    it1 = next(i for i in q_items if i["case_execution_id"] == ce_div1)
+    it2 = next(i for i in q_items if i["case_execution_id"] == ce_div2)
+
+    # Fetch detail to get evidence hashes
+    d1 = client.get(
+        f"/api/v1/projects/{proj_id}/review-queues/{q_id}/items/{it1['id']}", headers=headers
+    ).json()
+    d2 = client.get(
+        f"/api/v1/projects/{proj_id}/review-queues/{q_id}/items/{it2['id']}", headers=headers
+    ).json()
+
+    # FG-DIV-1: QC Blind = PASS (matches Hybrid PASS, disagrees with LLM FAIL), then QC-Final = FAIL
+    sub1 = client.post(
+        f"/api/v1/projects/{proj_id}/review-queues/{q_id}/items/{it1['id']}/submit",
+        json={
+            "human_verdict": "PASS",
+            "reason": "QC blind PASS",
+            "expected_version": d1["version"],
+            "expected_evidence_hash": d1["evidence_snapshot_hash"],
+            "idempotency_key": "div-b1",
+        },
+        headers=headers,
+    )
+    assert sub1.status_code == 200
+    b1 = sub1.json()
+    assert b1["ai_comparison"]["llm_judge"]["verdict"] == "FAIL"
+    assert b1["ai_comparison"]["hybrid_final"]["verdict"] == "PASS"
+    assert b1["ai_comparison"]["qc_blind_verdict"] == "PASS"
+
+    qcf1 = client.post(
+        f"/api/v1/projects/{proj_id}/review-queues/{q_id}/items/{it1['id']}/qc-final",
+        json={
+            "human_verdict": "FAIL",
+            "reason": "QC-Final override to FAIL",
+            "expected_version": b1["version"],
+            "expected_evidence_hash": b1["evidence_snapshot_hash"],
+            "idempotency_key": "div-qcf1",
+        },
+        headers=headers,
+    )
+    assert qcf1.status_code == 200
+    assert qcf1.json()["ai_comparison"]["qc_blind_verdict"] == "PASS"
+    assert qcf1.json()["ai_comparison"]["qc_final_verdict"] == "FAIL"
+
+    # FG-DIV-2: QC Blind = FAIL (disagrees with Hybrid PASS -> False Pass)
+    sub2 = client.post(
+        f"/api/v1/projects/{proj_id}/review-queues/{q_id}/items/{it2['id']}/submit",
+        json={
+            "human_verdict": "FAIL",
+            "reason": "QC blind FAIL",
+            "expected_version": d2["version"],
+            "expected_evidence_hash": d2["evidence_snapshot_hash"],
+            "idempotency_key": "div-b2",
+        },
+        headers=headers,
+    )
+    assert sub2.status_code == 200
+
+    # Metrics MUST explicitly declare metric_basis and use frozen Hybrid PASS vs original QC Blind
+    metrics = client.get(
+        f"/api/v1/projects/{proj_id}/review-queues/{q_id}/metrics", headers=headers
+    ).json()
+    assert metrics["blind_locked"] is False
+    assert metrics["metric_basis"]["ai_verdict_source"] == "hybrid_case_aggregate"
+    assert metrics["metric_basis"]["human_verdict_source"] == "original_blind_only"
+    assert metrics["metric_basis"]["official_gate_pool"] == "random_stratified"
+    rs = metrics["random_stratified"]
+    assert rs["comparable_cases"] == 2
+    assert rs["agreement_count"] == 1
+    assert rs["agreement_rate"] == 0.5
+    assert rs["confusion_matrix"] == {
+        "tp_pass_pass": 1,
+        "fp_false_pass": 1,
+        "fn_false_fail": 0,
+        "tn_fail_fail": 0,
+    }

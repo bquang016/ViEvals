@@ -298,5 +298,16 @@ describe("ReviewsView (Phase 6 Blind Review)", () => {
     expect(screen.getByText(/gemini-3\.1-flash-lite/)).toBeInTheDocument();
     expect(screen.getByText(/resp_non_empty/)).toBeInTheDocument();
     expect(screen.getByTestId("review-history-list")).toBeInTheDocument();
+
+    // Verify explicit metric provenance basis is rendered in Calibration Metrics panel
+    await waitFor(() => {
+      expect(screen.getByTestId("metrics-provenance-basis")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("metrics-provenance-basis")).toHaveTextContent(
+      /hybrid_case_aggregate/
+    );
+    expect(screen.getByTestId("metrics-provenance-basis")).toHaveTextContent(
+      /original_blind_only/
+    );
   });
 });

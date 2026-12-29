@@ -1176,6 +1176,22 @@ def get_queue_calibration_metrics(
         else set()
     )
     pending_blind_count = sum(1 for i in items if i.id not in submitted_by_user)
+    metric_basis = {
+        "ai_verdict_source": "hybrid_case_aggregate",
+        "human_verdict_source": "original_blind_only",
+        "official_gate_pool": "random_stratified",
+        "canonical_min_comparable_cases": 20,
+        "canonical_min_agreement_rate": 0.80,
+        "label_vi": (
+            "Chỉ số chính thức (Đồng thuận, FP/FN, Ma trận, Cổng OJT) so sánh "
+            "QC Blind gốc với Tổng hợp Hybrid đóng băng (case aggregate) trên nhóm mẫu phân tầng."
+        ),
+        "label_en": (
+            "Official metrics (Agreement, FP/FN, Confusion Matrix, OJT Gate) compare "
+            "original QC blind verdict against frozen Hybrid case aggregate on random_stratified."
+        ),
+    }
+
     if pending_blind_count > 0:
         return {
             "queue_id": queue.id,
@@ -1185,6 +1201,7 @@ def get_queue_calibration_metrics(
             "total_items": len(items),
             "reviewed_by_user": len(items) - pending_blind_count,
             "calibration_basis": "original_blind_only",
+            "metric_basis": metric_basis,
             "qc_finalized_count": 0,
             "sampling_strategy": queue.sampling_strategy,
             "sampling_seed": queue.sampling_seed,
@@ -1265,6 +1282,7 @@ def get_queue_calibration_metrics(
         "total_items": len(items),
         "reviewed_by_user": len(items),
         "calibration_basis": "original_blind_only",
+        "metric_basis": metric_basis,
         "qc_finalized_count": qc_finalized_count,
         "sampling_strategy": queue.sampling_strategy,
         "sampling_seed": queue.sampling_seed,

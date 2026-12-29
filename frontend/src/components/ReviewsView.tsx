@@ -48,6 +48,16 @@ interface ReviewQueueSummary {
   evaluation_job_id: string | null;
   calibration_set_id: string | null;
   name: string;
+  calibration_basis?: string;
+  metric_basis?: {
+    ai_verdict_source: string;
+    human_verdict_source: string;
+    official_gate_pool: string;
+    canonical_min_comparable_cases: number;
+    canonical_min_agreement_rate: number;
+    label_vi?: string;
+    label_en?: string;
+  };
   sampling_strategy: string;
   sampling_seed: string;
   sampling_version: string;
@@ -191,6 +201,16 @@ interface QueueMetricsResponse {
   pending_blind_count?: number;
   total_items?: number;
   reviewed_by_user?: number;
+  calibration_basis?: string;
+  metric_basis?: {
+    ai_verdict_source: string;
+    human_verdict_source: string;
+    official_gate_pool: string;
+    canonical_min_comparable_cases: number;
+    canonical_min_agreement_rate: number;
+    label_vi?: string;
+    label_en?: string;
+  };
   sampling_strategy: string;
   sampling_seed: string;
   sampling_version: string;
@@ -672,6 +692,28 @@ export function ReviewsView() {
               </div>
             </div>
           )}
+
+          <div
+            data-testid="metrics-provenance-basis"
+            className="flex flex-wrap items-center gap-2 rounded-md border border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--ve-text-secondary)]"
+          >
+            <SemanticBadge variant="outline" tone="neutral">
+              AI: {metrics.metric_basis?.ai_verdict_source ?? "hybrid_case_aggregate"}
+            </SemanticBadge>
+            <SemanticBadge variant="outline" tone="neutral">
+              QC: {metrics.metric_basis?.human_verdict_source ?? "original_blind_only"}
+            </SemanticBadge>
+            <SemanticBadge variant="outline" tone="neutral">
+              Pool: {metrics.metric_basis?.official_gate_pool ?? "random_stratified"}
+            </SemanticBadge>
+            <span>
+              {locale === "vi"
+                ? (metrics.metric_basis?.label_vi ??
+                  "Chỉ số chính thức so sánh QC Blind gốc với Tổng hợp Hybrid đóng băng (case aggregate) trên nhóm mẫu phân tầng.")
+                : (metrics.metric_basis?.label_en ??
+                  "Official metrics compare original QC blind verdict against frozen Hybrid case aggregate on random_stratified.")}
+            </span>
+          </div>
 
           <p className="text-[11px] text-[var(--ve-text-muted)]">
             {metrics.ojt_gate.sample_size_limit_note}
