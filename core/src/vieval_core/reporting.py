@@ -77,6 +77,22 @@ MAX_EXCEL_CELL_CHARS = 32_767
 OVERFLOW_CHUNK_SIZE = 30_000
 OVERFLOW_SHEET_NAME = "_Payload_Overflow"
 _FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
+_ILLEGAL_XML_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _sanitize_xml_control_chars(text: str) -> str:
+    """Replace Excel/XML 1.0-illegal control characters with visible \\u00XX escapes."""
+    if not text or not _ILLEGAL_XML_RE.search(text):
+        return text
+    return _ILLEGAL_XML_RE.sub(lambda m: f"\\u{ord(m.group(0)):04x}", text)
+
+
+def _assign_literal_string(cell: Any, text: str) -> None:
+    """Assign a string as strictly literal text (never formula 'f' or error 'e')."""
+    clean = _sanitize_xml_control_chars(text)
+    cell._value = clean
+    cell.data_type = "s"
+    cell.number_format = "@"
 _SECRET_KEY_TOKENS: tuple[str, ...] = (
     "secret",
     "password",
@@ -641,7 +657,7 @@ def format_cell_value(
     else:
         text = str(safe_val)
 
-    text = sanitize_excel_formula(text)
+    text = _sanitize_xml_control_chars(sanitize_excel_formula(text))
     is_overflow = len(text) > MAX_EXCEL_CELL_CHARS
     return text, is_overflow
 
@@ -1036,19 +1052,21 @@ def render_xlsx_bytes(
     auto_filter: bool = True,
     wrap_text: bool = True,
     column_specs: list[ReportColumnSpec] | None = None,
+    force_write_only: bool = False,
 ) -> bytes:
     """Render a professional, Excel-compatible .xlsx workbook with auto-sizing & overflow sheets.
 
     - Single-line high-contrast headers (wrap_text=False unless header > 64 chars).
     - Font/header/AutoFilter-aware column widths (never cramped 13-char defaults).
-    - Native numeric cells for int/float, explicit '@' text format for strings/IDs.
+    - Native numeric cells for int/float; ALL string cells/headers/overflow chunks forced
+      to literal string data_type='s' (never formula 'f' or Excel error 'e' like '#N/A').
+    - Excel-illegal XML 1.0 control characters explicitly escaped to \\u00XX.
     - Subtle zebra striping, semantic status pill colors, top-aligned wrapped body,
       bounded row heights, freeze panes, and AutoFilter.
     - >32,767-char payloads stored losslessly in ordered _Payload_Overflow chunks.
-    - Uses standard openpyxl Workbook for <=2,000 rows (full row-height & style fidelity)
-      and switches to write_only=True streaming for >2,000 rows.
+    - Uses standard openpyxl Workbook for <=2,000 rows and write_only=True for >2,000 rows.
     """
-    safe_headers = [sanitize_excel_formula(str(h)) for h in headers]
+    safe_headers = [_sanitize_xml_control_chars(sanitize_excel_formula(str(h))) for h in headers]
     overflow_rows: list[list[Any]] = []
     overflow_counter = [0]
 
@@ -1057,6 +1075,8 @@ def render_xlsx_bytes(
         out_row: list[Any] = []
         for c_idx, val in enumerate(row):
             h_name = safe_headers[c_idx] if c_idx < len(safe_headers) else f"col_{c_idx + 1}"
+            if isinstance(val, str):
+                val = _sanitize_xml_control_chars(val)
             out_row.append(
                 _apply_overflow_guard(
                     val=val,
@@ -1069,7 +1089,7 @@ def render_xlsx_bytes(
         processed_rows.append(out_row)
 
     col_widths = _compute_column_widths(safe_headers, processed_rows, column_specs)
-    use_write_only = len(processed_rows) > 2000
+    use_write_only = force_write_only or len(processed_rows) > 2000
 
     thin_side = Side(style="thin", color="E4E4E7")
     header_bottom = Side(style="medium", color="3F3F46")
@@ -1113,6 +1133,7 @@ def render_xlsx_bytes(
     def _style_data_cell(cell: Any, val: Any, is_even_row: bool, header_low: str) -> None:
         cell.border = cell_border
         if isinstance(val, (int, float)) and not isinstance(val, bool):
+            cell.value = val
             cell.font = body_font
             cell.fill = zebra_fill if is_even_row else white_fill
             cell.alignment = num_align
@@ -1125,22 +1146,22 @@ def render_xlsx_bytes(
             return
 
         s_val = str(val) if val is not None else ""
+        _assign_literal_string(cell, s_val)
         if s_val in status_fills:
             cell.fill = status_fills[s_val]
             cell.font = status_fonts[s_val]
             cell.alignment = status_align
-            cell.number_format = "@"
             return
 
         cell.font = body_font
         cell.fill = zebra_fill if is_even_row else white_fill
         cell.alignment = text_align
-        cell.number_format = "@"
 
     if use_write_only:
         header_cells = []
         for h in safe_headers:
-            c = WriteOnlyCell(ws, value=h)
+            c = WriteOnlyCell(ws)
+            _assign_literal_string(c, h)
             c.font = header_font
             c.fill = header_fill
             c.border = header_border
@@ -1154,7 +1175,7 @@ def render_xlsx_bytes(
             is_even = r_idx % 2 == 0
             out_cells = []
             for c_idx, val in enumerate(row):
-                c = WriteOnlyCell(ws, value=val)
+                c = WriteOnlyCell(ws)
                 h_low = safe_headers[c_idx].lower() if c_idx < len(safe_headers) else ""
                 _style_data_cell(c, val, is_even, h_low)
                 out_cells.append(c)
@@ -1162,7 +1183,8 @@ def render_xlsx_bytes(
     else:
         ws.row_dimensions[1].height = 28
         for c_idx, h in enumerate(safe_headers, start=1):
-            c = ws.cell(row=1, column=c_idx, value=h)
+            c = ws.cell(row=1, column=c_idx)
+            _assign_literal_string(c, h)
             c.font = header_font
             c.fill = header_fill
             c.border = header_border
@@ -1174,7 +1196,7 @@ def render_xlsx_bytes(
             is_even = r_idx % 2 == 0
             ws.row_dimensions[r_idx].height = _estimate_row_height(row, col_widths)
             for c_idx, val in enumerate(row, start=1):
-                c = ws.cell(row=r_idx, column=c_idx, value=val)
+                c = ws.cell(row=r_idx, column=c_idx)
                 h_low = safe_headers[c_idx - 1].lower() if c_idx - 1 < len(safe_headers) else ""
                 _style_data_cell(c, val, is_even, h_low)
 
@@ -1201,22 +1223,42 @@ def render_xlsx_bytes(
         for idx, w in enumerate(ovf_widths, start=1):
             ws_ovf.column_dimensions[get_column_letter(idx)].width = w
         if use_write_only:
-            ws_ovf.append(ovf_headers)
+            ovf_h_cells = []
+            for oh in ovf_headers:
+                oc = WriteOnlyCell(ws_ovf)
+                _assign_literal_string(oc, oh)
+                oc.font = header_font
+                oc.fill = header_fill
+                oc.alignment = Alignment(horizontal="left", vertical="center", wrap_text=False)
+                ovf_h_cells.append(oc)
+            ws_ovf.append(ovf_h_cells)
             for orow in overflow_rows:
-                ws_ovf.append(orow)
+                ovf_r_cells = []
+                for oval in orow:
+                    oc = WriteOnlyCell(ws_ovf)
+                    oc.font = body_font
+                    if isinstance(oval, str):
+                        _assign_literal_string(oc, oval)
+                    else:
+                        oc.value = oval
+                    ovf_r_cells.append(oc)
+                ws_ovf.append(ovf_r_cells)
         else:
             ws_ovf.row_dimensions[1].height = 24
             for c_idx, oh in enumerate(ovf_headers, start=1):
-                oc = ws_ovf.cell(row=1, column=c_idx, value=oh)
+                oc = ws_ovf.cell(row=1, column=c_idx)
+                _assign_literal_string(oc, oh)
                 oc.font = header_font
                 oc.fill = header_fill
                 oc.alignment = Alignment(horizontal="left", vertical="center", wrap_text=False)
             for r_idx, orow in enumerate(overflow_rows, start=2):
                 for c_idx, oval in enumerate(orow, start=1):
-                    oc = ws_ovf.cell(row=r_idx, column=c_idx, value=oval)
+                    oc = ws_ovf.cell(row=r_idx, column=c_idx)
                     oc.font = body_font
                     if isinstance(oval, str):
-                        oc.number_format = "@"
+                        _assign_literal_string(oc, oval)
+                    else:
+                        oc.value = oval
 
     buf = io.BytesIO()
     wb.save(buf)

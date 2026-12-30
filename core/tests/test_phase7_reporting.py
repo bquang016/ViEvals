@@ -452,6 +452,77 @@ def test_excel_professional_styling_widths_native_numbers_leading_zeros_and_json
     wb.close()
 
 
+@pytest.mark.parametrize("force_write_only", [False, True])
+def test_overflow_boundary_formula_and_error_literal_cells_both_modes(
+    force_write_only: bool,
+) -> None:
+    """P1 AC04: verify '=...' at 30k, '#N/A' at 60k & ordinary '#N/A' stay literal 's'."""
+    import zipfile
+
+    # Build valid JSON whose 30k chunk 2 starts with '=' and 60k chunk 3 starts with '#N/A'
+    prefix = '{"a":"'
+    pad1 = "A" * (30_000 - len(prefix))
+    chunk2_body = "=SUM(A1:A5)" + ("B" * (30_000 - len("=SUM(A1:A5)")))
+    chunk3_body = "#N/A\nTiếng Việt\x00\x07\x1b"
+    hostile_obj = {"a": pad1 + chunk2_body + chunk3_body}
+
+    json_str = json.dumps(hostile_obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    assert json_str[30_000:].startswith("=SUM(A1:A5)")
+    assert json_str[60_000:].startswith("#N/A")
+
+    xlsx_bytes = render_xlsx_bytes(
+        headers=["#N/A", "error_literal", "hostile_overflow", "native_num", "raw_ctrl"],
+        rows=[["#N/A", "#REF!", json_str, 42.5, "plain\x00\x07\x1btext"]],
+        force_write_only=force_write_only,
+    )
+
+    # 1. Inspect raw worksheet XML inside .xlsx ZIP: ZERO <f> tags and ZERO t="e" cells
+    with zipfile.ZipFile(io.BytesIO(xlsx_bytes), "r") as zf:
+        sheet_xmls = [
+            zf.read(name).decode("utf-8")
+            for name in zf.namelist()
+            if name.startswith("xl/worksheets/sheet") and name.endswith(".xml")
+        ]
+        assert len(sheet_xmls) == 2
+        for xml in sheet_xmls:
+            assert "<f>" not in xml and "<f " not in xml
+            assert 't="e"' not in xml
+
+    # 2. Load back with openpyxl and assert data_type never 'f' or 'e' in any sheet
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), read_only=False)
+    for ws_name in wb.sheetnames:
+        ws_cur = wb[ws_name]
+        for row in ws_cur.iter_rows():
+            for cell in row:
+                assert cell.data_type not in {"f", "e"}, (
+                    f"{ws_name}!{cell.coordinate} data_type={cell.data_type!r} val={cell.value!r}"
+                )
+
+    ws = wb["Report"]
+    assert ws.cell(row=1, column=1).value == "#N/A"
+    assert ws.cell(row=1, column=1).data_type == "s"
+    assert ws.cell(row=2, column=1).value == "#N/A"
+    assert ws.cell(row=2, column=1).data_type == "s"
+    assert ws.cell(row=2, column=2).value == "#REF!"
+    assert ws.cell(row=2, column=2).data_type == "s"
+    assert isinstance(ws.cell(row=2, column=4).value, float)
+    assert ws.cell(row=2, column=4).value == pytest.approx(42.5)
+
+    # 3. Verify exact SHA-256 + JSON deep equality reconstruction from _Payload_Overflow
+    ws_ovf = wb[OVERFLOW_SHEET_NAME]
+    assert ws_ovf.cell(row=3, column=9).value.startswith("=SUM(A1:A5)")
+    assert ws_ovf.cell(row=3, column=9).data_type == "s"
+    assert ws_ovf.cell(row=4, column=9).value.startswith("#N/A")
+    assert ws_ovf.cell(row=4, column=9).data_type == "s"
+
+    assert ws.cell(row=2, column=5).value == "plain\\u0000\\u0007\\u001btext"
+    assert ws.cell(row=2, column=5).data_type == "s"
+
+    reconstructed = reconstruct_overflow_payload(wb, ws.cell(row=2, column=3).value)
+    assert json.loads(reconstructed) == hostile_obj
+    wb.close()
+
+
 @pytest.mark.parametrize("row_count", [100, 1000])
 def test_scale_streaming_xlsx_100_and_1000_rows(row_count: int) -> None:
     preset = build_mentor_13_columns_preset()
