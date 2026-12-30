@@ -6,17 +6,20 @@ import {
   ClipboardCheck,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   GitCommitHorizontal,
   Plus,
   RefreshCw,
   Scale,
   ShieldAlert,
   ShieldCheck,
+  XCircle,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { apiFetch, normalizeApiError } from "../api/client";
 import { messages } from "../i18n/messages";
 import { useAppStore } from "../store/useAppStore";
+import { ReportTemplateModal } from "./ReportTemplateModal";
 import {
   Button,
   Card,
@@ -64,7 +67,11 @@ interface ReviewQueueSummary {
   status: string;
   total_items: number;
   reviewed_items: number;
+  pending_items?: number;
   qc_finalized_items: number;
+  is_completed_valid?: boolean;
+  can_export_independent?: boolean;
+  can_cancel?: boolean;
   created_at: string;
 }
 
@@ -275,6 +282,8 @@ export function ReviewsView() {
   const [selectedQueueId, setSelectedQueueId] = useState<string>("");
   const [selectedItemId, setSelectedItemId] = useState<string>("");
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showCancelModal, setShowCancelModal] = useState(false);
+  const [independentReportOpen, setIndependentReportOpen] = useState(false);
   const [showMetrics, setShowMetrics] = useState(true);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
@@ -369,7 +378,12 @@ export function ReviewsView() {
 
   const itemDetailQuery = useQuery({
     queryKey: ["review-item-detail", activeProjectId, selectedQueueId, selectedItemId],
-    enabled: Boolean(activeProjectId && selectedQueueId && selectedItemId),
+    enabled: Boolean(
+      activeProjectId &&
+        selectedQueueId &&
+        selectedItemId &&
+        queueItems.some((it) => it.id === selectedItemId),
+    ),
     queryFn: () =>
       apiFetch<ReviewQueueItemView>(
         `/api/v1/projects/${activeProjectId}/review-queues/${selectedQueueId}/items/${selectedItemId}`
@@ -485,6 +499,28 @@ export function ReviewsView() {
     onError: (err) => pushToast({ title: normalizeApiError(err).message, tone: "error" }),
   });
 
+  const cancelQueueMutation = useMutation({
+    mutationFn: () =>
+      apiFetch<ReviewQueueSummary>(
+        `/api/v1/projects/${activeProjectId}/review-queues/${selectedQueueId}/cancel`,
+        { method: "POST" },
+      ),
+    onSuccess: () => {
+      pushToast({ title: t.reviewsCancelSessionSuccess, tone: "success" });
+      setShowCancelModal(false);
+      void qc.invalidateQueries({ queryKey: ["review-queues", activeProjectId] });
+      void qc.invalidateQueries({
+        queryKey: ["review-queue-detail", activeProjectId, selectedQueueId],
+      });
+      void qc.invalidateQueries({
+        queryKey: ["review-queue-metrics", activeProjectId, selectedQueueId],
+      });
+      void qc.invalidateQueries({ queryKey: ["run-report"] });
+      void qc.invalidateQueries({ queryKey: ["run-evaluations"] });
+    },
+    onError: (err) => pushToast({ title: normalizeApiError(err).message, tone: "error" }),
+  });
+
   const runOptions = useMemo(
     () =>
       (runsQuery.data?.items ?? []).map((r) => ({
@@ -548,7 +584,10 @@ export function ReviewsView() {
               <SelectMenu
                 ariaLabel={locale === "vi" ? "Chọn hàng đợi đánh giá" : "Select review queue"}
                 value={selectedQueueId}
-                onChange={setSelectedQueueId}
+                onChange={(nextId) => {
+                  setSelectedQueueId(nextId);
+                  setSelectedItemId("");
+                }}
                 options={queues.map((q) => ({
                   value: q.id,
                   label: `${q.name} (${q.reviewed_items}/${q.total_items})`,
@@ -566,9 +605,56 @@ export function ReviewsView() {
                 {queueDetailQuery.data.reviewed_items}/{queueDetailQuery.data.total_items}{" "}
                 {locale === "vi" ? "đã chấm" : "reviewed"}
               </SemanticBadge>
+              {queueDetailQuery.data.status === "cancelled" && (
+                <SemanticBadge
+                  variant="soft"
+                  tone="blocked"
+                  data-testid="review-queue-cancelled-badge"
+                >
+                  {t.reviewsSessionCancelledBadge}
+                </SemanticBadge>
+              )}
+              {queueDetailQuery.data.can_export_independent && (
+                <SemanticBadge
+                  variant="soft"
+                  tone="pass"
+                  data-testid="review-queue-completed-badge"
+                >
+                  {t.reviewsSessionCompletedBadge}
+                </SemanticBadge>
+              )}
+              {queueDetailQuery.data.can_cancel && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="btn-cancel-review-queue"
+                  onClick={() => setShowCancelModal(true)}
+                >
+                  <UiIcon icon={XCircle} size="sm" />
+                  <span>{t.reviewsCancelSessionBtn}</span>
+                </Button>
+              )}
+              <Button
+                variant="primary"
+                size="sm"
+                data-testid="btn-open-independent-report-builder"
+                disabled={!queueDetailQuery.data.can_export_independent}
+                title={
+                  queueDetailQuery.data.status === "cancelled"
+                    ? t.reviewsExportCancelledHint
+                    : !queueDetailQuery.data.can_export_independent
+                      ? t.reviewsExportIncompleteHint
+                      : undefined
+                }
+                onClick={() => setIndependentReportOpen(true)}
+              >
+                <UiIcon icon={FileSpreadsheet} size="sm" />
+                <span>{t.reviewsExportReportBtn}</span>
+              </Button>
               <Button
                 variant="ghost"
                 size="sm"
+                aria-label="Refresh review queue"
                 onClick={() => {
                   void queueDetailQuery.refetch();
                   void metricsQuery.refetch();
@@ -1338,6 +1424,45 @@ export function ReviewsView() {
           </div>
         </div>
       </ModalDialog>
+
+      {/* Cancel / Withdraw Blind Session Confirmation Modal */}
+      <ModalDialog
+        open={showCancelModal}
+        onOpenChange={setShowCancelModal}
+        title={t.reviewsCancelSessionTitle}
+      >
+        <div className="space-y-4 text-xs text-[var(--ve-text-secondary)]">
+          <p className="leading-relaxed">{t.reviewsCancelSessionWarning}</p>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setShowCancelModal(false)}>
+              {locale === "vi" ? "Đóng" : "Close"}
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              data-testid="btn-confirm-cancel-review-queue"
+              disabled={cancelQueueMutation.isPending}
+              onClick={() => cancelQueueMutation.mutate()}
+            >
+              {t.reviewsCancelSessionConfirm}
+            </Button>
+          </div>
+        </div>
+      </ModalDialog>
+
+      {/* Shared Smart Report Builder Modal in Independent Review Context */}
+      {queueDetailQuery.data && (
+        <ReportTemplateModal
+          open={independentReportOpen}
+          onClose={() => setIndependentReportOpen(false)}
+          projectId={activeProjectId}
+          runId={queueDetailQuery.data.run_id}
+          runName={queueDetailQuery.data.name}
+          reportContext="independent"
+          reviewQueueId={queueDetailQuery.data.id}
+          reviewQueueName={queueDetailQuery.data.name}
+        />
+      )}
     </div>
   );
 }

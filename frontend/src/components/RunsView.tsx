@@ -1,11 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  BarChart3,
   Bot,
   ChevronLeft,
   ChevronRight,
   Database,
   ExternalLink,
+  FileSpreadsheet,
   FileUp,
   MessageSquare,
   PanelLeftClose,
@@ -40,6 +42,8 @@ import {
   type TraceConnectorItem,
   type TraceProfileItem,
 } from "./runs/TraceEvidencePanels";
+import { ReportTemplateModal } from "./ReportTemplateModal";
+import { ReportsView } from "./ReportsView";
 import { EmptyState, ErrorBanner, PageHeader } from "./shared";
 import {
   Button,
@@ -50,6 +54,7 @@ import {
   SelectMenu,
   SemanticBadge,
   Textarea,
+  UiIcon,
   type SemanticBadgeTone,
 } from "./ui";
 
@@ -244,6 +249,11 @@ export function RunsView({
   const [offlinePreview, setOfflinePreview] = useState<Record<string, unknown> | null>(null);
 
   // Durable SSE + Polling state (L03, R23)
+  const [runDetailTab, setRunDetailTab] = useState<"execution" | "report">("execution");
+  const [reportExportOpen, setReportExportOpen] = useState(false);
+  const [directQcVerdict, setDirectQcVerdict] = useState<"PASS" | "FAIL" | "UNKNOWN" | "EXCLUDED">("PASS");
+  const [directQcReason, setDirectQcReason] = useState("");
+  const [directQcSuccessMsg, setDirectQcSuccessMsg] = useState<string | null>(null);
   const [streamMode, setStreamMode] = useState<"idle" | "sse" | "polling">("idle");
   const [liveEvents, setLiveEvents] = useState<RunEventItem[]>([]);
   const [seenSeqCount, setSeenSeqCount] = useState<number>(0);
@@ -277,6 +287,51 @@ export function RunsView({
     queryKey: ["run-trace-summary", selectedRunId],
     enabled: Boolean(selectedRunId),
     queryFn: () => apiFetch<RunTraceSummary>(`/api/v1/runs/${selectedRunId}/traces/summary`),
+  });
+
+  const directQcQuery = useQuery<{
+    run_id: string;
+    total_records: number;
+    by_case: Record<
+      string,
+      Array<{
+        id: string;
+        human_verdict: string;
+        reviewer_name: string;
+        reason: string;
+        submitted_at: string;
+        provenance: string;
+      }>
+    >;
+  }>({
+    queryKey: ["run-direct-qc", selectedRunId],
+    enabled: Boolean(selectedRunId),
+    queryFn: () => apiFetch(`/api/v1/runs/${selectedRunId}/direct-qc`),
+  });
+
+  const directQcMutation = useMutation({
+    mutationFn: async (caseExecId: string) => {
+      const existingCount = directQcQuery.data?.by_case?.[caseExecId]?.length ?? 0;
+      return apiFetch(`/api/v1/runs/${selectedRunId}/case-executions/${caseExecId}/direct-qc`, {
+        method: "POST",
+        body: JSON.stringify({
+          human_verdict: directQcVerdict,
+          reason: directQcReason.trim(),
+          notes: "",
+          expected_review_count: existingCount,
+          idempotency_key: `direct-qc-${caseExecId}-${existingCount}-${Date.now()}`,
+        }),
+      });
+    },
+    onSuccess: () => {
+      setDirectQcReason("");
+      setDirectQcSuccessMsg(qc.directQcSavedToast);
+      setActionError(null);
+      void queryClient.invalidateQueries({ queryKey: ["run-direct-qc", selectedRunId] });
+      void queryClient.invalidateQueries({ queryKey: ["run-report", selectedRunId] });
+      void queryClient.invalidateQueries({ queryKey: ["run-report-rows", selectedRunId] });
+    },
+    onError: (err) => setActionError(normalizeApiError(err).message),
   });
 
   const bulkTraceRefetchMutation = useMutation({
@@ -585,7 +640,8 @@ export function RunsView({
 
     if (typeof EventSource !== "undefined") {
       try {
-        const url = `/api/v1/runs/${encodeURIComponent(selectedRunId)}/events?last_event_id=${lastSeqRef.current}`;
+        const apiBase = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8100";
+        const url = `${apiBase}/api/v1/runs/${encodeURIComponent(selectedRunId)}/events?last_event_id=${lastSeqRef.current}`;
         es = new EventSource(url, { withCredentials: true });
         es.onopen = () => {
           if (!closed) setStreamMode("sse");
@@ -1331,6 +1387,26 @@ export function RunsView({
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button
                   size="sm"
+                  variant={runDetailTab === "report" ? "primary" : "secondary"}
+                  data-testid="run-detail-toggle-report"
+                  onClick={() =>
+                    setRunDetailTab((prev) => (prev === "report" ? "execution" : "report"))
+                  }
+                >
+                  <UiIcon icon={BarChart3} size="xs" />
+                  {runDetailTab === "report" ? qc.reportExecutionTabLabel : qc.reportTabLabel}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  data-testid="run-detail-open-export"
+                  onClick={() => setReportExportOpen(true)}
+                >
+                  <UiIcon icon={FileSpreadsheet} size="xs" />
+                  {qc.reportExportBtn}
+                </Button>
+                <Button
+                  size="sm"
                   variant="secondary"
                   data-testid="run-detail-open-trace-config"
                   onClick={() => setTraceConfigOpen(true)}
@@ -1548,7 +1624,14 @@ export function RunsView({
             </details>
           </div>
 
-          {/* Full-Height Hairline Master-Detail Split with Collapsible Case Sidebar (Braintrust style) */}
+          {runDetailTab === "report" && activeProjectId ? (
+            <ReportsView
+              projectId={activeProjectId}
+              runId={runDetail.id}
+              runName={runDetail.name}
+            />
+          ) : (
+          /* Full-Height Hairline Master-Detail Split with Collapsible Case Sidebar (Braintrust style) */
           <div className="grid grid-cols-1 overflow-hidden rounded-xl border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] lg:grid-cols-12">
             {!isCaseListCollapsed && (
               <div
@@ -1766,6 +1849,95 @@ export function RunsView({
                     overview={runEvaluationsQuery.data}
                     locale={locale}
                   />
+                  {runEvaluationsQuery.data?.case_results?.[selectedCaseId]?.verdict !==
+                    "BLIND_LOCKED" && (
+                    <div
+                      data-testid="direct-qc-panel"
+                      className="space-y-2 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)]/60 p-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-semibold text-[var(--ve-text-primary)]">
+                            {qc.directQcTitle}
+                          </div>
+                          <div className="text-[11px] text-[var(--ve-text-muted)]">
+                            {qc.directQcProvenanceNote}
+                          </div>
+                        </div>
+                        {(directQcQuery.data?.by_case?.[selectedCaseId]?.length ?? 0) > 0 && (
+                          <SemanticBadge variant="outline" tone="neutral">
+                            {qc.directQcHistoryLabel}:{" "}
+                            {directQcQuery.data?.by_case?.[selectedCaseId]?.length ?? 0}
+                          </SemanticBadge>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="w-36">
+                          <SelectMenu
+                            ariaLabel={qc.directQcVerdictLabel}
+                            value={directQcVerdict}
+                            onChange={(v) =>
+                              setDirectQcVerdict(
+                                v as "PASS" | "FAIL" | "UNKNOWN" | "EXCLUDED",
+                              )
+                            }
+                            options={[
+                              { value: "PASS", label: "PASS" },
+                              { value: "FAIL", label: "FAIL" },
+                              { value: "UNKNOWN", label: "UNKNOWN" },
+                              { value: "EXCLUDED", label: "EXCLUDED" },
+                            ]}
+                          />
+                        </div>
+                        <Input
+                          value={directQcReason}
+                          onChange={(e) => setDirectQcReason(e.target.value)}
+                          placeholder={qc.directQcReasonPlaceholder}
+                          className="h-8 flex-1 text-xs"
+                          data-testid="direct-qc-reason-input"
+                        />
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={directQcMutation.isPending}
+                          onClick={() => directQcMutation.mutate(selectedCaseId)}
+                          data-testid="direct-qc-submit-btn"
+                        >
+                          {qc.directQcSaveBtn}
+                        </Button>
+                      </div>
+                      {directQcSuccessMsg && (
+                        <div className="text-[11px] text-[var(--ve-success-text)]">
+                          {directQcSuccessMsg}
+                        </div>
+                      )}
+                      {(directQcQuery.data?.by_case?.[selectedCaseId]?.length ?? 0) > 0 && (
+                        <div className="space-y-1 border-t border-[var(--ve-border-subtle)] pt-2">
+                          {(directQcQuery.data?.by_case?.[selectedCaseId] ?? []).map((rec) => (
+                            <div
+                              key={rec.id}
+                              className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <SemanticBadge variant="soft" tone={verdictTone(rec.human_verdict)}>
+                                  {rec.human_verdict}
+                                </SemanticBadge>
+                                <span className="font-medium text-[var(--ve-text-primary)]">
+                                  {rec.reviewer_name}
+                                </span>
+                                <span className="text-[var(--ve-text-secondary)]">
+                                  {rec.reason || "—"}
+                                </span>
+                              </div>
+                              <span className="font-mono text-[10px] text-[var(--ve-text-muted)]">
+                                {rec.provenance}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {turnsQuery.data.map((trn: TurnExec) => {
                     const inputDisplay = extractReadableInput(trn.resolved_input);
                     const frozenTurn = frozenCaseQuery.data?.turns?.find(
@@ -2032,7 +2204,18 @@ export function RunsView({
               )}
             </div>
           </div>
+          )}
         </div>
+      )}
+
+      {runDetail && activeProjectId && (
+        <ReportTemplateModal
+          open={reportExportOpen}
+          onClose={() => setReportExportOpen(false)}
+          projectId={activeProjectId}
+          runId={runDetail.id}
+          runName={runDetail.name}
+        />
       )}
 
       {/* Create Run Modal (Basic-First + Progressive Disclosure + Lossless JSON — UX02, GUX01..08) */}

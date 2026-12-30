@@ -15,9 +15,9 @@ flowchart LR
     P3 --> P4["P4: Execution Engine & Workers"]
     P4 --> P5["P5: Hybrid Evaluation & Optional Judge"]
     P5 --> P6["P6: Blind Review & Calibration"]
-    P6 --> P7["P7: Reports, Regression & MVP Gate"]
-    P7 -.-> P8["P8: AI Test Gen, Docs & CI"]
-    P8 -.-> P9["P9: Enterprise, RBAC, Streaming & Browser"]
+    P6 --> P7["P7: Reports, Custom Export & MVP Gate (Done)"]
+    P7 --> P8["P8 (P0): Rich Response & Structured Evaluation"]
+    P8 -.-> P9["P9+: Replan & Deferred Backlog (OJT/Mentor)"]
 ```
 
 ---
@@ -65,21 +65,32 @@ flowchart LR
 - **Phạm vi:** Evaluation queue tách riêng (`AR12`), plugin interface (`EV02`), deterministic evaluators chạy trước (`EV08`), LLM-as-a-Judge tùy chọn mặc định tắt (`FIN05`, `RES03`), preflight kiểm tra Judge key/model/budget (`FIN03`, `FIN04`), xử lý `NOT_EVALUATED` khi Judge tắt có required semantic (`FIN06`), structured JSON schema validation + retry + `EVALUATION_ERROR` (`EV10`, `EV11`), judge prompt injection defense & test suite (`EV12`), multi-provider & same-model disclosure (`EV13`), majority vote (`EV14`), re-evaluation trên response cũ không ghi đè lịch sử (`RES11`), capability-based metrics cho Chatbot/Agent/RAG/Workflow (`MET01–MET06`).
 - **Exit Gate:** Chạy hoàn chỉnh deterministic-only run và Judge-enabled run (offline/mock trước, live smoke sau khi duyệt ngân sách); pass bộ test judge injection và các case `N/A`/`NOT_EVALUATED`/`EVALUATION_ERROR`.
 
-### Phase 6 — Blind Human Review & Judge Calibration
+### Phase 6 — Blind Human Review & Judge Calibration *(Completed & Merged into `dev` at `9f2e772`)*
 - **Tiền điều kiện:** Phase 5 pass.
-- **Phạm vi:** Review queue với chế độ Blind Review (`UX15`, `HV01`), lưu riêng human verdict/reason/history không ghi đè AI verdict gốc (`HV02`, `RES11`), chọn mẫu random + stratified theo nghiệp vụ và tách riêng mẫu ưu tiên critical/FAIL (`HV03`), tính toán Agreement, confusion matrix, false pass/false fail kèm mẫu số (`HV04`), quản lý tách biệt calibration set và held-out set (`HV05`).
-- **Exit Gate:** Hoàn tất kiểm chứng blind review khoảng 20 case trên tập đánh giá độc lập; đạt mục tiêu OJT `Agreement >= 80%` (`HV06`, `RES10`) kèm báo cáo false pass và giới hạn cỡ mẫu.
+- **Phạm vi:** Review queue với chế độ Blind Review (`UX15`, `HV01`), lưu riêng human verdict/reason/history không ghi đè AI verdict gốc (`HV02`, `RES11`), chọn mẫu random + stratified theo nghiệp vụ và tách riêng mẫu ưu tiên critical/FAIL (`HV03`), tính toán Agreement, confusion matrix, false pass/false fail kèm mẫu số (`HV04`), quản lý tách biệt calibration set và held-out set (`HV05`). **Giữ nguyên Phase 6 OJT Gate & Agreement metrics trong Roadmap v2.0.**
+- **Exit Gate:** Hoàn tất kiểm chứng blind review, UAT remediation (`P6.2`, `P6.3`), và baseline stabilization (`P7.1` tại `84bd8dd`, merged `dev` `9f2e772`).
 
-### Phase 7 — Reports, Regression Comparison & OJT MVP Delivery
-- **Tiền điều kiện:** Phase 6 pass.
-- **Phạm vi:** Báo cáo tổng hợp theo case và turn (`MET09`, `RES12`), phân biệt AI verdict vs QC-final, performance & stability metrics (`MET07`, `MET08`), Project Quality Gate (`MET11`), so sánh 2 run trên cùng dataset với cảnh báo điều kiện không tương đương (`UX17`, `MET12`), xuất báo cáo Excel/JSON (`DT03`), chứng minh tái sử dụng trên FoodGo + target JSON AI độc lập (`FIN09`, `P15`), hoàn thiện gói bàn giao OJT (`FIN24`: README, hướng dẫn sử dụng, dataset mẫu, báo cáo quality/calibration, demo, limitations).
-- **Exit Gate (MVP Gate):** Đáp ứng toàn bộ `FIN09–FIN14` và `FIN24`; người dùng phê duyệt hoàn thành MVP OJT.
+### Phase 7 — Reporting, Custom Excel Export & OJT MVP Closeout *(Completed — Roadmap v2.0/v2.1)*
+- **Supersession (`ADD-P72-ROADMAP-V20`):** Hoãn Project Quality/Release Gate (`L05`, `MET11`, `DR-06` threshold) và Regression Diff / Run Comparison (`UX17`, `MET12`) sang backlog sau; bỏ bắt buộc xây IT Helpdesk và demo 2 target (`FIN09`/`DR-06` revised cho MVP — demo trên FoodGo hoặc target hiện có). Giữ nguyên Phase 6 OJT Gate/metrics và gói bàn giao `FIN24`.
+- **P7.1 — Baseline Stabilization & P0–6 Audit (Completed):** `84bd8dd`, merged `dev` `9f2e772`.
+- **P7.2 — Roadmap v2.0 & Reporting / Custom Export Design (Completed):** `0822df4` trên `feature/phase-7-reporting-export`.
+- **P7.3 — Implementation, Review Decoupling, Data Fidelity & Identity/Structured Fields (Completed):**
+  - `VIEVALS-P07.3-REPORTING-EXPORT-IMPL` (`49437c5`) — Manual UAT Reporting **9/9 PASS**.
+  - `VIEVALS-P07.3-REVIEW-DECOUPLING` (`e1f4bcf`) — tách luồng thường khỏi Blind Review, Direct QC và Independent Smart Export; ban đầu **6/7** (`RT06 FAIL`), sau retest đạt **7/7 PASS**.
+  - `VIEVALS-P07.3-EXPORT-DATA-FIDELITY` (`6066d54`) & `VIEVALS-P07.3-EXPORT-IDENTITY-STRUCTURED-FIELDS` (`76a7b86`) — chuẩn hóa 15 cột mặc định (`case_key` đầu tiên), tách `section_name`/`sheet_name`, kiểm toán 52/52 turns FoodGo, configurable card/suggestion mapping; Manual UAT **RT06 Retest 10/10 PASS**.
+- **P7.4 — Final Closeout & Handoff (`VIEVALS-P07.4-FINAL-CLOSEOUT`):** Reconcile trạng thái MCP, regression cuối kỳ, tích hợp `dev`, cập nhật Roadmap v2.1, lập `docs/planning/PHASE_7_CLOSEOUT.md` và tạo nhánh `feature/phase-8-rich-response`.
+- **Exit Gate (MVP Gate):** Đạt toàn bộ 6 subtask accepted, 0 lỗi UAT mở ở Phase 7, regression xanh và tích hợp `dev` hoàn tất.
 
-### Phase 8 — Intelligent Test Generation, Document Workflow & CI (Post-MVP)
-- **Phạm vi:** Document management đầy đủ & liên kết rule nâng cao (`UX18`), Playground chat & lưu turn thành testcase (`UX07`, `UX08`), AI đề xuất testcase từ tài liệu (`P07`), AI near-duplicate detection (`DT14`), Bug tracker cơ bản (`UX16`), thiết lập CI/CD pipeline tự động (`DEV06`, `DEV07`, `RES08`).
+### Phase 8 (P0) — Rich Response & Structured Evaluation *(Planned — Roadmap v2.1, Chưa Triển Khai)*
+- **Ưu tiên P0 ngay sau Phase 7 (`ADD-P74-ROADMAP-V21`):**
+  - **8.1 FoodGo Structured Response:** Response Composer, hợp đồng có phiên bản `reply` / `cards` / `suggestions`, giá trị dẫn xuất từ tool được kiểm chứng, không phát sinh lời gọi LLM không cần thiết.
+  - **8.2 Rich Card Rendering:** Hiển thị cards / actions / suggestions trên giao diện frontend.
+  - **8.3 ViEvals Structured Response Evaluation:** Đánh giá schema/field correctness, đối chiếu nguồn (source comparison), kiểm tra nhất quán giữa Text / Card / Suggestion.
+  - **8.4 End-to-End UAT:** Kiểm thử nghiệm thu đầu-cuối tích hợp FoodGo + ViEvals.
+- **Ràng buộc:** Tài liệu kế hoạch chỉ xác lập thứ tự ưu tiên; **không triển khai code Phase 8 và không ngầm chốt schema contract cụ thể** khi chưa có Intent Contract riêng cho từng hạng mục.
 
-### Phase 9 — Enterprise Hardening, Multi-user RBAC & Extended Adapters (Post-MVP)
-- **Phạm vi:** Multi-user RBAC đầy đủ (`SEC02`, `P04`), triển khai server nội bộ có security review (`P06`, `RES04`), Streaming & Browser/Custom adapters (`P08`, `FIN11`), multimodal inputs (`DT02`), S3-compatible artifact storage (`AR20`), OpenTelemetry export đầy đủ (`AR21`, `AR22`), DeepEval/Ragas plugin sau đánh giá license (`AR19`).
+### Phase 9+ — Post-Phase-8 Replan & Deferred Backlog *(Non-Binding, Theo Nhu Cầu OJT/Mentor)*
+- Tái lập kế hoạch theo nhu cầu OJT/mentor sau Phase 8. Tiếp tục trì hoãn **Release Gate** (`L05`, `MET11`), **Regression Diff / Run Comparison** (`UX17`, `MET12`), **chatbot thứ 2 (IT Helpdesk)**, cùng các hạng mục Document management đầy đủ, Playground-to-Testcase, AI Test Gen, Bug tracker, CI/CD, Multi-user RBAC, Server nội bộ, Streaming/Browser/Custom adapters, Multimodal, S3, OpenTelemetry, DeepEval/Ragas. Chỉ triển khai khi có nhu cầu thực tế và Intent Contract riêng.
 
 ### Onboarding Workstream Linh Hoạt — Dự Án Công Ty (`FIN25`, `R10`, `ADD-R10`)
 - Có thể kích hoạt sớm (ví dụ tuần 2–3) ngay khi có đủ quyền truy cập, tài liệu kỹ thuật, data policy và adapter phù hợp (REST/Langflow), không bắt buộc chờ tới Phase 9. Không tự mở scope hoặc tiếp cận dữ liệu công ty khi chưa được phê duyệt.

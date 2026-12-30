@@ -22,6 +22,7 @@ from vieval_backend.routers import (
     integration_prep,
     mock_jobs,
     providers,
+    reports,
     resources,
     reviews,
     runs,
@@ -101,5 +102,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(traces.router, prefix=api_prefix)
     app.include_router(evaluations.router, prefix=api_prefix)
     app.include_router(reviews.router, prefix=api_prefix)
+    app.include_router(reports.router, prefix=api_prefix)
 
     return app

@@ -79,7 +79,7 @@ export interface EvaluationResultItem {
   evaluator_kind: "deterministic" | "llm_judge";
   evaluator_version: string;
   requirement_level: "critical" | "required" | "optional";
-  verdict: "PASS" | "FAIL" | "N/A" | "NOT_EVALUATED" | "EVALUATION_ERROR";
+  verdict: "PASS" | "FAIL" | "N/A" | "NOT_EVALUATED" | "EVALUATION_ERROR" | "BLIND_LOCKED";
   numeric_score: number | null;
   categorical_label: string | null;
   reason: string;
