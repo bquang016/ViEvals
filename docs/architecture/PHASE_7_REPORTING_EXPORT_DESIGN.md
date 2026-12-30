@@ -337,3 +337,36 @@ Bổ sung chính thức cho Phase 7.3 để người dùng QA/QC có thể vừa
 4. **R14 — Tái sử dụng mẫu mở rộng giữa các lần chạy:**
    - Mẫu lưu trong `report_templates` (gồm cả `builder_mode`, `columns`, `verdict_source`, `row_granularity`, `filters`) có thể tái sử dụng cho các lần chạy khác trong cùng dự án.
    - Nếu lần chạy khác thiếu một trường đã chọn, preview và export hiển thị cảnh báo `diagnostics.missing_fields` và điền giá trị fallback an toàn thay vì gây lỗi crash.
+
+---
+
+## 8. Tách Luồng Kiểm Thử Tự Động Khỏi Blind Review & Smart Custom Export Cho Kiểm Thử Độc Lập (`VIEVALS-P07.3-REVIEW-DECOUPLING`)
+
+### 8.1. Ghi Nhận Kết Quả Manual UAT P7.3 & Business Gap (AC01)
+- **Technical UAT P7.3 (baseline `49437c5`):** Người dùng xác nhận **9/9 chức năng kỹ thuật PASS** (Reporting Dashboard, 3 chế độ Smart Report Builder, Dynamic Field Discovery, Preview, Template save/reuse, Immutable History/Hash, Excel single-line header, native numeric cells, formula guard, JSON & `_Payload_Overflow` chunking).
+- **Business Gap ghi nhận từ phản hồi người dùng:**
+  1. Ở thiết kế cũ, sự tồn tại của một hàng đợi Blind Review chưa hoàn tất (hoặc OJT Gate `PENDING`) khóa cứng toàn bộ việc xem/xuất báo cáo AI thông thường và làm Run Detail hiển thị trạng thái `Pending Blind Review` / `BLIND_LOCKED` dù người dùng chỉ muốn kiểm thử tự động bình thường.
+  2. Chưa có cơ chế **Direct QC** trên lần chạy thường (phải tạo phiên Blind Review trước).
+  3. Trang **Kiểm thử độc lập (`ReviewsView`)** chưa có CTA **Smart Custom Export** tái sử dụng chung engine báo cáo cho phiên Blind Review đã hoàn tất hợp lệ.
+
+### 8.2. Kiến Trúc Tách Luồng Đã Chuẩn Hóa (R02–R14)
+1. **Blind Review tùy chọn (mặc định OFF cho luồng thường):**
+   - Lần chạy mới hoàn tất (`execution_status = completed`) luôn hiển thị đầy đủ kết quả AI (`hybrid_ai`, `rule_only`, `llm_judge`) và cho phép xem Dashboard, Preview, Discovery, Export `.xlsx` bình thường — **không bị khóa** bởi phiên Blind Review ở lần chạy khác, của người dùng khác, hoặc OJT Gate `PENDING`.
+   - Tách bạch 3 trạng thái độc lập trên API và UI: `execution_status` (Thực thi), `evaluation_status` (Đánh giá AI), `human_review_status` (QC: `none`, `direct_qc`, `blind_pending`, `blind_submitted`, `qc_finalized`, `excluded`).
+2. **Direct QC trên lần chạy thường (R06, Migration `0013_phase73_review_decoupling`):**
+   - `human_reviews.queue_item_id` cho phép `NULL` cho bản ghi `review_kind = "direct_qc"`, `is_original_blind = False`.
+   - API: `GET /api/v1/runs/{run_id}/direct-qc` và `POST /api/v1/runs/{run_id}/case-executions/{case_exec_id}/direct-qc` (hỗ trợ OCC `expected_review_count`, `idempotency_key`, chặn `409 BLIND_REVIEW_ACTIVE` nếu chính user đó đang có pending blind cho case này).
+   - Không sửa dữ liệu AI frozen và **không tính vào chỉ số Agreement / Calibration / OJT Gate độc lập**.
+3. **Bảo vệ Blind Review theo phạm vi reviewer & mẫu + Rút/Hủy phiên an toàn (R07):**
+   - `get_blind_locked_case_ids_for_user` chỉ khóa các `case_execution_id` thuộc `ReviewQueue` có `status == "active"`, `created_by == user_id`, và chưa được user submit `is_original_blind = True`.
+   - Người dùng khác hoặc các ca nằm ngoài tập mẫu blind không bị ảnh hưởng.
+   - API `POST /api/v1/projects/{project_id}/review-queues/{queue_id}/cancel` cho phép chính người tạo rút/hủy phiên đang `active` (chuyển `status = "cancelled"`, giữ nguyên lịch sử đã submit, không xóa dữ liệu và không giả hoàn tất), trả lại luồng báo cáo thường ngay lập tức.
+4. **Smart Custom Export cho phiên Kiểm thử độc lập đã hoàn tất (R11–R14):**
+   - Tái sử dụng 100% `vieval_core.reporting`, `report_service`, `ReportTemplate`, `ReportExport` (bổ sung `report_context = "independent"` và `review_queue_id` trong migration `0013`) và `ReportTemplateModal`.
+   - Endpoints mới:
+     - `GET /api/v1/review-queues/{queue_id}/report/discover-fields`
+     - `POST /api/v1/review-queues/{queue_id}/report/preview`
+     - `POST /api/v1/review-queues/{queue_id}/report/export`
+     - `GET /api/v1/review-queues/{queue_id}/report/exports`
+   - Server-side gate `_require_completed_independent_queue`: chặn tuyệt đối phiên chưa hoàn tất (`403 INDEPENDENT_SESSION_INCOMPLETE`) và phiên đã hủy (`409 INDEPENDENT_SESSION_CANCELLED`) trên cả discovery, preview, export, download và `/api/v1/artifacts/{id}`.
+   - Namespace `independent.*` cung cấp đầy đủ trường đối chiếu theo đúng phạm vi phiên: `blind_verdict/reason/pic/submitted_at`, `qc_final_*`, `ai_source/verdict/score/reason`, `agreement_status` (`AGREE`/`FALSE_PASS`/`FALSE_FAIL`/`NOT_COMPARABLE`), `sample_kind`, `stratum_key`, `sampling_seed/strategy`.

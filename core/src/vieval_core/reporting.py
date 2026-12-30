@@ -22,6 +22,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from vieval_core.logging import redact_sensitive_data
 
 ReportGrain = Literal["turn", "case"]
+ReportContext = Literal["ordinary", "independent"]
+TemplateReportContext = Literal["ordinary", "independent", "any"]
 VerdictSource = Literal[
     "hybrid_ai",
     "rule_only",
@@ -157,6 +159,7 @@ class ReportTemplateConfig(BaseModel):
     schema_version: str = "1.0"
     name: str = ""
     description: str = ""
+    report_context: TemplateReportContext = "any"
     builder_mode: TemplateBuilderMode = "custom"
     row_granularity: ReportGrain = "turn"
     verdict_source: VerdictSource = "qc_override_or_ai"
@@ -754,8 +757,47 @@ def resolve_report_table(
     }
 
 
+def compute_independent_agreement(
+    *,
+    blind_verdict: str | None,
+    ai_verdict: str | None,
+) -> dict[str, Any]:
+    """Compute independent blind-vs-AI agreement fields for a single case/turn."""
+    b_norm = normalize_report_status(blind_verdict) if blind_verdict else None
+    a_norm = normalize_report_status(ai_verdict) if ai_verdict else None
+    if b_norm not in {"PASS", "FAIL"} or a_norm not in {"PASS", "FAIL"}:
+        return {
+            "agreement_status": "NOT_COMPARABLE",
+            "is_agreed": None,
+            "is_false_pass": False,
+            "is_false_fail": False,
+        }
+    if b_norm == a_norm:
+        return {
+            "agreement_status": "AGREE",
+            "is_agreed": True,
+            "is_false_pass": False,
+            "is_false_fail": False,
+        }
+    if a_norm == "PASS" and b_norm == "FAIL":
+        return {
+            "agreement_status": "FALSE_PASS",
+            "is_agreed": False,
+            "is_false_pass": True,
+            "is_false_fail": False,
+        }
+    return {
+        "agreement_status": "FALSE_FAIL",
+        "is_agreed": False,
+        "is_false_pass": False,
+        "is_false_fail": True,
+    }
+
+
 def _source_group_for_path(path: str) -> str:
     root = path.split(".", 1)[0].lower()
+    if root == "independent":
+        return "independent"
     if root == "trace":
         return "trace"
     if root in {"eval", "evaluation", "verdict", "qc"}:

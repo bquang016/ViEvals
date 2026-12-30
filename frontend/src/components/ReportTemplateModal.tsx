@@ -166,18 +166,29 @@ export function ReportTemplateModal({
   projectId,
   runId,
   runName,
+  reportContext = "ordinary",
+  reviewQueueId,
+  reviewQueueName,
 }: {
   open: boolean;
   onClose: () => void;
   projectId: string;
   runId: string;
   runName: string;
+  reportContext?: "ordinary" | "independent";
+  reviewQueueId?: string;
+  reviewQueueName?: string;
 }) {
   const queryClient = useQueryClient();
   const { locale } = useAppStore();
   const t = messages[locale];
   const isVi = locale === "vi";
   const { pushToast } = useToast();
+  const isIndependent = reportContext === "independent" && Boolean(reviewQueueId);
+  const apiBasePath = isIndependent
+    ? `/api/v1/review-queues/${reviewQueueId}/report`
+    : `/api/v1/runs/${runId}/report`;
+  const scopeKey = isIndependent ? `queue:${reviewQueueId}` : `run:${runId}`;
 
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("builtin:mentor_13_columns");
   const [templateName, setTemplateName] = useState<string>("");
@@ -201,22 +212,20 @@ export function ReportTemplateModal({
   });
 
   const exportsQuery = useQuery({
-    queryKey: ["report-exports", runId],
-    enabled: open && Boolean(runId),
+    queryKey: ["report-exports", scopeKey],
+    enabled: open && Boolean(isIndependent ? reviewQueueId : runId),
     queryFn: () =>
-      apiFetch<{ run_id: string; items: ReportExportItem[] }>(
-        `/api/v1/runs/${runId}/report/exports`,
-      ),
+      apiFetch<{ run_id: string; items: ReportExportItem[] }>(`${apiBasePath}/exports`),
   });
 
   const activeGranularity: RowGranularity = draftConfig?.row_granularity ?? "turn";
 
   const discoveryQuery = useQuery({
-    queryKey: ["report-discover-fields", runId, activeGranularity],
-    enabled: open && Boolean(runId),
+    queryKey: ["report-discover-fields", scopeKey, activeGranularity],
+    enabled: open && Boolean(isIndependent ? reviewQueueId : runId),
     queryFn: () =>
       apiFetch<DiscoveryResponse>(
-        `/api/v1/runs/${runId}/report/discover-fields?row_granularity=${activeGranularity}`,
+        `${apiBasePath}/discover-fields?row_granularity=${activeGranularity}`,
       ),
   });
 
@@ -248,7 +257,7 @@ export function ReportTemplateModal({
 
   const previewMutation = useMutation({
     mutationFn: (cfg: ReportTemplateConfig) =>
-      apiFetch<PreviewResponse>(`/api/v1/runs/${runId}/report/preview`, {
+      apiFetch<PreviewResponse>(`${apiBasePath}/preview`, {
         method: "POST",
         body: JSON.stringify({
           template_id: selectedTemplateId,
@@ -334,7 +343,7 @@ export function ReportTemplateModal({
   const exportMutation = useMutation({
     mutationFn: async () => {
       if (!draftConfig) throw new Error("No template config");
-      return apiFetch<ReportExportItem>(`/api/v1/runs/${runId}/report/export`, {
+      return apiFetch<ReportExportItem>(`${apiBasePath}/export`, {
         method: "POST",
         body: JSON.stringify({
           template_id: selectedTemplateId,
@@ -344,7 +353,7 @@ export function ReportTemplateModal({
     },
     onSuccess: (created) => {
       setActionError(null);
-      void queryClient.invalidateQueries({ queryKey: ["report-exports", runId] });
+      void queryClient.invalidateQueries({ queryKey: ["report-exports", scopeKey] });
       pushToast({ tone: "success", title: t.reportExportSuccess });
       if (typeof window !== "undefined") {
         window.open(`/api/v1/report-exports/${created.id}/download`, "_blank", "noopener");
@@ -493,6 +502,8 @@ export function ReportTemplateModal({
         return t.reportGroupTrace;
       case "evaluation":
         return t.reportGroupEvaluation;
+      case "independent":
+        return t.reportGroupIndependent;
       case "metadata":
         return t.reportGroupMetadata;
       case "response":
@@ -524,6 +535,20 @@ export function ReportTemplateModal({
         <aside className="flex w-full shrink-0 flex-col border-b border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)]/55 lg:w-[356px] lg:border-r lg:border-b-0">
           <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
             {actionError && <ErrorBanner message={actionError} />}
+
+            {/* Report Context Indicator */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] px-2.5 py-1.5 text-xs">
+              <SemanticBadge
+                variant="outline"
+                tone={isIndependent ? "pass" : "neutral"}
+                data-testid="report-context-badge"
+              >
+                {isIndependent ? t.reportContextIndependent : t.reportContextOrdinary}
+              </SemanticBadge>
+              <span className="truncate font-medium text-[var(--ve-text-secondary)]">
+                {isIndependent ? (reviewQueueName || runName) : runName}
+              </span>
+            </div>
 
             {/* Segmented Mode Control (Quiet Neutral Zinc) */}
             <div>

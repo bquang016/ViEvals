@@ -251,6 +251,9 @@ export function RunsView({
   // Durable SSE + Polling state (L03, R23)
   const [runDetailTab, setRunDetailTab] = useState<"execution" | "report">("execution");
   const [reportExportOpen, setReportExportOpen] = useState(false);
+  const [directQcVerdict, setDirectQcVerdict] = useState<"PASS" | "FAIL" | "UNKNOWN" | "EXCLUDED">("PASS");
+  const [directQcReason, setDirectQcReason] = useState("");
+  const [directQcSuccessMsg, setDirectQcSuccessMsg] = useState<string | null>(null);
   const [streamMode, setStreamMode] = useState<"idle" | "sse" | "polling">("idle");
   const [liveEvents, setLiveEvents] = useState<RunEventItem[]>([]);
   const [seenSeqCount, setSeenSeqCount] = useState<number>(0);
@@ -284,6 +287,51 @@ export function RunsView({
     queryKey: ["run-trace-summary", selectedRunId],
     enabled: Boolean(selectedRunId),
     queryFn: () => apiFetch<RunTraceSummary>(`/api/v1/runs/${selectedRunId}/traces/summary`),
+  });
+
+  const directQcQuery = useQuery<{
+    run_id: string;
+    total_records: number;
+    by_case: Record<
+      string,
+      Array<{
+        id: string;
+        human_verdict: string;
+        reviewer_name: string;
+        reason: string;
+        submitted_at: string;
+        provenance: string;
+      }>
+    >;
+  }>({
+    queryKey: ["run-direct-qc", selectedRunId],
+    enabled: Boolean(selectedRunId),
+    queryFn: () => apiFetch(`/api/v1/runs/${selectedRunId}/direct-qc`),
+  });
+
+  const directQcMutation = useMutation({
+    mutationFn: async (caseExecId: string) => {
+      const existingCount = directQcQuery.data?.by_case?.[caseExecId]?.length ?? 0;
+      return apiFetch(`/api/v1/runs/${selectedRunId}/case-executions/${caseExecId}/direct-qc`, {
+        method: "POST",
+        body: JSON.stringify({
+          human_verdict: directQcVerdict,
+          reason: directQcReason.trim(),
+          notes: "",
+          expected_review_count: existingCount,
+          idempotency_key: `direct-qc-${caseExecId}-${existingCount}-${Date.now()}`,
+        }),
+      });
+    },
+    onSuccess: () => {
+      setDirectQcReason("");
+      setDirectQcSuccessMsg(qc.directQcSavedToast);
+      setActionError(null);
+      void queryClient.invalidateQueries({ queryKey: ["run-direct-qc", selectedRunId] });
+      void queryClient.invalidateQueries({ queryKey: ["run-report", selectedRunId] });
+      void queryClient.invalidateQueries({ queryKey: ["run-report-rows", selectedRunId] });
+    },
+    onError: (err) => setActionError(normalizeApiError(err).message),
   });
 
   const bulkTraceRefetchMutation = useMutation({
@@ -1800,6 +1848,95 @@ export function RunsView({
                     overview={runEvaluationsQuery.data}
                     locale={locale}
                   />
+                  {runEvaluationsQuery.data?.case_results?.[selectedCaseId]?.verdict !==
+                    "BLIND_LOCKED" && (
+                    <div
+                      data-testid="direct-qc-panel"
+                      className="space-y-2 rounded-md border border-[var(--ve-border-default)] bg-[var(--ve-bg-subtle)]/60 p-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-semibold text-[var(--ve-text-primary)]">
+                            {qc.directQcTitle}
+                          </div>
+                          <div className="text-[11px] text-[var(--ve-text-muted)]">
+                            {qc.directQcProvenanceNote}
+                          </div>
+                        </div>
+                        {(directQcQuery.data?.by_case?.[selectedCaseId]?.length ?? 0) > 0 && (
+                          <SemanticBadge variant="outline" tone="neutral">
+                            {qc.directQcHistoryLabel}:{" "}
+                            {directQcQuery.data?.by_case?.[selectedCaseId]?.length ?? 0}
+                          </SemanticBadge>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="w-36">
+                          <SelectMenu
+                            ariaLabel={qc.directQcVerdictLabel}
+                            value={directQcVerdict}
+                            onChange={(v) =>
+                              setDirectQcVerdict(
+                                v as "PASS" | "FAIL" | "UNKNOWN" | "EXCLUDED",
+                              )
+                            }
+                            options={[
+                              { value: "PASS", label: "PASS" },
+                              { value: "FAIL", label: "FAIL" },
+                              { value: "UNKNOWN", label: "UNKNOWN" },
+                              { value: "EXCLUDED", label: "EXCLUDED" },
+                            ]}
+                          />
+                        </div>
+                        <Input
+                          value={directQcReason}
+                          onChange={(e) => setDirectQcReason(e.target.value)}
+                          placeholder={qc.directQcReasonPlaceholder}
+                          className="h-8 flex-1 text-xs"
+                          data-testid="direct-qc-reason-input"
+                        />
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={directQcMutation.isPending}
+                          onClick={() => directQcMutation.mutate(selectedCaseId)}
+                          data-testid="direct-qc-submit-btn"
+                        >
+                          {qc.directQcSaveBtn}
+                        </Button>
+                      </div>
+                      {directQcSuccessMsg && (
+                        <div className="text-[11px] text-[var(--ve-success-text)]">
+                          {directQcSuccessMsg}
+                        </div>
+                      )}
+                      {(directQcQuery.data?.by_case?.[selectedCaseId]?.length ?? 0) > 0 && (
+                        <div className="space-y-1 border-t border-[var(--ve-border-subtle)] pt-2">
+                          {(directQcQuery.data?.by_case?.[selectedCaseId] ?? []).map((rec) => (
+                            <div
+                              key={rec.id}
+                              className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <SemanticBadge variant="soft" tone={verdictTone(rec.human_verdict)}>
+                                  {rec.human_verdict}
+                                </SemanticBadge>
+                                <span className="font-medium text-[var(--ve-text-primary)]">
+                                  {rec.reviewer_name}
+                                </span>
+                                <span className="text-[var(--ve-text-secondary)]">
+                                  {rec.reason || "—"}
+                                </span>
+                              </div>
+                              <span className="font-mono text-[10px] text-[var(--ve-text-muted)]">
+                                {rec.provenance}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {turnsQuery.data.map((trn: TurnExec) => {
                     const inputDisplay = extractReadableInput(trn.resolved_input);
                     const frozenTurn = frozenCaseQuery.data?.turns?.find(

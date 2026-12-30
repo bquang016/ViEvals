@@ -17,23 +17,27 @@ from vieval_backend.deps import (
     require_session_csrf,
 )
 from vieval_backend.errors import AppError
-from vieval_backend.models import ArtifactRef, ReportExport, Run, User, UserSession
+from vieval_backend.models import ArtifactRef, ReportExport, ReviewQueue, Run, User, UserSession
 from vieval_backend.report_service import (
     archive_report_template,
     clone_report_template,
     create_report_template,
+    discover_independent_report_fields,
     discover_run_report_fields,
+    export_independent_report_xlsx,
     export_run_report_xlsx,
     get_pending_blind_case_ids,
     get_project_reports_summary,
     get_run_report,
     get_run_report_rows,
     list_project_report_templates,
+    preview_independent_report,
     preview_run_report,
     serialize_report_export,
     serialize_report_template,
     update_report_template,
 )
+from vieval_backend.review_service import evaluate_queue_completion_state
 from vieval_core.artifacts import (
     ArtifactIntegrityError,
     ArtifactPathError,
@@ -93,6 +97,16 @@ def _get_owned_run(db: Session, run_id: str, user: User) -> Run:
         raise AppError(status_code=404, code="RUN_NOT_FOUND", message="Run not found.")
     get_owned_project(run.project_id, db, user)
     return run
+
+
+def _get_owned_queue(db: Session, queue_id: str, user: User) -> ReviewQueue:
+    queue = db.get(ReviewQueue, queue_id)
+    if queue is None:
+        raise AppError(
+            status_code=404, code="REVIEW_QUEUE_NOT_FOUND", message="Review queue not found."
+        )
+    get_owned_project(queue.project_id, db, user)
+    return queue
 
 
 @router.get("/projects/{project_id}/reports/summary")
@@ -285,6 +299,19 @@ def download_report_export(
         )
     get_owned_project(export_row.project_id, db, user)
 
+    if export_row.report_context == "independent" and export_row.review_queue_id:
+        queue = db.get(ReviewQueue, export_row.review_queue_id)
+        if queue is not None:
+            state = evaluate_queue_completion_state(db, queue=queue)
+            if not state["is_completed_valid"]:
+                raise AppError(
+                    status_code=(
+                        409 if state["reason_code"] == "INDEPENDENT_SESSION_CANCELLED" else 403
+                    ),
+                    code=str(state["reason_code"] or "INDEPENDENT_SESSION_INCOMPLETE"),
+                    message="Independent review session is not validly completed.",
+                )
+
     if not export_row.blind_mode_applied:
         pending_blind = get_pending_blind_case_ids(
             db, run_id=export_row.run_id, user_id=user.id
@@ -439,3 +466,102 @@ def delete_project_report_template(
         user=user,
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- Independent Blind Review Session Smart Custom Export (R11-R14) ---
+
+
+@router.get("/review-queues/{queue_id}/report/discover-fields")
+def independent_report_discover_fields(
+    queue_id: str,
+    db: Annotated[Session, Depends(get_db)],
+    auth: Annotated[tuple[User, UserSession], Depends(get_current_auth)],
+    artifact_store: Annotated[LocalFilesystemArtifactStore, Depends(get_artifact_store)],
+    row_granularity: Literal["turn", "case"] = "turn",
+) -> dict[str, Any]:
+    user, _ = auth
+    queue = _get_owned_queue(db, queue_id, user)
+    return discover_independent_report_fields(
+        db,
+        queue=queue,
+        artifact_store=artifact_store,
+        row_granularity=row_granularity,
+    )
+
+
+@router.post("/review-queues/{queue_id}/report/preview")
+def independent_report_preview(
+    queue_id: str,
+    payload: ReportPreviewIn,
+    db: Annotated[Session, Depends(get_db)],
+    auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
+    artifact_store: Annotated[LocalFilesystemArtifactStore, Depends(get_artifact_store)],
+) -> dict[str, Any]:
+    user, _ = auth
+    queue = _get_owned_queue(db, queue_id, user)
+    return preview_independent_report(
+        db,
+        queue=queue,
+        artifact_store=artifact_store,
+        template_id=payload.template_id,
+        template_config=payload.template_config,
+        filters=payload.filters,
+        limit=payload.limit,
+    )
+
+
+@router.post("/review-queues/{queue_id}/report/export", status_code=status.HTTP_201_CREATED)
+def independent_report_export(
+    queue_id: str,
+    payload: ReportExportIn,
+    db: Annotated[Session, Depends(get_db)],
+    auth: Annotated[tuple[User, UserSession], Depends(require_session_csrf)],
+    artifact_store: Annotated[LocalFilesystemArtifactStore, Depends(get_artifact_store)],
+) -> dict[str, Any]:
+    user, _ = auth
+    queue = _get_owned_queue(db, queue_id, user)
+    export_row = export_independent_report_xlsx(
+        db,
+        queue=queue,
+        user=user,
+        artifact_store=artifact_store,
+        template_id=payload.template_id,
+        template_config=payload.template_config,
+        filters=payload.filters,
+        file_name_prefix=payload.file_name_prefix,
+    )
+    return serialize_report_export(export_row)
+
+
+@router.get("/review-queues/{queue_id}/report/exports")
+def list_independent_report_exports(
+    queue_id: str,
+    db: Annotated[Session, Depends(get_db)],
+    auth: Annotated[tuple[User, UserSession], Depends(get_current_auth)],
+) -> dict[str, Any]:
+    user, _ = auth
+    queue = _get_owned_queue(db, queue_id, user)
+    state = evaluate_queue_completion_state(db, queue=queue)
+    rows = (
+        db.execute(
+            select(ReportExport)
+            .where(
+                ReportExport.review_queue_id == queue.id,
+                ReportExport.report_context == "independent",
+            )
+            .order_by(ReportExport.created_at.desc())
+        )
+        .scalars()
+        .all()
+    )
+    items = []
+    for r in rows:
+        item = serialize_report_export(r)
+        item["download_blocked_by_blind"] = not state["is_completed_valid"]
+        items.append(item)
+    return {
+        "review_queue_id": queue.id,
+        "run_id": queue.run_id,
+        "is_completed_valid": state["is_completed_valid"],
+        "items": items,
+    }

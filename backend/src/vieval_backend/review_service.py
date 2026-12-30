@@ -896,6 +896,14 @@ def submit_blind_review(
             status_code=404, code="REVIEW_ITEM_NOT_FOUND", message="Review item not found."
         )
 
+    queue = db.get(ReviewQueue, item.queue_id)
+    if queue is not None and queue.status == "cancelled":
+        raise AppError(
+            status_code=409,
+            code="REVIEW_QUEUE_CANCELLED",
+            message="Cannot submit review on a cancelled blind review session.",
+        )
+
     if idempotency_key:
         existing_idem = (
             db.execute(
@@ -977,6 +985,28 @@ def submit_blind_review(
     db.add(review)
     item.version += 1
     item.review_status = "excluded" if verdict_norm == "EXCLUDED" else "submitted"
+    db.flush()
+
+    # Auto-mark queue completed once every sampled item has a valid original blind review
+    if queue is not None and queue.status == "active":
+        all_q_items = (
+            db.execute(select(ReviewQueueItem.id).where(ReviewQueueItem.queue_id == queue.id))
+            .scalars()
+            .all()
+        )
+        submitted_q_items = set(
+            db.execute(
+                select(HumanReview.queue_item_id).where(
+                    HumanReview.queue_item_id.in_(all_q_items),
+                    HumanReview.is_original_blind.is_(True),
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if all_q_items and len(submitted_q_items) >= len(all_q_items):
+            queue.status = "completed"
+
     try:
         db.commit()
     except IntegrityError as exc:
@@ -1045,6 +1075,14 @@ def submit_review_revision_or_qc_final(
     if item is None:
         raise AppError(
             status_code=404, code="REVIEW_ITEM_NOT_FOUND", message="Review item not found."
+        )
+
+    queue = db.get(ReviewQueue, item.queue_id)
+    if queue is not None and queue.status == "cancelled":
+        raise AppError(
+            status_code=409,
+            code="REVIEW_QUEUE_CANCELLED",
+            message="Cannot submit review on a cancelled blind review session.",
         )
 
     if idempotency_key:
@@ -1300,7 +1338,13 @@ def get_blind_locked_case_ids_for_user(
     run_id: str,
     user_id: str,
 ) -> set[str]:
-    """Return case_execution_ids in active blind queues for run_id not yet submitted by user."""
+    """Return case_execution_ids in active blind queues owned/opted-in by user_id not yet submitted.
+
+    Scoped strictly to:
+    - ReviewQueue.status == 'active' (cancelled or completed sessions never lock),
+    - ReviewQueue.created_by == user_id (unrelated users are never locked),
+    - ReviewQueueItem with no original blind review submitted yet by user_id.
+    """
     queue_items = (
         db.execute(
             select(ReviewQueueItem)
@@ -1308,6 +1352,8 @@ def get_blind_locked_case_ids_for_user(
             .where(
                 ReviewQueue.run_id == run_id,
                 ReviewQueue.status == "active",
+                ReviewQueue.created_by == user_id,
+                ReviewQueueItem.review_status == "pending",
             )
         )
         .scalars()
@@ -1329,3 +1375,286 @@ def get_blind_locked_case_ids_for_user(
         .all()
     )
     return {it.case_execution_id for it in queue_items if it.id not in submitted_item_ids}
+
+
+def evaluate_queue_completion_state(
+    db: Session,
+    *,
+    queue: ReviewQueue,
+) -> dict[str, Any]:
+    """Authoritative server-side check whether an independent blind session is completed."""
+    items = (
+        db.execute(
+            select(ReviewQueueItem)
+            .where(ReviewQueueItem.queue_id == queue.id)
+            .order_by(ReviewQueueItem.selection_order.asc())
+        )
+        .scalars()
+        .all()
+    )
+    total_items = len(items)
+    if total_items == 0:
+        return {
+            "is_completed_valid": False,
+            "reason_code": "INDEPENDENT_SESSION_EMPTY",
+            "total_items": 0,
+            "reviewed_items": 0,
+            "pending_items": 0,
+            "qc_finalized_items": 0,
+        }
+
+    item_ids = [i.id for i in items]
+    blind_done_ids = set(
+        db.execute(
+            select(HumanReview.queue_item_id).where(
+                HumanReview.queue_item_id.in_(item_ids),
+                HumanReview.is_original_blind.is_(True),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    reviewed_items = len(blind_done_ids)
+    pending_items = max(0, total_items - reviewed_items)
+    qc_finalized_items = sum(1 for i in items if i.review_status == "qc_finalized")
+
+    if queue.status == "cancelled":
+        return {
+            "is_completed_valid": False,
+            "reason_code": "INDEPENDENT_SESSION_CANCELLED",
+            "total_items": total_items,
+            "reviewed_items": reviewed_items,
+            "pending_items": pending_items,
+            "qc_finalized_items": qc_finalized_items,
+        }
+    if pending_items > 0:
+        return {
+            "is_completed_valid": False,
+            "reason_code": "INDEPENDENT_SESSION_INCOMPLETE",
+            "total_items": total_items,
+            "reviewed_items": reviewed_items,
+            "pending_items": pending_items,
+            "qc_finalized_items": qc_finalized_items,
+        }
+    return {
+        "is_completed_valid": True,
+        "reason_code": None,
+        "total_items": total_items,
+        "reviewed_items": reviewed_items,
+        "pending_items": 0,
+        "qc_finalized_items": qc_finalized_items,
+    }
+
+
+def cancel_review_queue(
+    db: Session,
+    *,
+    queue_id: str,
+    project_id: str,
+    user: User,
+) -> ReviewQueue:
+    """Withdraw/cancel an active blind review session safely (R07, R12, AC04).
+
+    - Only the session participant/creator may cancel their own active session.
+    - Completed sessions cannot be cancelled (preserves immutable independent history).
+    - Never deletes existing HumanReview records or fakes completion of pending items.
+    """
+    queue = db.get(ReviewQueue, queue_id)
+    if queue is None or queue.project_id != project_id:
+        raise AppError(
+            status_code=404, code="REVIEW_QUEUE_NOT_FOUND", message="Review queue not found."
+        )
+    if queue.created_by != user.id:
+        raise AppError(
+            status_code=403,
+            code="REVIEW_QUEUE_FORBIDDEN",
+            message=(
+                "Only the participant who created this blind review session "
+                "may withdraw from it."
+            ),
+        )
+    if queue.status == "cancelled":
+        return queue
+
+    state = evaluate_queue_completion_state(db, queue=queue)
+    if queue.status == "completed" or state["is_completed_valid"]:
+        raise AppError(
+            status_code=409,
+            code="REVIEW_QUEUE_ALREADY_COMPLETED",
+            message="Completed independent review sessions cannot be cancelled.",
+        )
+
+    queue.status = "cancelled"
+    db.commit()
+    db.refresh(queue)
+    return queue
+
+
+def submit_direct_qc_review(
+    db: Session,
+    *,
+    run_id: str,
+    case_execution_id: str,
+    project_id: str,
+    user: User,
+    human_verdict: str,
+    reason: str,
+    notes: str = "",
+    expected_review_count: int | None = None,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Record an append-only Direct QC verdict on an ordinary run without blind review (R06, AC03).
+
+    - Blocked if this user has an active pending blind item for this case_execution_id.
+    - Never mutates frozen AI EvaluationResult / EvaluationJob.
+    - Stored with queue_item_id=None, review_kind='direct_qc', is_original_blind=False so it is
+      never counted in independent blind Agreement / Calibration / OJT Gate metrics.
+    """
+    verdict_norm = human_verdict.upper().strip()
+    if verdict_norm not in VALID_HUMAN_VERDICTS:
+        raise AppError(
+            status_code=422,
+            code="INVALID_HUMAN_VERDICT",
+            message=(
+                f"Invalid human_verdict '{human_verdict}'. "
+                "Allowed: PASS, FAIL, UNKNOWN, EXCLUDED."
+            ),
+        )
+
+    case_exec = db.get(CaseExecution, case_execution_id)
+    if case_exec is None or case_exec.run_id != run_id:
+        raise AppError(
+            status_code=404,
+            code="CASE_EXECUTION_NOT_FOUND",
+            message="Case execution not found for this run.",
+        )
+
+    locked_ids = get_blind_locked_case_ids_for_user(db, run_id=run_id, user_id=user.id)
+    if case_execution_id in locked_ids:
+        raise AppError(
+            status_code=409,
+            code="BLIND_REVIEW_ACTIVE",
+            message=(
+                "Cannot submit Direct QC while you have an active pending blind review "
+                "for this case. Complete or withdraw from the blind session first."
+            ),
+        )
+
+    if idempotency_key:
+        existing_idem = (
+            db.execute(
+                select(HumanReview).where(
+                    HumanReview.case_execution_id == case_execution_id,
+                    HumanReview.reviewer_user_id == user.id,
+                    HumanReview.review_kind == "direct_qc",
+                    HumanReview.idempotency_key == idempotency_key,
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if existing_idem is not None:
+            return {
+                **_serialize_review(existing_idem),
+                "provenance": "direct_qc",
+                "counts_toward_independent_agreement": False,
+                "idempotent_reused": True,
+            }
+
+    existing_count = int(
+        db.execute(
+            select(func.count(HumanReview.id)).where(
+                HumanReview.case_execution_id == case_execution_id,
+                HumanReview.review_kind == "direct_qc",
+            )
+        ).scalar_one()
+        or 0
+    )
+    if expected_review_count is not None and existing_count != expected_review_count:
+        raise AppError(
+            status_code=409,
+            code="DIRECT_QC_VERSION_CONFLICT",
+            message=(
+                f"Direct QC history changed (expected {expected_review_count}, "
+                f"current {existing_count}). Please reload and retry."
+            ),
+        )
+
+    eval_job = (
+        db.execute(
+            select(EvaluationJob)
+            .where(EvaluationJob.run_id == run_id, EvaluationJob.is_current.is_(True))
+            .order_by(EvaluationJob.evaluation_attempt_no.desc())
+        )
+        .scalars()
+        .first()
+    )
+    ai_verdict, ai_reason, ai_score = _resolve_case_ai_verdict(
+        db,
+        evaluation_job_id=eval_job.id if eval_job else None,
+        case_execution_id=case_execution_id,
+    )
+    ev_snapshot, ev_hash = _compute_evidence_snapshot(db, case_execution=case_exec)
+
+    review = HumanReview(
+        queue_item_id=None,
+        project_id=project_id,
+        run_id=run_id,
+        case_execution_id=case_execution_id,
+        reviewer_user_id=user.id,
+        reviewer_name=user.username,
+        review_kind="direct_qc",
+        is_original_blind=False,
+        human_verdict=verdict_norm,
+        reason=reason.strip(),
+        notes=notes.strip(),
+        idempotency_key=idempotency_key,
+        ai_verdict_at_submit=ai_verdict,
+        ai_reason_at_submit=ai_reason,
+        ai_score_at_submit=ai_score,
+        evidence_snapshot_json=json.dumps(ev_snapshot, separators=(",", ":")),
+        evidence_snapshot_hash=ev_hash,
+        submitted_at=_utcnow(),
+    )
+    db.add(review)
+    db.commit()
+    db.refresh(review)
+    return {
+        **_serialize_review(review),
+        "provenance": "direct_qc",
+        "counts_toward_independent_agreement": False,
+        "idempotent_reused": False,
+    }
+
+
+def list_run_direct_qc_reviews(
+    db: Session,
+    *,
+    run_id: str,
+) -> dict[str, Any]:
+    """Return append-only Direct QC review history grouped by case_execution_id."""
+    rows = (
+        db.execute(
+            select(HumanReview)
+            .where(
+                HumanReview.run_id == run_id,
+                HumanReview.review_kind == "direct_qc",
+            )
+            .order_by(HumanReview.submitted_at.asc(), HumanReview.created_at.asc())
+        )
+        .scalars()
+        .all()
+    )
+    by_case: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        entry = {
+            **_serialize_review(r),
+            "provenance": "direct_qc",
+            "counts_toward_independent_agreement": False,
+        }
+        by_case.setdefault(r.case_execution_id, []).append(entry)
+    return {
+        "run_id": run_id,
+        "by_case": by_case,
+        "total_records": len(rows),
+    }

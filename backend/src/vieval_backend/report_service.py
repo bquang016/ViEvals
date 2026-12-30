@@ -36,6 +36,10 @@ from vieval_backend.models import (
     TurnTraceEvidence,
     User,
 )
+from vieval_backend.review_service import (
+    evaluate_queue_completion_state,
+    get_blind_locked_case_ids_for_user,
+)
 from vieval_core.artifacts import LocalFilesystemArtifactStore
 from vieval_core.reporting import (
     AI_VERDICT_SOURCE_PREFIXES,
@@ -46,6 +50,7 @@ from vieval_core.reporting import (
     ReportFilterSpec,
     ReportTemplateConfig,
     build_mentor_13_columns_preset,
+    compute_independent_agreement,
     compute_run_report_metrics,
     compute_template_hash,
     discover_report_fields,
@@ -79,18 +84,8 @@ def get_pending_blind_case_ids(
     run_id: str,
     user_id: str,
 ) -> set[str]:
-    """Return case_execution_ids with active pending blind reviews for this run/user."""
-    del user_id  # Project-scoped single/multi-reviewer blind enforcement on active pending items.
-    rows = db.execute(
-        select(ReviewQueueItem.case_execution_id)
-        .join(ReviewQueue, ReviewQueue.id == ReviewQueueItem.queue_id)
-        .where(
-            ReviewQueueItem.run_id == run_id,
-            ReviewQueueItem.review_status == "pending",
-            ReviewQueue.status == "active",
-        )
-    ).scalars().all()
-    return set(rows)
+    """Return case_execution_ids with active pending blind reviews scoped to this user."""
+    return get_blind_locked_case_ids_for_user(db, run_id=run_id, user_id=user_id)
 
 
 def assert_artifact_not_blind_blocked(
@@ -99,12 +94,28 @@ def assert_artifact_not_blind_blocked(
     artifact_id: str,
     user_id: str,
 ) -> None:
-    """Centralized blind guard for direct /api/v1/artifacts/{id} downloads of report exports."""
+    """Centralized blind & independent-session guard for direct /api/v1/artifacts/{id} downloads."""
     export_row = db.execute(
         select(ReportExport).where(ReportExport.artifact_ref_id == artifact_id)
     ).scalar_one_or_none()
     if export_row is None:
         return
+    if export_row.report_context == "independent" and export_row.review_queue_id:
+        queue = db.get(ReviewQueue, export_row.review_queue_id)
+        if queue is not None:
+            state = evaluate_queue_completion_state(db, queue=queue)
+            if not state["is_completed_valid"]:
+                err_status = (
+                    409 if state["reason_code"] == "INDEPENDENT_SESSION_CANCELLED" else 403
+                )
+                raise AppError(
+                    status_code=err_status,
+                    code=str(state["reason_code"] or "INDEPENDENT_SESSION_INCOMPLETE"),
+                    message=(
+                        "Independent review session is not validly completed; "
+                        "export download blocked."
+                    ),
+                )
     if not export_row.blind_mode_applied:
         pending_ids = get_pending_blind_case_ids(
             db, run_id=export_row.run_id, user_id=user_id
@@ -205,6 +216,32 @@ def _extract_structured_field(parsed: Any, keys: tuple[str, ...]) -> Any:
     return None
 
 
+def _qc_provenance_label(hr: HumanReview | None) -> str:
+    if hr is None:
+        return "none"
+    if hr.review_kind == "direct_qc":
+        return "direct_qc"
+    if hr.review_kind == "qc_final":
+        return "independent_qc_final"
+    if hr.is_original_blind or hr.review_kind == "blind_initial":
+        return "independent_blind"
+    return "independent_revision"
+
+
+def _human_review_status_label(hr: HumanReview | None, *, is_blind: bool) -> str:
+    if is_blind:
+        return "blind_pending"
+    if hr is None:
+        return "none"
+    if hr.review_kind == "direct_qc":
+        return "direct_qc"
+    if hr.review_kind == "qc_final":
+        return "qc_finalized"
+    if hr.human_verdict == "EXCLUDED":
+        return "excluded"
+    return "blind_submitted"
+
+
 def _build_run_row_context(
     db: Session,
     *,
@@ -213,18 +250,29 @@ def _build_run_row_context(
     verdict_source: str,
     row_granularity: str,
     pending_blind_case_ids: set[str],
+    allowed_case_execution_ids: set[str] | None = None,
+    evaluation_job_id_override: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], list[str]]:
     """Build normalized row documents, source manifest, and configured trace field paths."""
-    case_execs = db.execute(
+    case_stmt = (
         select(CaseExecution)
         .where(CaseExecution.run_id == run.id)
         .order_by(CaseExecution.external_case_key.asc(), CaseExecution.repeat_index.asc())
-    ).scalars().all()
-    turn_execs = db.execute(
+    )
+    if allowed_case_execution_ids is not None:
+        if not allowed_case_execution_ids:
+            return [], {"run_id": run.id, "row_granularity": row_granularity}, []
+        case_stmt = case_stmt.where(CaseExecution.id.in_(allowed_case_execution_ids))
+    case_execs = db.execute(case_stmt).scalars().all()
+
+    turn_stmt = (
         select(TurnExecution)
         .where(TurnExecution.run_id == run.id)
         .order_by(TurnExecution.case_execution_id.asc(), TurnExecution.turn_index.asc())
-    ).scalars().all()
+    )
+    if allowed_case_execution_ids is not None:
+        turn_stmt = turn_stmt.where(TurnExecution.case_execution_id.in_(allowed_case_execution_ids))
+    turn_execs = db.execute(turn_stmt).scalars().all()
 
     test_case_ids = {c.test_case_id for c in case_execs}
     test_turn_ids = {t.test_turn_id for t in turn_execs}
@@ -265,12 +313,15 @@ def _build_run_row_context(
                     if isinstance(fld, dict) and fld.get("key"):
                         configured_trace_fields.append(f"trace.extracted.{fld['key']}")
 
-    # Current evaluation job & results
-    eval_job = db.execute(
-        select(EvaluationJob)
-        .where(EvaluationJob.run_id == run.id, EvaluationJob.is_current.is_(True))
-        .order_by(EvaluationJob.evaluation_attempt_no.desc())
-    ).scalar_one_or_none()
+    # Current evaluation job & results (or pinned override for independent review sessions)
+    if evaluation_job_id_override:
+        eval_job = db.get(EvaluationJob, evaluation_job_id_override)
+    else:
+        eval_job = db.execute(
+            select(EvaluationJob)
+            .where(EvaluationJob.run_id == run.id, EvaluationJob.is_current.is_(True))
+            .order_by(EvaluationJob.evaluation_attempt_no.desc())
+        ).scalar_one_or_none()
 
     eval_results: list[EvaluationResult] = []
     if eval_job is not None:
@@ -546,6 +597,8 @@ def _build_run_row_context(
                     "reason": hr.reason if hr else None,
                     "notes": hr.notes if hr else None,
                     "review_kind": hr.review_kind if hr else None,
+                    "provenance": _qc_provenance_label(hr),
+                    "review_status": _human_review_status_label(hr, is_blind=is_blind),
                 },
                 "verdict": verdict_bundle,
             }
@@ -737,6 +790,8 @@ def _build_run_row_context(
                     "reason": hr.reason if hr else None,
                     "notes": hr.notes if hr else None,
                     "review_kind": hr.review_kind if hr else None,
+                    "provenance": _qc_provenance_label(hr),
+                    "review_status": _human_review_status_label(hr, is_blind=is_blind),
                 },
                 "verdict": verdict_bundle,
             }
@@ -884,6 +939,16 @@ def get_run_report_rows(
 
     items: list[dict[str, Any]] = []
     for doc in page:
+        is_masked = bool(doc["verdict"]["is_blind_masked"])
+        eval_dict = doc.get("eval") or {}
+        if is_masked:
+            eval_status = "BLIND_LOCKED"
+        elif verdict_source == "rule_only":
+            eval_status = eval_dict.get("rule_verdict") or "NOT_EVALUATED"
+        elif verdict_source == "llm_judge":
+            eval_status = eval_dict.get("judge_verdict") or "NOT_EVALUATED"
+        else:
+            eval_status = eval_dict.get("hybrid_verdict") or "NOT_EVALUATED"
         items.append(
             {
                 "case_execution_id": doc["case"]["id"],
@@ -900,12 +965,16 @@ def get_run_report_rows(
                 "trace_id": doc["trace"]["trace_id"],
                 "trace_status": doc["trace"]["status"],
                 "latency_ms": doc["turn"]["latency_ms"],
+                "execution_status": doc["turn"]["status"],
+                "evaluation_status": eval_status,
+                "human_review_status": doc["qc"].get("review_status", "none"),
+                "qc_provenance": doc["qc"].get("provenance", "none"),
                 "status": doc["verdict"]["status"],
                 "pic": doc["verdict"]["pic"],
                 "reason": doc["verdict"]["reason"],
                 "verdict_source": doc["verdict"]["source"],
                 "verdict_grain": doc["verdict"]["verdict_grain"],
-                "is_blind_masked": doc["verdict"]["is_blind_masked"],
+                "is_blind_masked": is_masked,
             }
         )
     return {
@@ -1066,11 +1135,13 @@ def preview_run_report(
         pending_blind_case_ids=pending_blind,
     )
     filtered = _filter_row_docs(row_docs, eff_filters)
+    has_locked_row = any(doc["case"]["id"] in pending_blind for doc in filtered)
     preview_docs = filtered[:eff_limit]
     table = resolve_report_table(preview_docs, config, max_rows=eff_limit)
 
     return {
         "run_id": run.id,
+        "report_context": "ordinary",
         "template_id": resolved_template_id or BUILTIN_MENTOR_TEMPLATE_ID,
         "template_name": resolved_name,
         "template_hash": compute_template_hash(config),
@@ -1080,7 +1151,7 @@ def preview_run_report(
         "total_matching_rows": len(filtered),
         "preview_row_count": len(table["rows"]),
         "is_blind_active": bool(pending_blind),
-        "blind_export_blocked": bool(pending_blind and _is_ai_sensitive_template(config)),
+        "blind_export_blocked": bool(has_locked_row and _is_ai_sensitive_template(config)),
         "headers": table["headers"],
         "column_keys": table["column_keys"],
         "rows": [["" if v is None else str(v) for v in r] for r in table["rows"]],
@@ -1099,7 +1170,7 @@ def export_run_report_xlsx(
     filters: ReportFilterSpec | None = None,
     file_name_prefix: str | None = None,
 ) -> ReportExport:
-    """Generate immutable .xlsx artifact + ReportExport snapshot with blind guard (R05-R08)."""
+    """Generate immutable .xlsx artifact + ReportExport snapshot with scoped blind guard."""
     config, resolved_template_id, resolved_name = _resolve_template_config(
         db,
         project_id=run.project_id,
@@ -1107,16 +1178,6 @@ def export_run_report_xlsx(
         template_config=template_config,
     )
     pending_blind = get_pending_blind_case_ids(db, run_id=run.id, user_id=user.id)
-    if pending_blind and _is_ai_sensitive_template(config):
-        raise AppError(
-            status_code=403,
-            code="BLIND_REVIEW_PENDING",
-            message=(
-                "Cannot export AI verdicts while blind human review items are pending "
-                "for this run. Complete blind review or switch to QC-final only."
-            ),
-        )
-
     eff_filters = filters or config.filters
     row_docs, manifest, _ = _build_run_row_context(
         db,
@@ -1127,6 +1188,17 @@ def export_run_report_xlsx(
         pending_blind_case_ids=pending_blind,
     )
     filtered = _filter_row_docs(row_docs, eff_filters)
+    has_locked_row = any(doc["case"]["id"] in pending_blind for doc in filtered)
+    if has_locked_row and _is_ai_sensitive_template(config):
+        raise AppError(
+            status_code=403,
+            code="BLIND_REVIEW_PENDING",
+            message=(
+                "Cannot export AI verdicts while blind human review items are pending "
+                "for this run. Complete blind review, withdraw from the blind session, "
+                "or switch to QC-final only."
+            ),
+        )
     table = resolve_report_table(filtered, config)
     xlsx_bytes = render_xlsx_bytes(
         headers=table["headers"],
@@ -1288,6 +1360,8 @@ def serialize_report_export(row: ReportExport) -> dict[str, Any]:
         "id": row.id,
         "project_id": row.project_id,
         "run_id": row.run_id,
+        "report_context": row.report_context,
+        "review_queue_id": row.review_queue_id,
         "template_id": row.template_id or BUILTIN_MENTOR_TEMPLATE_ID,
         "template_name": row.template_name,
         "template_hash": row.template_hash,
@@ -1488,3 +1562,410 @@ def archive_report_template(
         summary={"name": row.name},
     )
     db.commit()
+
+
+# --- Independent Blind Review Session Smart Custom Export (R11-R14, AC05-AC06) ---
+
+
+def _require_completed_independent_queue(
+    db: Session,
+    *,
+    queue: ReviewQueue,
+) -> tuple[Run, list[ReviewQueueItem], dict[str, Any]]:
+    """Enforce server-side that an Independent Blind Review session is validly completed."""
+    state = evaluate_queue_completion_state(db, queue=queue)
+    if not state["is_completed_valid"]:
+        reason_code = str(state["reason_code"] or "INDEPENDENT_SESSION_INCOMPLETE")
+        if reason_code == "INDEPENDENT_SESSION_CANCELLED":
+            raise AppError(
+                status_code=409,
+                code="INDEPENDENT_SESSION_CANCELLED",
+                message=(
+                    "This independent blind review session was cancelled/withdrawn and "
+                    "cannot be exported as a completed independent comparison."
+                ),
+            )
+        raise AppError(
+            status_code=403,
+            code=reason_code,
+            message=(
+                f"Independent blind review session is incomplete "
+                f"({state['pending_items']} pending item(s) remaining). "
+                "Complete all blind reviews before previewing or exporting AI/QC comparisons."
+            ),
+            details={"pending_items": state["pending_items"], "total_items": state["total_items"]},
+        )
+
+    run = db.get(Run, queue.run_id)
+    if run is None:
+        raise AppError(status_code=404, code="RUN_NOT_FOUND", message="Run not found.")
+
+    items = list(
+        db.execute(
+            select(ReviewQueueItem)
+            .where(ReviewQueueItem.queue_id == queue.id)
+            .order_by(ReviewQueueItem.selection_order.asc())
+        )
+        .scalars()
+        .all()
+    )
+    return run, items, state
+
+
+def _build_independent_queue_row_context(
+    db: Session,
+    *,
+    queue: ReviewQueue,
+    run: Run,
+    queue_items: list[ReviewQueueItem],
+    artifact_store: LocalFilesystemArtifactStore,
+    verdict_source: str,
+    row_granularity: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any], list[str]]:
+    """Build session-scoped row documents enriched with independent blind/QC/AI fields."""
+    allowed_case_ids = {it.case_execution_id for it in queue_items}
+    item_by_case = {it.case_execution_id: it for it in queue_items}
+    item_ids = [it.id for it in queue_items]
+
+    queue_reviews = (
+        db.execute(
+            select(HumanReview)
+            .where(HumanReview.queue_item_id.in_(item_ids))
+            .order_by(HumanReview.submitted_at.asc(), HumanReview.created_at.asc())
+        )
+        .scalars()
+        .all()
+        if item_ids
+        else []
+    )
+    reviews_by_item: dict[str, list[HumanReview]] = defaultdict(list)
+    for hr in queue_reviews:
+        if hr.queue_item_id:
+            reviews_by_item[hr.queue_item_id].append(hr)
+
+    row_docs, base_manifest, configured_trace_fields = _build_run_row_context(
+        db,
+        run=run,
+        artifact_store=artifact_store,
+        verdict_source=verdict_source,
+        row_granularity=row_granularity,
+        pending_blind_case_ids=set(),
+        allowed_case_execution_ids=allowed_case_ids,
+        evaluation_job_id_override=queue.evaluation_job_id,
+    )
+
+    ai_source_key = (
+        verdict_source
+        if verdict_source in {"hybrid_ai", "rule_only", "llm_judge"}
+        else "hybrid_ai"
+    )
+
+    for doc in row_docs:
+        ce_id = doc["case"]["id"]
+        q_item = item_by_case.get(ce_id)
+        item_revs = reviews_by_item.get(q_item.id, []) if q_item else []
+        orig_blind = next((r for r in item_revs if r.is_original_blind), None)
+        qc_final = next((r for r in reversed(item_revs) if r.review_kind == "qc_final"), None)
+        latest_rev = item_revs[-1] if item_revs else None
+
+        ev = doc.get("eval") or {}
+        if ai_source_key == "rule_only":
+            ai_v = ev.get("rule_verdict")
+            ai_s = None
+            ai_r = ev.get("rule_reason")
+        elif ai_source_key == "llm_judge":
+            ai_v = ev.get("judge_verdict")
+            ai_s = ev.get("judge_score")
+            ai_r = ev.get("judge_reason")
+        else:
+            ai_v = ev.get("hybrid_verdict")
+            ai_s = ev.get("hybrid_score")
+            ai_r = ev.get("hybrid_reason")
+
+        agr = compute_independent_agreement(
+            blind_verdict=orig_blind.human_verdict if orig_blind else None,
+            ai_verdict=ai_v,
+        )
+
+        # Ensure qc & verdict reflect strictly this independent queue's reviews
+        eff_qc = qc_final or latest_rev
+        doc["qc"] = {
+            "verdict": normalize_report_status(eff_qc.human_verdict) if eff_qc else None,
+            "reviewer": eff_qc.reviewer_name if eff_qc else None,
+            "reason": eff_qc.reason if eff_qc else None,
+            "notes": eff_qc.notes if eff_qc else None,
+            "review_kind": eff_qc.review_kind if eff_qc else None,
+            "provenance": _qc_provenance_label(eff_qc),
+            "review_status": _human_review_status_label(eff_qc, is_blind=False),
+        }
+        doc["independent"] = {
+            "queue_id": queue.id,
+            "queue_name": queue.name,
+            "session_status": "completed",
+            "sampling_strategy": queue.sampling_strategy,
+            "sampling_seed": queue.sampling_seed,
+            "sampling_version": queue.sampling_version,
+            "sample_kind": q_item.sample_kind if q_item else None,
+            "stratum_key": q_item.stratum_key if q_item else None,
+            "selection_order": q_item.selection_order if q_item else None,
+            "blind_verdict": orig_blind.human_verdict if orig_blind else None,
+            "blind_reason": orig_blind.reason if orig_blind else None,
+            "blind_notes": orig_blind.notes if orig_blind else None,
+            "blind_pic": orig_blind.reviewer_name if orig_blind else None,
+            "blind_submitted_at": (
+                orig_blind.submitted_at.isoformat() if orig_blind else None
+            ),
+            "qc_final_verdict": qc_final.human_verdict if qc_final else None,
+            "qc_final_reason": qc_final.reason if qc_final else None,
+            "qc_final_pic": qc_final.reviewer_name if qc_final else None,
+            "qc_final_submitted_at": (
+                qc_final.submitted_at.isoformat() if qc_final else None
+            ),
+            "ai_source": ai_source_key,
+            "ai_verdict": ai_v,
+            "ai_score": ai_s,
+            "ai_reason": ai_r,
+            "agreement_status": agr["agreement_status"],
+            "is_agreed": agr["is_agreed"],
+            "is_false_pass": agr["is_false_pass"],
+            "is_false_fail": agr["is_false_fail"],
+            "comparison_basis": f"original_blind_vs_{ai_source_key}",
+        }
+
+    # Sort deterministically by queue selection_order, then turn_index
+    row_docs.sort(
+        key=lambda d: (
+            int((d.get("independent") or {}).get("selection_order") or 0),
+            int((d.get("turn") or {}).get("turn_index") or 0),
+        )
+    )
+
+    ind_manifest = {
+        **base_manifest,
+        "report_context": "independent",
+        "review_queue_id": queue.id,
+        "review_queue_name": queue.name,
+        "sampling_strategy": queue.sampling_strategy,
+        "sampling_seed": queue.sampling_seed,
+        "sampling_version": queue.sampling_version,
+        "queue_item_ids": [it.id for it in queue_items],
+        "queue_human_review_ids": sorted(hr.id for hr in queue_reviews),
+        "ai_comparison_source": ai_source_key,
+    }
+    return row_docs, ind_manifest, configured_trace_fields
+
+
+def discover_independent_report_fields(
+    db: Session,
+    *,
+    queue: ReviewQueue,
+    artifact_store: LocalFilesystemArtifactStore,
+    row_granularity: str = "turn",
+) -> dict[str, Any]:
+    """R13 Deterministic dynamic field discovery for a validly completed Independent session."""
+    run, queue_items, _ = _require_completed_independent_queue(db, queue=queue)
+    row_docs, _, configured_trace_fields = _build_independent_queue_row_context(
+        db,
+        queue=queue,
+        run=run,
+        queue_items=queue_items,
+        artifact_store=artifact_store,
+        verdict_source="qc_override_or_ai",
+        row_granularity=row_granularity,
+    )
+    discovery = discover_report_fields(
+        row_docs,
+        is_blind_active=False,
+        configured_trace_fields=configured_trace_fields,
+    )
+    discovery["run_id"] = run.id
+    discovery["review_queue_id"] = queue.id
+    discovery["report_context"] = "independent"
+    discovery["row_granularity"] = row_granularity
+    discovery["is_blind_active"] = False
+    return discovery
+
+
+def preview_independent_report(
+    db: Session,
+    *,
+    queue: ReviewQueue,
+    artifact_store: LocalFilesystemArtifactStore,
+    template_id: str | None = None,
+    template_config: ReportTemplateConfig | None = None,
+    filters: ReportFilterSpec | None = None,
+    limit: int = _MAX_PREVIEW_ROWS,
+) -> dict[str, Any]:
+    """R12-R14 Live preview for a validly completed Independent Blind Review session."""
+    run, queue_items, _ = _require_completed_independent_queue(db, queue=queue)
+    eff_limit = max(1, min(limit, _MAX_PREVIEW_ROWS))
+    config, resolved_template_id, resolved_name = _resolve_template_config(
+        db,
+        project_id=run.project_id,
+        template_id=template_id,
+        template_config=template_config,
+    )
+    eff_filters = filters or config.filters
+    row_docs, _, _ = _build_independent_queue_row_context(
+        db,
+        queue=queue,
+        run=run,
+        queue_items=queue_items,
+        artifact_store=artifact_store,
+        verdict_source=config.verdict_source,
+        row_granularity=config.row_granularity,
+    )
+    filtered = _filter_row_docs(row_docs, eff_filters)
+    preview_docs = filtered[:eff_limit]
+    table = resolve_report_table(preview_docs, config, max_rows=eff_limit)
+
+    return {
+        "run_id": run.id,
+        "review_queue_id": queue.id,
+        "report_context": "independent",
+        "template_id": resolved_template_id or BUILTIN_MENTOR_TEMPLATE_ID,
+        "template_name": resolved_name,
+        "template_hash": compute_template_hash(config),
+        "builder_mode": config.builder_mode,
+        "row_granularity": config.row_granularity,
+        "verdict_source": config.verdict_source,
+        "total_matching_rows": len(filtered),
+        "preview_row_count": len(table["rows"]),
+        "is_blind_active": False,
+        "blind_export_blocked": False,
+        "headers": table["headers"],
+        "column_keys": table["column_keys"],
+        "rows": [["" if v is None else str(v) for v in r] for r in table["rows"]],
+        "diagnostics": table["diagnostics"],
+    }
+
+
+def export_independent_report_xlsx(
+    db: Session,
+    *,
+    queue: ReviewQueue,
+    user: User,
+    artifact_store: LocalFilesystemArtifactStore,
+    template_id: str | None = None,
+    template_config: ReportTemplateConfig | None = None,
+    filters: ReportFilterSpec | None = None,
+    file_name_prefix: str | None = None,
+) -> ReportExport:
+    """R11-R14 Generate immutable .xlsx artifact for a validly completed Independent session."""
+    run, queue_items, _ = _require_completed_independent_queue(db, queue=queue)
+    config, resolved_template_id, resolved_name = _resolve_template_config(
+        db,
+        project_id=run.project_id,
+        template_id=template_id,
+        template_config=template_config,
+    )
+    eff_filters = filters or config.filters
+    row_docs, manifest, _ = _build_independent_queue_row_context(
+        db,
+        queue=queue,
+        run=run,
+        queue_items=queue_items,
+        artifact_store=artifact_store,
+        verdict_source=config.verdict_source,
+        row_granularity=config.row_granularity,
+    )
+    filtered = _filter_row_docs(row_docs, eff_filters)
+    table = resolve_report_table(filtered, config)
+    xlsx_bytes = render_xlsx_bytes(
+        headers=table["headers"],
+        rows=table["rows"],
+        sheet_name="Independent_Report",
+        freeze_header=config.freeze_header,
+        auto_filter=config.auto_filter,
+        wrap_text=config.wrap_text,
+        column_specs=table["column_specs"],
+    )
+
+    artifact_id = str(uuid.uuid4())
+    meta = artifact_store.write_bytes(
+        project_id=run.project_id,
+        run_id=run.id,
+        artifact_id=artifact_id,
+        data=xlsx_bytes,
+        content_type=XLSX_CONTENT_TYPE,
+    )
+    art_row = ArtifactRef(
+        id=artifact_id,
+        project_id=run.project_id,
+        storage_backend="filesystem",
+        artifact_uri=meta.relative_uri,
+        content_type=meta.content_type,
+        byte_size=meta.byte_size,
+        sha256=meta.sha256,
+        is_raw_sensitive=False,
+        created_by=user.id,
+    )
+    db.add(art_row)
+    db.flush()
+
+    frozen_template_json = json.dumps(
+        config.model_dump(mode="json"), sort_keys=True, ensure_ascii=False
+    )
+    template_hash = compute_template_hash(config)
+    filters_json = json.dumps(
+        eff_filters.model_dump(mode="json") if eff_filters else {},
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    source_manifest_json = json.dumps(manifest, sort_keys=True, ensure_ascii=False)
+    source_manifest_hash = hashlib.sha256(source_manifest_json.encode("utf-8")).hexdigest()
+
+    ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+    prefix = _safe_filename(file_name_prefix or f"independent_{queue.name}_{resolved_name}")
+    file_name = f"{prefix}_{ts}.xlsx"
+
+    export_row = ReportExport(
+        project_id=run.project_id,
+        run_id=run.id,
+        report_context="independent",
+        review_queue_id=queue.id,
+        template_id=resolved_template_id,
+        template_name=resolved_name,
+        template_hash=template_hash,
+        frozen_template_json=frozen_template_json,
+        filters_json=filters_json,
+        source_manifest_json=source_manifest_json,
+        source_manifest_hash=source_manifest_hash,
+        format="xlsx",
+        row_granularity=config.row_granularity,
+        verdict_source=config.verdict_source,
+        row_count=len(table["rows"]),
+        column_count=len(table["headers"]),
+        artifact_ref_id=art_row.id,
+        file_name=file_name,
+        file_sha256=meta.sha256,
+        file_bytes=meta.byte_size,
+        blind_mode_applied=False,
+        status="completed",
+        created_by=user.id,
+    )
+    db.add(export_row)
+    db.flush()
+
+    record_audit_event(
+        db,
+        actor_user_id=user.id,
+        project_id=run.project_id,
+        entity_type="report_export",
+        entity_id=export_row.id,
+        action="independent_report_exported",
+        summary={
+            "run_id": run.id,
+            "review_queue_id": queue.id,
+            "report_context": "independent",
+            "template_name": resolved_name,
+            "template_hash": template_hash,
+            "source_manifest_hash": source_manifest_hash,
+            "row_count": export_row.row_count,
+            "column_count": export_row.column_count,
+            "file_sha256": meta.sha256,
+        },
+    )
+    db.commit()
+    db.refresh(export_row)
+    return export_row

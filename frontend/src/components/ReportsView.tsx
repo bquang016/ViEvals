@@ -111,6 +111,10 @@ interface ReportRowsResponse {
     trace_id: string | null;
     trace_status: string;
     latency_ms: number | null;
+    execution_status?: string;
+    evaluation_status?: string;
+    human_review_status?: string;
+    qc_provenance?: string;
     status: string;
     pic: string;
     reason: string;
@@ -469,54 +473,85 @@ export function ReportsView({
                   <th className="px-3">{t.reportCategoryCol}</th>
                   <th className="px-3">Input / Response</th>
                   <th className="px-3">Trace ID</th>
-                  <th className="px-3">Status</th>
+                  <th className="px-3">{t.reportExecStatusCol}</th>
+                  <th className="px-3">{t.reportEvalStatusCol}</th>
+                  <th className="px-3">{t.reportReviewStatusCol}</th>
                   <th className="px-3">PIC &amp; Reason</th>
                 </tr>
               </thead>
               <tbody>
-                {rowsQuery.data.items.map((row) => (
-                  <tr
-                    key={`${row.case_execution_id}-${row.turn_execution_id}`}
-                    className="h-10 border-b border-[var(--ve-border-subtle)] hover:bg-[var(--ve-bg-subtle)]"
-                  >
-                    <td className="whitespace-nowrap px-3 font-mono text-[11px] text-[var(--ve-text-primary)]">
-                      {row.external_case_key} #{row.turn_index}
-                    </td>
-                    <td className="whitespace-nowrap px-3 text-[var(--ve-text-secondary)]">
-                      {row.category}
-                    </td>
-                    <td className="max-w-[260px] px-3">
-                      <div className="truncate font-medium text-[var(--ve-text-primary)]" title={row.input_text}>
-                        {row.input_text || "—"}
-                      </div>
-                      <div
-                        className="truncate text-[11px] text-[var(--ve-text-muted)]"
-                        title={row.response_preview}
-                      >
-                        {row.response_preview || "—"}
-                      </div>
-                    </td>
-                    <td className="whitespace-nowrap px-3 font-mono text-[11px] text-[var(--ve-text-muted)]">
-                      {row.trace_id ? row.trace_id.slice(0, 14) : "—"}
-                    </td>
-                    <td className="whitespace-nowrap px-3">
-                      <SemanticBadge variant="soft" tone={reportStatusTone(row.status)}>
-                        {row.status}
-                      </SemanticBadge>
-                    </td>
-                    <td className="max-w-[260px] px-3">
-                      <div className="truncate text-[11px] font-medium text-[var(--ve-text-primary)]">
-                        {row.pic}
-                      </div>
-                      <div
-                        className="truncate text-[11px] text-[var(--ve-text-muted)]"
-                        title={row.reason}
-                      >
-                        {row.reason || "—"}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {rowsQuery.data.items.map((row) => {
+                  const reviewLabelMap: Record<string, string> = {
+                    none: t.reportReviewStatusNone,
+                    direct_qc: t.reportReviewStatusDirectQc,
+                    blind_pending: t.reportReviewStatusBlindPending,
+                    blind_submitted: t.reportReviewStatusBlindSubmitted,
+                    qc_finalized: t.reportReviewStatusQcFinalized,
+                    excluded: t.reportReviewStatusExcluded,
+                  };
+                  const execSt = row.execution_status ?? "completed";
+                  const evalSt = row.evaluation_status ?? row.status;
+                  const revSt = row.human_review_status ?? "none";
+                  return (
+                    <tr
+                      key={`${row.case_execution_id}-${row.turn_execution_id}`}
+                      className="h-10 border-b border-[var(--ve-border-subtle)] hover:bg-[var(--ve-bg-subtle)]"
+                    >
+                      <td className="whitespace-nowrap px-3 font-mono text-[11px] text-[var(--ve-text-primary)]">
+                        {row.external_case_key} #{row.turn_index}
+                      </td>
+                      <td className="whitespace-nowrap px-3 text-[var(--ve-text-secondary)]">
+                        {row.category}
+                      </td>
+                      <td className="max-w-[240px] px-3">
+                        <div className="truncate font-medium text-[var(--ve-text-primary)]" title={row.input_text}>
+                          {row.input_text || "—"}
+                        </div>
+                        <div
+                          className="truncate text-[11px] text-[var(--ve-text-muted)]"
+                          title={row.response_preview}
+                        >
+                          {row.response_preview || "—"}
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap px-3 font-mono text-[11px] text-[var(--ve-text-muted)]">
+                        {row.trace_id ? row.trace_id.slice(0, 14) : "—"}
+                      </td>
+                      <td className="whitespace-nowrap px-3">
+                        <SemanticBadge
+                          variant="dot"
+                          tone={execSt === "completed" ? "pass" : reportStatusTone(execSt.toUpperCase())}
+                        >
+                          {execSt}
+                        </SemanticBadge>
+                      </td>
+                      <td className="whitespace-nowrap px-3">
+                        <SemanticBadge variant="soft" tone={reportStatusTone(evalSt)}>
+                          {evalSt}
+                        </SemanticBadge>
+                      </td>
+                      <td className="whitespace-nowrap px-3">
+                        <SemanticBadge
+                          variant="outline"
+                          tone={revSt === "blind_pending" ? "uncertain" : "neutral"}
+                        >
+                          {reviewLabelMap[revSt] ?? revSt}
+                        </SemanticBadge>
+                      </td>
+                      <td className="max-w-[240px] px-3">
+                        <div className="truncate text-[11px] font-medium text-[var(--ve-text-primary)]">
+                          {row.pic || "—"}
+                        </div>
+                        <div
+                          className="truncate text-[11px] text-[var(--ve-text-muted)]"
+                          title={row.reason}
+                        >
+                          {row.reason || "—"}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           ) : (

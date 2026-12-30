@@ -1520,8 +1520,8 @@ class HumanReview(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
-    queue_item_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("review_queue_items.id", ondelete="CASCADE"), nullable=False
+    queue_item_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("review_queue_items.id", ondelete="CASCADE"), nullable=True
     )
     project_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
@@ -1604,6 +1604,7 @@ class ReportExport(Base):
         Index("idx_report_exports_run", "run_id", "created_at"),
         Index("idx_report_exports_project", "project_id", "created_at"),
         Index("idx_report_exports_artifact", "artifact_ref_id"),
+        Index("idx_report_exports_queue", "review_queue_id", "created_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
@@ -1612,6 +1613,10 @@ class ReportExport(Base):
     )
     run_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("runs.id", ondelete="CASCADE"), nullable=False
+    )
+    report_context: Mapped[str] = mapped_column(String(32), default="ordinary", nullable=False)
+    review_queue_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("review_queues.id", ondelete="SET NULL"), nullable=True
     )
     template_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("report_templates.id", ondelete="SET NULL"), nullable=True
