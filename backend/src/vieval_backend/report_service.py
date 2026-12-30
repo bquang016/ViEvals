@@ -1009,7 +1009,16 @@ def _resolve_template_config(
 ) -> tuple[ReportTemplateConfig, str | None, str]:
     """Resolve effective ReportTemplateConfig from payload, saved template, or preset."""
     if template_config is not None:
-        return template_config, template_id, template_config.name or "Custom Report"
+        persisted_tid = (
+            None
+            if (not template_id or template_id == BUILTIN_MENTOR_TEMPLATE_ID)
+            else template_id
+        )
+        if persisted_tid is not None:
+            tpl_row = db.get(ReportTemplate, persisted_tid)
+            if tpl_row is None or tpl_row.project_id != project_id or tpl_row.is_archived:
+                persisted_tid = None
+        return template_config, persisted_tid, template_config.name or "Custom Report"
 
     if template_id and template_id != BUILTIN_MENTOR_TEMPLATE_ID:
         row = db.get(ReportTemplate, template_id)

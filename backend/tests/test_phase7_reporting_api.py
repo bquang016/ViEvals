@@ -494,3 +494,233 @@ def test_blind_review_zero_leakage_across_all_reporting_and_artifact_routes(
     )
     assert exp_blocked.status_code == 403
     assert exp_blocked.json()["error"]["code"] == "BLIND_REVIEW_PENDING"
+
+    # 6. Project summary endpoint must also mask pending blind AI counts
+    summary = report_client.get(f"/api/v1/projects/{seeded['project_id']}/reports/summary")
+    assert summary.status_code == 200
+    assert "SECRET_AI_FAIL_REASON_DO_NOT_LEAK" not in summary.text
+    run_sum = next(i for i in summary.json()["items"] if i["run_id"] == run_id)
+    assert run_sum["is_blind_active"] is True
+    assert run_sum["status_counts"]["FAIL"] == 0
+
+    # 7. Export history, direct export download, AND direct /api/v1/artifacts/{id} MUST block
+    # an unmasked AI export if a blind review item becomes pending on that run!
+    non_blind = _seed_project_and_run(
+        report_client,
+        user_id=user.id,
+        run_name="Blind Later Run",
+        with_pending_blind=False,
+    )
+    exp_ok = report_client.post(
+        f"/api/v1/runs/{non_blind['run_id']}/report/export",
+        json={"template_id": "builtin:mentor_13_columns"},
+        headers=headers,
+    )
+    assert exp_ok.status_code == 201
+    export_id = exp_ok.json()["id"]
+    artifact_id = exp_ok.json()["artifact_ref_id"]
+
+    # Add a pending blind review item to non_blind run
+    sf = report_client.app.state.session_factory  # type: ignore[attr-defined]
+    with sf() as db:
+        from sqlalchemy import select
+
+        rq = db.execute(
+            select(ReviewQueue).where(ReviewQueue.run_id == non_blind["run_id"])
+        ).scalar_one()
+        ce2 = db.execute(
+            select(CaseExecution).where(
+                CaseExecution.run_id == non_blind["run_id"],
+                CaseExecution.external_case_key == "FG-002",
+            )
+        ).scalar_one()
+        db.add(
+            ReviewQueueItem(
+                queue_id=rq.id,
+                project_id=non_blind["project_id"],
+                run_id=non_blind["run_id"],
+                case_execution_id=ce2.id,
+                case_key="FG-002",
+                conversation_key="FG-002",
+                review_status="pending",
+            )
+        )
+        db.commit()
+
+    hist = report_client.get(f"/api/v1/runs/{non_blind['run_id']}/report/exports")
+    assert hist.status_code == 200
+    assert hist.json()["items"][0]["download_blocked_by_blind"] is True
+
+    dl_blocked = report_client.get(f"/api/v1/report-exports/{export_id}/download")
+    assert dl_blocked.status_code == 403
+    assert dl_blocked.json()["error"]["code"] == "BLIND_REVIEW_PENDING"
+
+    art_blocked = report_client.get(f"/api/v1/artifacts/{artifact_id}")
+    assert art_blocked.status_code == 403
+    assert art_blocked.json()["error"]["code"] == "BLIND_REVIEW_PENDING"
+
+
+def test_tenant_isolation_csrf_strict_vs_fallback_full_response_and_zero_outbound_http(
+    report_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+
+    owner = seed_user(
+        report_client,
+        username="owner_p7",
+        email="owner_p7@example.com",
+        password="Password123!",
+    )
+    other = seed_user(
+        report_client,
+        username="other_p7",
+        email="other_p7@example.com",
+        password="Password123!",
+    )
+    owner_headers = _login(report_client, "owner_p7", "Password123!")
+    seeded = _seed_project_and_run(
+        report_client,
+        user_id=owner.id,
+        run_name="Strict Full Resp Run",
+        with_pending_blind=False,
+    )
+    run_id = seeded["run_id"]
+    proj_id = seeded["project_id"]
+
+    # Attach a real full response artifact to turn 1 so full_text != truncated response_preview
+    sf = report_client.app.state.session_factory  # type: ignore[attr-defined]
+    store = report_client.app.state.artifact_store  # type: ignore[attr-defined]
+    with sf() as db:
+        import uuid
+
+        from sqlalchemy import select
+
+        from vieval_backend.models import ArtifactRef
+
+        te1 = db.execute(
+            select(TurnExecution).where(
+                TurnExecution.run_id == run_id,
+                TurnExecution.turn_index == 1,
+            )
+        ).scalars().first()
+        assert te1 is not None
+        art_id = str(uuid.uuid4())
+        full_payload = json.dumps(
+            {
+                "actual_chatbot_response": "FULL_ARTIFACT_RESPONSE_TEXT_LONGER_THAN_PREVIEW",
+                "api_key": "sk-must-not-leak-in-discovery",
+            }
+        ).encode("utf-8")
+        meta = store.write_bytes(
+            project_id=proj_id,
+            run_id=run_id,
+            artifact_id=art_id,
+            data=full_payload,
+            content_type="application/json",
+        )
+        db.add(
+            ArtifactRef(
+                id=art_id,
+                project_id=proj_id,
+                storage_backend="filesystem",
+                artifact_uri=meta.relative_uri,
+                content_type=meta.content_type,
+                byte_size=meta.byte_size,
+                sha256=meta.sha256,
+                is_raw_sensitive=False,
+                created_by=owner.id,
+            )
+        )
+        te1.raw_response_artifact_id = art_id
+        db.commit()
+
+    # Assert ZERO outbound HTTP calls to target or LLM Judge during all reporting operations
+    orig_send = httpx.Client.send
+    outbound_calls: list[str] = []
+
+    def _forbid_outbound_sync(self, request, *args, **kwargs):
+        if request.url.host != "testserver":
+            outbound_calls.append(str(request.url))
+            raise AssertionError(f"Outbound HTTP forbidden during reporting: {request.url}")
+        return orig_send(self, request, *args, **kwargs)
+
+    def _forbid_outbound_async(self, request, *args, **kwargs):
+        outbound_calls.append(str(request.url))
+        raise AssertionError(f"Outbound async HTTP forbidden during reporting: {request.url}")
+
+    monkeypatch.setattr(httpx.Client, "send", _forbid_outbound_sync)
+    monkeypatch.setattr(httpx.AsyncClient, "send", _forbid_outbound_async)
+
+    # Strict QC-final vs QC-override-or-AI
+    rep_strict = report_client.get(
+        f"/api/v1/runs/{run_id}/report?verdict_source=qc_final_strict&row_granularity=turn"
+    )
+    assert rep_strict.status_code == 200
+    assert rep_strict.json()["metrics"]["pass_count"] == 1
+    assert rep_strict.json()["metrics"]["status_counts"]["NOT_EVALUATED"] == 1
+
+    # Secret keys stripped from discovery
+    disc = report_client.get(f"/api/v1/runs/{run_id}/report/discover-fields")
+    assert disc.status_code == 200
+    assert not any("api_key" in f["path"] for f in disc.json()["fields"])
+
+    # Fully custom (non-13-col) export with full_text vs preview & source_manifest immutability
+    custom_cfg = {
+        "schema_version": "1.0",
+        "name": "Fully Custom 4-Col",
+        "builder_mode": "custom",
+        "row_granularity": "turn",
+        "verdict_source": "qc_override_or_ai",
+        "columns": [
+            {"key": "c_key", "header": "Case Key", "field_path": "case.external_case_key"},
+            {"key": "c_full", "header": "Full Response", "field_path": "response.full_text"},
+            {"key": "c_tr", "header": "Trace", "field_path": "trace.trace_id"},
+            {"key": "c_br", "header": "Branch", "field_path": "trace.extracted.custom_branch_code"},
+        ],
+    }
+    exp_custom = report_client.post(
+        f"/api/v1/runs/{run_id}/report/export",
+        json={"template_config": custom_cfg},
+        headers=owner_headers,
+    )
+    assert exp_custom.status_code == 201, exp_custom.text
+    exp_data = exp_custom.json()
+    assert exp_data["column_count"] == 4
+    assert len(exp_data["source_manifest_hash"]) == 64
+    assert len(exp_data["file_sha256"]) == 64
+
+    dl = report_client.get(f"/api/v1/report-exports/{exp_data['id']}/download")
+    assert dl.status_code == 200
+    wb = openpyxl.load_workbook(io.BytesIO(dl.content), read_only=True)
+    rows = list(wb["Report"].iter_rows(values_only=True))
+    wb.close()
+    assert list(rows[0]) == ["Case Key", "Full Response", "Trace", "Branch"]
+    assert rows[1][1] == "FULL_ARTIFACT_RESPONSE_TEXT_LONGER_THAN_PREVIEW"
+    assert rows[1][2] == "ext-trace-fg-001"
+    assert rows[2][2] in (None, "")  # never falls back to internal turn.id
+
+    # Missing CSRF token rejected with 403
+    no_csrf = report_client.post(
+        f"/api/v1/runs/{run_id}/report/export",
+        json={"template_id": "builtin:mentor_13_columns"},
+        headers={"Origin": TEST_ORIGIN},
+    )
+    assert no_csrf.status_code == 403
+
+    # Cross-tenant isolation: other user cannot access owner's run/report/export/templates
+    _ = other
+    other_headers = _login(report_client, "other_p7", "Password123!")
+    assert report_client.get(f"/api/v1/runs/{run_id}/report").status_code == 403
+    assert report_client.get(f"/api/v1/runs/{run_id}/report/discover-fields").status_code == 403
+    assert (
+        report_client.post(
+            f"/api/v1/runs/{run_id}/report/preview",
+            json={"template_id": "builtin:mentor_13_columns"},
+            headers=other_headers,
+        ).status_code
+        == 403
+    )
+    assert report_client.get(f"/api/v1/report-exports/{exp_data['id']}/download").status_code == 403
+    assert report_client.get(f"/api/v1/projects/{proj_id}/report-templates").status_code == 403
+    assert outbound_calls == []
