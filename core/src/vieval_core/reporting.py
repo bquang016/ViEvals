@@ -32,6 +32,8 @@ VerdictSource = Literal[
     "qc_override_or_ai",
 ]
 TemplateBuilderMode = Literal[
+    "default_15",
+    "expanded_15_plus",
     "default_14",
     "expanded_14_plus",
     "default_13",
@@ -40,12 +42,18 @@ TemplateBuilderMode = Literal[
 ]
 
 XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-BUILTIN_DEFAULT_TEMPLATE_ID = "builtin:default_14_columns"
+BUILTIN_DEFAULT_15_TEMPLATE_ID = "builtin:default_15_columns"
+BUILTIN_DEFAULT_14_TEMPLATE_ID = "builtin:default_14_columns"
+BUILTIN_DEFAULT_TEMPLATE_ID = BUILTIN_DEFAULT_15_TEMPLATE_ID
 BUILTIN_DEFAULT_TEMPLATE_NAME = "Mặc định"
 BUILTIN_MENTOR_TEMPLATE_ID = "builtin:mentor_13_columns"
 BUILTIN_MENTOR_TEMPLATE_NAME = "Mặc định"
 BUILTIN_TEMPLATE_IDS: frozenset[str] = frozenset(
-    {BUILTIN_DEFAULT_TEMPLATE_ID, BUILTIN_MENTOR_TEMPLATE_ID}
+    {
+        BUILTIN_DEFAULT_15_TEMPLATE_ID,
+        BUILTIN_DEFAULT_14_TEMPLATE_ID,
+        BUILTIN_MENTOR_TEMPLATE_ID,
+    }
 )
 
 ALL_REPORT_STATUSES: tuple[str, ...] = (
@@ -61,6 +69,24 @@ ALL_REPORT_STATUSES: tuple[str, ...] = (
 )
 
 VALID_TRACE_STATUSES: frozenset[str] = frozenset({"collected", "imported_offline", "partial"})
+
+DEFAULT_15_HEADERS: tuple[str, ...] = (
+    "case_key",
+    "user_id",
+    "section_name",
+    "custom_precond",
+    "custom_nlp_sample",
+    "custom_nlp_expected_dialog",
+    "sheet_name",
+    "actual_chatbot_response",
+    "card_render_object",
+    "custom_actual_chatbot_suggestion",
+    "actual_tool_calls",
+    "trace_id",
+    "eval_final_status",
+    "eval_pic",
+    "eval_final_reason",
+)
 
 DEFAULT_14_HEADERS: tuple[str, ...] = (
     "user_id",
@@ -203,9 +229,16 @@ def compute_template_hash(config: ReportTemplateConfig) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def build_default_14_columns_preset() -> ReportTemplateConfig:
-    """Built-in Default 14-column preset (standard ViEvals report schema including tool calls)."""
+def build_default_15_columns_preset() -> ReportTemplateConfig:
+    """Built-in Default 15-column preset (case_key first, then user_id .. eval_final_reason)."""
     columns = [
+        ReportColumnSpec(
+            key="case_key",
+            header="case_key",
+            field_path="case.case_key",
+            formatter="text",
+            width_hint=18,
+        ),
         ReportColumnSpec(
             key="user_id",
             header="user_id",
@@ -218,7 +251,7 @@ def build_default_14_columns_preset() -> ReportTemplateConfig:
             header="section_name",
             field_path="case.section_name",
             formatter="text",
-            width_hint=20,
+            width_hint=22,
         ),
         ReportColumnSpec(
             key="custom_precond",
@@ -307,11 +340,26 @@ def build_default_14_columns_preset() -> ReportTemplateConfig:
     ]
     return ReportTemplateConfig(
         name=BUILTIN_DEFAULT_TEMPLATE_NAME,
-        description="14 cột mặc định (bao gồm actual_tool_calls).",
-        builder_mode="default_14",
+        description="15 cột mặc định (case_key .. eval_final_reason).",
+        builder_mode="default_15",
         row_granularity="turn",
         verdict_source="qc_override_or_ai",
         columns=columns,
+        filters=ReportFilterSpec(),
+    )
+
+
+def build_default_14_columns_preset() -> ReportTemplateConfig:
+    """Legacy 14-column preset kept for backward compatibility with saved references."""
+    base = build_default_15_columns_preset()
+    cols_14 = [c for c in base.columns if c.key != "case_key"]
+    return ReportTemplateConfig(
+        name=BUILTIN_DEFAULT_TEMPLATE_NAME,
+        description="14 cột (tương thích ngược).",
+        builder_mode="default_14",
+        row_granularity="turn",
+        verdict_source="qc_override_or_ai",
+        columns=cols_14,
         filters=ReportFilterSpec(),
     )
 

@@ -34,6 +34,8 @@ import {
 } from "./ui";
 
 export type BuilderMode =
+  | "default_15"
+  | "expanded_15_plus"
   | "default_14"
   | "expanded_14_plus"
   | "default_13"
@@ -145,9 +147,10 @@ interface ReportExportItem {
   created_at: string;
 }
 
-const BUILTIN_DEFAULT_TEMPLATE_ID = "builtin:default_14_columns";
+const BUILTIN_DEFAULT_TEMPLATE_ID = "builtin:default_15_columns";
 
-const DEFAULT_14_KEYS = new Set([
+const DEFAULT_15_KEYS = new Set([
+  "case_key",
   "user_id",
   "section_name",
   "custom_precond",
@@ -165,11 +168,11 @@ const DEFAULT_14_KEYS = new Set([
 ]);
 
 function isDefaultBuilderMode(mode: BuilderMode | undefined): boolean {
-  return mode === "default_14" || mode === "default_13";
+  return mode === "default_15" || mode === "default_14" || mode === "default_13";
 }
 
 function isExpandedBuilderMode(mode: BuilderMode | undefined): boolean {
-  return mode === "expanded_14_plus" || mode === "expanded_13_plus";
+  return mode === "expanded_15_plus" || mode === "expanded_14_plus" || mode === "expanded_13_plus";
 }
 
 function slugKey(path: string): string {
@@ -398,15 +401,15 @@ export function ReportTemplateModal({
         ...structuredClone(builtinDefaultConfig),
         verdict_source: draftConfig.verdict_source,
         row_granularity: draftConfig.row_granularity,
-        builder_mode: "default_14",
+        builder_mode: "default_15",
       });
       return;
     }
     if (isExpandedBuilderMode(mode) && builtinDefaultConfig) {
-      const existingExtra = draftConfig.columns.filter((c) => !DEFAULT_14_KEYS.has(c.key));
+      const existingExtra = draftConfig.columns.filter((c) => !DEFAULT_15_KEYS.has(c.key));
       setDraftConfig({
         ...draftConfig,
-        builder_mode: "expanded_14_plus",
+        builder_mode: "expanded_15_plus",
         columns: [...structuredClone(builtinDefaultConfig.columns), ...existingExtra],
       });
       setLeftSubTab("discover");
@@ -425,7 +428,7 @@ export function ReportTemplateModal({
     const existsIdx = draftConfig.columns.findIndex((c) => c.field_path === field.path);
     const nextCols = [...draftConfig.columns];
     if (existsIdx >= 0) {
-      if (isExpandedBuilderMode(draftConfig.builder_mode) && DEFAULT_14_KEYS.has(nextCols[existsIdx].key)) {
+      if (isExpandedBuilderMode(draftConfig.builder_mode) && DEFAULT_15_KEYS.has(nextCols[existsIdx].key)) {
         return;
       }
       nextCols.splice(existsIdx, 1);
@@ -440,7 +443,7 @@ export function ReportTemplateModal({
       });
     }
     const nextMode: BuilderMode = isDefaultBuilderMode(draftConfig.builder_mode)
-      ? "expanded_14_plus"
+      ? "expanded_15_plus"
       : draftConfig.builder_mode;
     setDraftConfig({ ...draftConfig, builder_mode: nextMode, columns: nextCols });
   };
@@ -452,7 +455,7 @@ export function ReportTemplateModal({
     setDraftConfig({
       ...draftConfig,
       builder_mode: isDefaultBuilderMode(draftConfig.builder_mode)
-        ? "expanded_14_plus"
+        ? "expanded_15_plus"
         : draftConfig.builder_mode,
       columns: [
         ...draftConfig.columns,
@@ -583,8 +586,8 @@ export function ReportTemplateModal({
               >
                 {(
                   [
-                    { id: "default_14", label: t.reportModeDefault13, isActive: isDefaultBuilderMode(draftConfig?.builder_mode) },
-                    { id: "expanded_14_plus", label: t.reportModeExpanded, isActive: isExpandedBuilderMode(draftConfig?.builder_mode) },
+                    { id: "default_15", label: t.reportModeDefault13, isActive: isDefaultBuilderMode(draftConfig?.builder_mode) },
+                    { id: "expanded_15_plus", label: t.reportModeExpanded, isActive: isExpandedBuilderMode(draftConfig?.builder_mode) },
                     { id: "custom", label: t.reportModeCustom, isActive: draftConfig?.builder_mode === "custom" },
                   ] as const
                 ).map((m) => (
@@ -760,7 +763,7 @@ export function ReportTemplateModal({
                         {draftConfig.columns.map((col, idx) => {
                           const isLockedDefault =
                             isExpandedBuilderMode(draftConfig.builder_mode) &&
-                            DEFAULT_14_KEYS.has(col.key);
+                            DEFAULT_15_KEYS.has(col.key);
                           return (
                             <div
                               key={`${col.key}-${idx}`}
@@ -892,7 +895,7 @@ export function ReportTemplateModal({
                     <Button
                       size="sm"
                       variant="ghost"
-                      onClick={() => handleSwitchMode("default_14")}
+                      onClick={() => handleSwitchMode("default_15")}
                     >
                       <UiIcon icon={RotateCcw} size="xs" />
                       {t.reportResetDefault}

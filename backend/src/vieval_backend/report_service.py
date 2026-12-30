@@ -29,6 +29,7 @@ from vieval_backend.models import (
     ReviewQueueItem,
     Run,
     RunBudgetLedger,
+    TargetVersion,
     TestCase,
     TestTurn,
     TraceExtractionProfile,
@@ -43,6 +44,8 @@ from vieval_backend.review_service import (
 from vieval_core.artifacts import LocalFilesystemArtifactStore
 from vieval_core.reporting import (
     AI_VERDICT_SOURCE_PREFIXES,
+    BUILTIN_DEFAULT_14_TEMPLATE_ID,
+    BUILTIN_DEFAULT_15_TEMPLATE_ID,
     BUILTIN_DEFAULT_TEMPLATE_ID,
     BUILTIN_DEFAULT_TEMPLATE_NAME,
     BUILTIN_MENTOR_TEMPLATE_ID,
@@ -53,6 +56,7 @@ from vieval_core.reporting import (
     ReportFilterSpec,
     ReportTemplateConfig,
     build_default_14_columns_preset,
+    build_default_15_columns_preset,
     build_mentor_13_columns_preset,
     compute_independent_agreement,
     compute_run_report_metrics,
@@ -62,8 +66,10 @@ from vieval_core.reporting import (
     extract_verified_tool_calls,
     format_multiturn_structured,
     format_multiturn_text,
+    is_path_secret_restricted,
     normalize_report_status,
     render_xlsx_bytes,
+    resolve_field_value,
     resolve_report_table,
     resolve_verdict_bundle,
 )
@@ -217,64 +223,156 @@ def _extract_structured_field(parsed: Any, keys: tuple[str, ...]) -> Any:
     return None
 
 
+def _resolve_configured_structured_path(
+    *,
+    path: str | None,
+    parsed_resp: Any,
+    trace_extracted: dict[str, Any],
+) -> tuple[Any, str]:
+    """Safely resolve a target/profile-configured JSONPath for card/suggestion (R26).
+
+    Never uses eval/exec, enforces secret restriction, and validates structured shape
+    (dict or list — never raw prose strings).
+    """
+    if not path or not isinstance(path, str) or not path.strip():
+        return None, "not_configured"
+    cleaned = path.strip()
+    if is_path_secret_restricted(cleaned):
+        return None, "secret_blocked"
+
+    # Try parsed response first, then trace_extracted (including full_trace)
+    ft_root = trace_extracted.get("full_trace") if isinstance(trace_extracted, dict) else None
+    for source_label, root_obj in (
+        ("response", parsed_resp),
+        ("trace", trace_extracted),
+        ("full_trace", ft_root),
+    ):
+        if not isinstance(root_obj, dict):
+            continue
+        val, found = resolve_field_value(root_obj, cleaned)
+        if not found or val is None:
+            continue
+        if isinstance(val, (dict, list)):
+            if len(val) == 0:
+                return None, "not_supplied"
+            return val, f"extracted_configured_{source_label}"
+        return None, "invalid_mapping_shape"
+    return None, "not_supplied"
+
+
 def _extract_card_and_suggestion(
     parsed_resp: Any,
     trace_extracted: dict[str, Any],
-) -> tuple[Any, Any]:
-    """Extract card_render_object & suggestion from parsed response or normalized trace."""
-    card_render = _extract_structured_field(
-        parsed_resp,
-        ("card_render_object", "cards", "card_render", "attachments", "ui_cards", "card_items"),
-    )
-    suggestion = _extract_structured_field(
-        parsed_resp,
-        (
-            "custom_actual_chatbot_suggestion",
-            "suggestions",
-            "suggested_replies",
-            "quick_replies",
-        ),
-    )
+    *,
+    trace_status: str | None = None,
+    configured_card_paths: list[str] | None = None,
+    configured_suggestion_paths: list[str] | None = None,
+) -> tuple[Any, str, Any, str]:
+    """Extract card_render_object & suggestion with explicit provenance diagnostics (R25-R26).
 
-    if isinstance(trace_extracted, dict):
-        if card_render is None:
+    Returns (card_value, card_status, suggestion_value, suggestion_status).
+    Never fabricates cards from tool JSON or suggestions from natural-language closing questions.
+    """
+    card_render: Any = None
+    card_status = "not_supplied"
+    suggestion: Any = None
+    suggestion_status = "not_supplied"
+
+    # 1. Target-scoped / TraceExtractionProfile-scoped configured paths (R26)
+    for cpath in configured_card_paths or []:
+        val, st = _resolve_configured_structured_path(
+            path=cpath, parsed_resp=parsed_resp, trace_extracted=trace_extracted
+        )
+        if val is not None:
+            card_render, card_status = val, st
+            break
+        if st in {"invalid_mapping_shape", "secret_blocked"}:
+            card_status = st
+
+    for spath in configured_suggestion_paths or []:
+        val, st = _resolve_configured_structured_path(
+            path=spath, parsed_resp=parsed_resp, trace_extracted=trace_extracted
+        )
+        if val is not None:
+            suggestion, suggestion_status = val, st
+            break
+        if st in {"invalid_mapping_shape", "secret_blocked"}:
+            suggestion_status = st
+
+    # 2. Standard structured fields in parsed response
+    if card_render is None and card_status == "not_supplied":
+        val = _extract_structured_field(
+            parsed_resp,
+            ("card_render_object", "cards", "card_render", "attachments", "ui_cards", "card_items"),
+        )
+        if isinstance(val, (dict, list)) and len(val) > 0:
+            card_render, card_status = val, "extracted_response"
+
+    if suggestion is None and suggestion_status == "not_supplied":
+        val = _extract_structured_field(
+            parsed_resp,
+            (
+                "custom_actual_chatbot_suggestion",
+                "suggestions",
+                "suggested_replies",
+                "quick_replies",
+            ),
+        )
+        if isinstance(val, (dict, list)) and len(val) > 0:
+            suggestion, suggestion_status = val, "extracted_response"
+
+    # 3. Normalized trace extracted fields (only when trace is verified)
+    is_verified_trace = str(trace_status or "").lower() in VALID_TRACE_STATUSES
+    if isinstance(trace_extracted, dict) and is_verified_trace:
+        if card_render is None and card_status == "not_supplied":
             for k in ("card_render_object", "card_items", "cards"):
                 val = trace_extracted.get(k)
-                if val not in (None, "", [], {}):
-                    card_render = val
+                if isinstance(val, (dict, list)) and len(val) > 0:
+                    card_render, card_status = val, "extracted_trace"
                     break
-        if suggestion is None:
+        if suggestion is None and suggestion_status == "not_supplied":
             for k in ("custom_actual_chatbot_suggestion", "suggestions", "suggested_replies"):
                 val = trace_extracted.get(k)
-                if val not in (None, "", [], {}):
-                    suggestion = val
+                if isinstance(val, (dict, list)) and len(val) > 0:
+                    suggestion, suggestion_status = val, "extracted_trace"
                     break
         selected = trace_extracted.get("selected_fields")
         if isinstance(selected, dict):
-            if card_render is None:
+            if card_render is None and card_status == "not_supplied":
                 for k in ("card_render_object", "card_items", "cards"):
                     entry = selected.get(k)
                     val = entry.get("value") if isinstance(entry, dict) else entry
-                    if val not in (None, "", [], {}):
-                        card_render = val
+                    if isinstance(val, (dict, list)) and len(val) > 0:
+                        card_render, card_status = val, "extracted_trace_selected"
                         break
-            if suggestion is None:
+            if suggestion is None and suggestion_status == "not_supplied":
                 for k in ("custom_actual_chatbot_suggestion", "suggestions"):
                     entry = selected.get(k)
                     val = entry.get("value") if isinstance(entry, dict) else entry
-                    if val not in (None, "", [], {}):
-                        suggestion = val
+                    if isinstance(val, (dict, list)) and len(val) > 0:
+                        suggestion, suggestion_status = val, "extracted_trace_selected"
                         break
-    return card_render, suggestion
+    elif not is_verified_trace:
+        if card_render is None and card_status == "not_supplied":
+            card_status = "missing_trace"
+        if suggestion is None and suggestion_status == "not_supplied":
+            suggestion_status = "missing_trace"
+
+    return card_render, card_status, suggestion, suggestion_status
 
 
 def _extract_case_identity(
     merged_meta: dict[str, Any],
     *,
     external_case_key: str,
-    case_category: str,
-) -> tuple[str, str, str]:
-    """Resolve (user_id, section_name, sheet_name) from persisted case/turn metadata."""
+    tc: TestCase | None,
+) -> tuple[str, str, str, str, str]:
+    """Resolve (user_id, section_name, sheet_name, business_category, section_provenance) (R21).
+
+    Distinguishes explicit business section/category from legacy importer sheet-name fallback
+    (where business_domain == source_sheet and original category was stored in TestCase.title).
+    Never duplicates worksheet name as section_name unless explicitly configured.
+    """
     input_meta = merged_meta.get("input_metadata")
     if not isinstance(input_meta, dict):
         input_meta = {}
@@ -288,14 +386,48 @@ def _extract_case_identity(
         or merged_meta.get("external_user_id")
         or external_case_key
     ).strip()
-    section_name = str(merged_meta.get("section_name") or case_category).strip()
+
     sheet_name = str(
         merged_meta.get("source_sheet")
         or merged_meta.get("sheet_name")
         or provenance.get("sheet_name")
         or ""
     ).strip()
-    return user_id, section_name, sheet_name
+
+    explicit_section = str(merged_meta.get("section_name") or "").strip()
+    explicit_category = str(merged_meta.get("category") or "").strip()
+    bd = str(tc.business_domain or "").strip() if tc else ""
+    tc_title = str(tc.title or "").strip() if tc else ""
+
+    # 1. Explicit user-configured section_name
+    if explicit_section and (
+        bool(merged_meta.get("section_name_explicit"))
+        or explicit_section != sheet_name
+    ):
+        section_name = explicit_section
+        section_prov = "explicit_section"
+    # 2. Explicit category metadata
+    elif explicit_category and explicit_category != sheet_name:
+        section_name = explicit_category
+        section_prov = "explicit_category"
+    # 3. Persisted business_domain distinct from worksheet name
+    elif bd and bd != sheet_name:
+        section_name = bd
+        section_prov = "business_domain"
+    # 4. Legacy importer fallback: business_domain == source_sheet, real category in tc.title
+    elif (
+        tc_title
+        and tc_title != sheet_name
+        and tc_title != external_case_key
+    ):
+        section_name = tc_title
+        section_prov = "legacy_sheet_fallback_to_case_category"
+    else:
+        section_name = ""
+        section_prov = "missing_only_sheet_fallback" if (bd and bd == sheet_name) else "missing"
+
+    business_category = (bd if (bd and bd != sheet_name) else None) or section_name or "general"
+    return user_id, section_name, sheet_name, business_category, section_prov
 
 
 def _extract_turn_precond(
@@ -466,8 +598,28 @@ def _build_run_row_context(
     ).scalars().all()
     trace_by_turn: dict[str, TurnTraceEvidence] = {tr.turn_execution_id: tr for tr in trace_rows}
 
-    # Discover configured trace extraction fields (so missing fields still appear with 0/n coverage)
+    # Discover configured trace extraction fields & target-scoped card/suggestion paths (R26)
     configured_trace_fields: list[str] = []
+    configured_card_paths: list[str] = []
+    configured_suggestion_paths: list[str] = []
+
+    if run.target_version_id:
+        tv = db.get(TargetVersion, run.target_version_id)
+        tv_cfg = _json_loads_safe(tv.config_json if tv else None, {})
+        if isinstance(tv_cfg, dict):
+            rm = tv_cfg.get("response_mapping")
+            if isinstance(rm, dict):
+                for ck in ("card_render_object_path", "card_path", "cards_path"):
+                    if isinstance(rm.get(ck), str) and rm[ck].strip():
+                        configured_card_paths.append(rm[ck].strip())
+                for sk in (
+                    "custom_actual_chatbot_suggestion_path",
+                    "suggestion_path",
+                    "suggestions_path",
+                ):
+                    if isinstance(rm.get(sk), str) and rm[sk].strip():
+                        configured_suggestion_paths.append(rm[sk].strip())
+
     profile_ids = {tr.extraction_profile_id for tr in trace_rows if tr.extraction_profile_id}
     if profile_ids:
         for prof in db.execute(
@@ -476,8 +628,21 @@ def _build_run_row_context(
             cfg = _json_loads_safe(prof.config_json, {})
             if isinstance(cfg, dict):
                 for fld in cfg.get("fields", []) or []:
-                    if isinstance(fld, dict) and fld.get("key"):
-                        configured_trace_fields.append(f"trace.extracted.{fld['key']}")
+                    if not isinstance(fld, dict):
+                        continue
+                    fkey = fld.get("key") or fld.get("field_key")
+                    if fkey:
+                        configured_trace_fields.append(f"trace.extracted.{fkey}")
+                    spath = fld.get("source_path")
+                    fcat = str(fld.get("category") or "").lower()
+                    if isinstance(spath, str) and spath.strip() and fld.get("enabled", True):
+                        if fcat == "cards" or fkey in ("card_render_object", "card_items"):
+                            configured_card_paths.append(spath.strip())
+                        elif fcat == "suggestions" or fkey in (
+                            "custom_actual_chatbot_suggestion",
+                            "suggestions",
+                        ):
+                            configured_suggestion_paths.append(spath.strip())
                 for fld in cfg.get("custom_jsonpaths", []) or []:
                     if isinstance(fld, dict) and fld.get("key"):
                         configured_trace_fields.append(f"trace.extracted.{fld['key']}")
@@ -691,7 +856,13 @@ def _build_run_row_context(
         if not isinstance(trace_extracted, dict):
             trace_extracted = {}
 
-        card_render, suggestion = _extract_card_and_suggestion(parsed_resp, trace_extracted)
+        card_render, card_status, suggestion, suggestion_status = _extract_card_and_suggestion(
+            parsed_resp,
+            trace_extracted,
+            trace_status=trace_status,
+            configured_card_paths=configured_card_paths,
+            configured_suggestion_paths=configured_suggestion_paths,
+        )
         actual_tool_calls, tool_calls_status = extract_verified_tool_calls(
             trace_extracted,
             trace_status=trace_status,
@@ -722,7 +893,9 @@ def _build_run_row_context(
             "is_truncated_preview": is_truncated_preview,
             "parsed_resp": parsed_resp,
             "card_render": card_render,
+            "card_status": card_status,
             "suggestion": suggestion,
+            "suggestion_status": suggestion_status,
             "canonical_trace_id": canonical_trace_id,
             "trace_status": trace_status,
             "trace_provenance": tr.provenance if tr else "none",
@@ -740,10 +913,6 @@ def _build_run_row_context(
         if not isinstance(tc_vars, dict):
             tc_vars = {}
 
-        case_category = (
-            (tc.business_domain if tc and tc.business_domain else None)
-            or str(tc_vars.get("section_name") or tc_vars.get("category") or "general")
-        )
         is_blind = ce.id in pending_blind_case_ids
         hr = latest_human_by_case.get(ce.id)
         case_eval_summary = _summarize_eval_list(eval_by_case.get(ce.id, []))
@@ -889,10 +1058,10 @@ def _build_run_row_context(
                 for k, v in p["merged_meta"].items():
                     if k not in case_merged_meta:
                         case_merged_meta[k] = v
-            user_id, section_name, sheet_name = _extract_case_identity(
+            user_id, section_name, sheet_name, eff_category, section_prov = _extract_case_identity(
                 case_merged_meta,
                 external_case_key=ce.external_case_key,
-                case_category=case_category,
+                tc=tc,
             )
 
             aligned_input = format_multiturn_text(
@@ -923,6 +1092,20 @@ def _build_run_row_context(
                 [(p["te"].turn_index, p["actual_tool_calls"]) for p in turn_payloads],
                 preserve_empty_lists=True,
             )
+            case_card_status = (
+                next(
+                    (p["card_status"] for p in turn_payloads if p["card_render"] is not None),
+                    None,
+                )
+                or (turn_payloads[-1]["card_status"] if turn_payloads else "not_supplied")
+            )
+            case_suggestion_status = (
+                next(
+                    (p["suggestion_status"] for p in turn_payloads if p["suggestion"] is not None),
+                    None,
+                )
+                or (turn_payloads[-1]["suggestion_status"] if turn_payloads else "not_supplied")
+            )
 
             case_trace_status = "not_configured"
             if turn_payloads:
@@ -944,11 +1127,15 @@ def _build_run_row_context(
                 },
                 "case": {
                     "id": ce.id,
+                    "case_execution_id": ce.id,
+                    "case_id": ce.test_case_id,
+                    "case_key": ce.external_case_key,
                     "external_case_key": ce.external_case_key,
                     "conversation_key": ce.conversation_key,
                     "title": tc.title if tc else ce.external_case_key,
-                    "category": case_category,
+                    "category": eff_category,
                     "section_name": section_name,
+                    "section_provenance": section_prov,
                     "sheet_name": sheet_name,
                     "user_id": user_id,
                     "precond": aligned_precond,
@@ -960,7 +1147,7 @@ def _build_run_row_context(
                 },
                 "turn": {
                     "id": last_turn.id if last_turn else "",
-                    "turn_index": len(case_turns),
+                    "turn_index": [t.turn_index for t in case_turns],
                     "status": ce.status,
                     "input_text": aligned_input,
                     "expected_behavior": aligned_expected,
@@ -990,7 +1177,9 @@ def _build_run_row_context(
                         p["is_truncated_preview"] for p in turn_payloads
                     ),
                     "card_render_object": aligned_card,
+                    "card_render_status": case_card_status,
                     "suggestion": aligned_suggestion,
+                    "suggestion_status": case_suggestion_status,
                     "raw_json": format_multiturn_structured(
                         [
                             (
@@ -1041,10 +1230,10 @@ def _build_run_row_context(
         for te in case_turns:
             p = _extract_turn_payload(te, tc_vars)
             merged_meta = p["merged_meta"]
-            user_id, section_name, sheet_name = _extract_case_identity(
+            user_id, section_name, sheet_name, eff_category, section_prov = _extract_case_identity(
                 merged_meta,
                 external_case_key=ce.external_case_key,
-                case_category=case_category,
+                tc=tc,
             )
 
             turn_eval_summary = _summarize_eval_list(eval_by_turn.get(te.id, []))
@@ -1079,11 +1268,15 @@ def _build_run_row_context(
                 },
                 "case": {
                     "id": ce.id,
+                    "case_execution_id": ce.id,
+                    "case_id": ce.test_case_id,
+                    "case_key": ce.external_case_key,
                     "external_case_key": ce.external_case_key,
                     "conversation_key": ce.conversation_key,
                     "title": tc.title if tc else ce.external_case_key,
-                    "category": case_category,
+                    "category": eff_category,
                     "section_name": section_name,
+                    "section_provenance": section_prov,
                     "sheet_name": sheet_name,
                     "user_id": user_id,
                     "precond": p["precond"],
@@ -1118,7 +1311,9 @@ def _build_run_row_context(
                     "extraction_status": p["resp_extract_status"],
                     "is_truncated_preview": p["is_truncated_preview"],
                     "card_render_object": p["card_render"],
+                    "card_render_status": p["card_status"],
                     "suggestion": p["suggestion"],
+                    "suggestion_status": p["suggestion_status"],
                     "raw_json": (
                         p["parsed_resp"]
                         if isinstance(p["parsed_resp"], (dict, list))
@@ -1317,7 +1512,11 @@ def get_run_report_rows(
                 "external_case_key": doc["case"]["external_case_key"],
                 "title": doc["case"]["title"],
                 "category": doc["case"]["category"],
-                "turn_index": doc["turn"]["turn_index"],
+                "turn_index": (
+                    len(doc["turn"]["turn_index"])
+                    if isinstance(doc["turn"]["turn_index"], list)
+                    else int(doc["turn"]["turn_index"] or 0)
+                ),
                 "input_text": doc["turn"]["input_text"],
                 "expected_behavior": doc["turn"]["expected_behavior"],
                 "response_preview": (
@@ -1454,6 +1653,10 @@ def _resolve_template_config(
         preset = build_mentor_13_columns_preset()
         return preset, None, BUILTIN_MENTOR_TEMPLATE_NAME
 
+    if template_id == BUILTIN_DEFAULT_14_TEMPLATE_ID:
+        preset = build_default_14_columns_preset()
+        return preset, None, BUILTIN_DEFAULT_TEMPLATE_NAME
+
     if template_id and template_id not in BUILTIN_TEMPLATE_IDS:
         row = db.get(ReportTemplate, template_id)
         if row is None or row.project_id != project_id or row.is_archived:
@@ -1465,7 +1668,7 @@ def _resolve_template_config(
         parsed = ReportTemplateConfig.model_validate(_json_loads_safe(row.config_json, {}))
         return parsed, row.id, row.name
 
-    preset = build_default_14_columns_preset()
+    preset = build_default_15_columns_preset()
     return preset, None, BUILTIN_DEFAULT_TEMPLATE_NAME
 
 
@@ -1681,10 +1884,10 @@ def list_project_report_templates(
     ).scalars().all()
 
     has_custom_default = any(t.is_default for t in saved)
-    preset = build_default_14_columns_preset()
+    preset = build_default_15_columns_preset()
     items: list[dict[str, Any]] = [
         {
-            "id": BUILTIN_DEFAULT_TEMPLATE_ID,
+            "id": BUILTIN_DEFAULT_15_TEMPLATE_ID,
             "project_id": project_id,
             "name": BUILTIN_DEFAULT_TEMPLATE_NAME,
             "description": preset.description,
@@ -1872,7 +2075,11 @@ def clone_report_template(
     user: User,
     new_name: str | None = None,
 ) -> ReportTemplate:
-    if template_id == BUILTIN_DEFAULT_TEMPLATE_ID:
+    if template_id == BUILTIN_DEFAULT_15_TEMPLATE_ID:
+        src_cfg = build_default_15_columns_preset()
+        src_name = BUILTIN_DEFAULT_TEMPLATE_NAME
+        src_desc = src_cfg.description
+    elif template_id == BUILTIN_DEFAULT_14_TEMPLATE_ID:
         src_cfg = build_default_14_columns_preset()
         src_name = BUILTIN_DEFAULT_TEMPLATE_NAME
         src_desc = src_cfg.description
@@ -2140,10 +2347,16 @@ def _build_independent_queue_row_context(
         }
 
     # Sort deterministically by queue selection_order, then turn_index
+    def _turn_sort_key(d: dict[str, Any]) -> int:
+        ti = (d.get("turn") or {}).get("turn_index")
+        if isinstance(ti, list):
+            return int(ti[0]) if ti else 0
+        return int(ti or 0)
+
     row_docs.sort(
         key=lambda d: (
             int((d.get("independent") or {}).get("selection_order") or 0),
-            int((d.get("turn") or {}).get("turn_index") or 0),
+            _turn_sort_key(d),
         )
     )
 

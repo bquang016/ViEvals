@@ -11,14 +11,18 @@ import pytest
 from openpyxl.utils import get_column_letter
 
 from vieval_core.reporting import (
+    BUILTIN_DEFAULT_14_TEMPLATE_ID,
+    BUILTIN_DEFAULT_15_TEMPLATE_ID,
     BUILTIN_DEFAULT_TEMPLATE_ID,
     BUILTIN_DEFAULT_TEMPLATE_NAME,
     DEFAULT_14_HEADERS,
+    DEFAULT_15_HEADERS,
     MENTOR_13_HEADERS,
     OVERFLOW_SHEET_NAME,
     ReportColumnSpec,
     ReportTemplateConfig,
     build_default_14_columns_preset,
+    build_default_15_columns_preset,
     build_mentor_13_columns_preset,
     compute_run_report_metrics,
     discover_report_fields,
@@ -563,15 +567,25 @@ def test_scale_streaming_xlsx_100_and_1000_rows(row_count: int) -> None:
 
 
 def test_default_14_columns_preset_includes_actual_tool_calls() -> None:
-    preset = build_default_14_columns_preset()
-    assert BUILTIN_DEFAULT_TEMPLATE_ID == "builtin:default_14_columns"
+    preset15 = build_default_15_columns_preset()
+    assert BUILTIN_DEFAULT_TEMPLATE_ID == BUILTIN_DEFAULT_15_TEMPLATE_ID
+    assert BUILTIN_DEFAULT_15_TEMPLATE_ID == "builtin:default_15_columns"
     assert BUILTIN_DEFAULT_TEMPLATE_NAME == "Mặc định"
-    assert preset.name == "Mặc định"
-    assert preset.builder_mode == "default_14"
-    assert len(preset.columns) == 14
-    assert [c.header for c in preset.columns] == list(DEFAULT_14_HEADERS)
-    assert preset.columns[9].key == "actual_tool_calls"
-    assert preset.columns[9].field_path == "trace.actual_tool_calls"
+    assert preset15.name == "Mặc định"
+    assert preset15.builder_mode == "default_15"
+    assert len(preset15.columns) == 15
+    assert [c.header for c in preset15.columns] == list(DEFAULT_15_HEADERS)
+    assert preset15.columns[0].key == "case_key"
+    assert preset15.columns[0].field_path == "case.case_key"
+    assert preset15.columns[10].key == "actual_tool_calls"
+
+    preset14 = build_default_14_columns_preset()
+    assert BUILTIN_DEFAULT_14_TEMPLATE_ID == "builtin:default_14_columns"
+    assert preset14.builder_mode == "default_14"
+    assert len(preset14.columns) == 14
+    assert [c.header for c in preset14.columns] == list(DEFAULT_14_HEADERS)
+    assert preset14.columns[9].key == "actual_tool_calls"
+    assert preset14.columns[9].field_path == "trace.actual_tool_calls"
 
 
 def test_extract_canonical_response_text_langflow_rest_and_unextractable() -> None:

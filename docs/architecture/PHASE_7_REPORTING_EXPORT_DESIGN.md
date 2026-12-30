@@ -399,3 +399,22 @@ Sau vòng kiểm thử thủ công UAT của `VIEVALS-P07.3-REVIEW-DECOUPLING` (
 5. **Nhất quán nguồn kết luận (`eval_final_status` / `eval_pic` / `eval_final_reason`):**
    - Loại trừ `__case_aggregate__` và `__turn_aggregate__` khỏi tập rule deterministic; `rule_only` trả `NOT_EVALUATED` trung thực nếu run không có rule deterministic.
    - `hybrid_ai` / `qc_override_or_ai` / `llm_judge` luôn ưu tiên lý do nghiệp vụ thực tế của QC hoặc LLM Judge / Rule (theo từng `[Turn N]` ở mức Case khi cần) thay vì câu tổng hợp kỹ thuật chung chung.
+
+---
+
+## 10. Chuẩn hóa Định danh Ca kiểm thử, Nhóm Nghiệp vụ & Mapping Trường Cấu trúc (Phase 7.3 — R21–R27)
+
+1. **Tách biệt `section_name` (nhóm nghiệp vụ) khỏi `sheet_name` (tên worksheet) — R21:**
+   - Khi workbook được import ở phiên bản trước, cột `category` được lưu vào `TestCase.title` trong khi `TestCase.business_domain` bị gán bằng tên worksheet (`"Test data"`).
+   - `_extract_case_identity` phân biệt rõ nguồn theo provenance: ưu tiên `section_name` do người dùng cấu hình rõ ràng (`explicit_section`) → `category` (`explicit_category`) → `business_domain` khác tên sheet (`business_domain`) → fallback sang `TestCase.title` khi `business_domain == source_sheet` (`legacy_sheet_fallback_to_case_category`). Trên run FoodGo 40/52 thực tế, 7 nhóm nghiệp vụ khớp chính xác `normal_business` (10/10), `multi_turn` (8/17), `tool_calling` (6/6), `invalid_input` (5/5), `guardrail_injection` (5/5), `out_of_scope` (3/3), `session_reset` (3/6), đồng thời `sheet_name` giữ nguyên `"Test data"`.
+
+2. **Mẫu Mặc định 15 cột (`builtin:default_15_columns`, tên `"Mặc định"`) — R22:**
+   - Đặt **`case_key`** (`case.case_key`, mã nghiệp vụ gốc như `FG-MT-01`) ở cột đầu tiên, theo sau là 14 cột chuẩn (`user_id` … `eval_final_reason`).
+   - Giữ tương thích ngược hoàn toàn cho `builtin:default_14_columns`, `builtin:mentor_13_columns`, mọi template đã lưu và mọi `ReportExport` bất biến trước đó.
+
+3. **Trường định danh an toàn trong Dynamic Discovery — R23:**
+   - Cung cấp rõ ràng và không trùng lặp: `case.case_key` (mã nghiệp vụ), `case.case_id` (UUID `TestCase`), `case.case_execution_id` (UUID `CaseExecution`), `case.conversation_key`, và `turn.turn_index` (`int` ở mức Turn; mảng có thứ tự `[1, 2, ...]` ở mức Case).
+
+4. **Mapping có cấu hình theo Target/Trace Profile cho `card_render_object` & `custom_actual_chatbot_suggestion` — R25–R27:**
+   - Đọc đường dẫn an toàn (`resolve_field_value`, không `eval`/`exec`, chặn khoá bí mật, kiểm tra cấu trúc `dict`/`list`) từ `TargetVersion.config_json.response_mapping` (`card_render_object_path` / `suggestion_path`) và `TraceExtractionProfile.fields` (`category` = `cards`/`suggestions`), kèm trạng thái chẩn đoán (`extracted_configured_*`, `extracted_response`, `extracted_trace`, `not_supplied`, `missing_trace`, `invalid_mapping_shape`, `secret_blocked`).
+   - Trên FoodGo 40/52 thực tế đã xác minh `agent_result.data` chỉ có `['reply', 'session_id', 'trace', 'user_id']` và `content_blocks` rỗng nên 2 cột giữ trống trung thực với trạng thái `not_supplied`, tuyệt đối không bịa từ tool JSON hay câu hỏi gợi mở cuối câu trả lời.

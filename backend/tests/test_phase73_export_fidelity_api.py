@@ -33,6 +33,8 @@ from vieval_backend.models import (
     HumanReview,
     Project,
     Run,
+    Target,
+    TargetVersion,
     TestCase,
     TestTurn,
     TurnExecution,
@@ -40,9 +42,12 @@ from vieval_backend.models import (
 )
 from vieval_core.artifacts import LocalFilesystemArtifactStore
 from vieval_core.reporting import (
+    BUILTIN_DEFAULT_14_TEMPLATE_ID,
+    BUILTIN_DEFAULT_15_TEMPLATE_ID,
     BUILTIN_DEFAULT_TEMPLATE_ID,
     BUILTIN_DEFAULT_TEMPLATE_NAME,
     DEFAULT_14_HEADERS,
+    DEFAULT_15_HEADERS,
     MENTOR_13_HEADERS,
 )
 
@@ -484,25 +489,33 @@ def test_default_14_col_turn_and_case_fidelity_end_to_end(client: TestClient) ->
         project_id = project.id
         run_id = run.id
 
-    # 1. Template list returns builtin:default_14_columns named "Mặc định"
+    # 1. Template list returns builtin:default_15_columns named "Mặc định"
     tpl_resp = client.get(f"/api/v1/projects/{project_id}/report-templates")
     assert tpl_resp.status_code == 200
     items = tpl_resp.json()["items"]
-    assert items[0]["id"] == BUILTIN_DEFAULT_TEMPLATE_ID
+    assert items[0]["id"] == BUILTIN_DEFAULT_15_TEMPLATE_ID == BUILTIN_DEFAULT_TEMPLATE_ID
     assert items[0]["name"] == BUILTIN_DEFAULT_TEMPLATE_NAME
-    assert len(items[0]["config"]["columns"]) == 14
-    assert [c["header"] for c in items[0]["config"]["columns"]] == list(DEFAULT_14_HEADERS)
+    assert len(items[0]["config"]["columns"]) == 15
+    assert [c["header"] for c in items[0]["config"]["columns"]] == list(DEFAULT_15_HEADERS)
 
-    # 2. Legacy builtin:mentor_13_columns remains backward-compatible
-    leg_prev = client.post(
+    # 2. Legacy builtin:mentor_13_columns and builtin:default_14_columns remain backward-compatible
+    leg13_prev = client.post(
         f"/api/v1/runs/{run_id}/report/preview",
         json={"template_id": "builtin:mentor_13_columns"},
         headers=headers,
     )
-    assert leg_prev.status_code == 200
-    assert leg_prev.json()["headers"] == list(MENTOR_13_HEADERS)
+    assert leg13_prev.status_code == 200
+    assert leg13_prev.json()["headers"] == list(MENTOR_13_HEADERS)
 
-    # 3. Default 14-column Turn grain preview & export
+    leg14_prev = client.post(
+        f"/api/v1/runs/{run_id}/report/preview",
+        json={"template_id": BUILTIN_DEFAULT_14_TEMPLATE_ID},
+        headers=headers,
+    )
+    assert leg14_prev.status_code == 200
+    assert leg14_prev.json()["headers"] == list(DEFAULT_14_HEADERS)
+
+    # 3. Default 15-column Turn grain preview & export
     turn_prev = client.post(
         f"/api/v1/runs/{run_id}/report/preview",
         json={"template_id": BUILTIN_DEFAULT_TEMPLATE_ID},
@@ -510,7 +523,7 @@ def test_default_14_col_turn_and_case_fidelity_end_to_end(client: TestClient) ->
     )
     assert turn_prev.status_code == 200
     tp = turn_prev.json()
-    assert tp["headers"] == list(DEFAULT_14_HEADERS)
+    assert tp["headers"] == list(DEFAULT_15_HEADERS)
     assert tp["total_matching_rows"] == 4
     rows = [dict(zip(tp["headers"], r, strict=True)) for r in tp["rows"]]
     u1_rows = [r for r in rows if r["user_id"] == "u1"]
@@ -520,6 +533,7 @@ def test_default_14_col_turn_and_case_fidelity_end_to_end(client: TestClient) ->
 
     # Turn 1 of FG-MT-01
     row0 = u1_rows[0]
+    assert row0["case_key"] == "FG-MT-01"
     assert row0["user_id"] == "u1"
     assert row0["sheet_name"] == "Test data"
     assert row0["custom_precond"] == "USER_U1_HN"
@@ -613,14 +627,14 @@ def test_default_14_col_turn_and_case_fidelity_end_to_end(client: TestClient) ->
     )
     assert exp_resp.status_code == 201
     exp_id = exp_resp.json()["id"]
-    assert exp_resp.json()["column_count"] == 14
+    assert exp_resp.json()["column_count"] == 15
     assert exp_resp.json()["row_count"] == 2
 
     dl_resp = client.get(f"/api/v1/report-exports/{exp_id}/download")
     assert dl_resp.status_code == 200
     wb = openpyxl.load_workbook(io.BytesIO(dl_resp.content))
     ws = wb["Report"]
-    assert [ws.cell(1, c).value for c in range(1, 15)] == list(DEFAULT_14_HEADERS)
+    assert [ws.cell(1, c).value for c in range(1, 16)] == list(DEFAULT_15_HEADERS)
     wb.close()
 
 
@@ -860,3 +874,271 @@ def test_b01_combine_verdicts_order_independent_permutations() -> None:
         _combine_verdicts(["N/A", "NOT_EVALUATED"], require_all_evaluated=True)
         == "NOT_EVALUATED"
     )
+
+
+def test_r21_to_r27_section_category_identity_and_target_card_mapping(
+    client: TestClient,
+) -> None:
+    """Verify R21-R27: business section_name vs sheet_name, identity discovery, target mapping."""
+    user_id, headers = _login_admin(client)
+    sf = client.app.state.session_factory  # type: ignore[attr-defined]
+    artifact_store = LocalFilesystemArtifactStore(
+        client.app.state.artifact_store.root_dir,  # type: ignore[attr-defined]
+        max_bytes=10 * 1024 * 1024,
+    )
+    client.app.state.artifact_store = artifact_store  # type: ignore[attr-defined]
+
+    with sf() as db:
+        proj = Project(
+            name="R21-R27 Mapping",
+            slug="r21-r27-mapping",
+            description="",
+            owner_id=user_id,
+        )
+        db.add(proj)
+        db.flush()
+
+        tgt = Target(
+            project_id=proj.id,
+            name="Structured Bot",
+            adapter_type="rest",
+            created_by=user_id,
+        )
+        db.add(tgt)
+        db.flush()
+
+        tv = TargetVersion(
+            target_id=tgt.id,
+            version_number=1,
+            config_json=json.dumps(
+                {
+                    "endpoint_url": "http://mock.local/chat",
+                    "response_mapping": {
+                        "card_render_object_path": "$.ui.cards",
+                        "suggestion_path": "$.ui.quick_replies",
+                    },
+                }
+            ),
+            config_hash="b" * 64,
+            capabilities_json="{}",
+            created_by=user_id,
+        )
+        db.add(tv)
+        db.flush()
+
+        ds = Dataset(project_id=proj.id, name="DS R21", description="", created_by=user_id)
+        db.add(ds)
+        db.flush()
+        dv = DatasetVersion(
+            dataset_id=ds.id,
+            version_number=1,
+            status="published",
+            is_immutable=True,
+            created_by=user_id,
+        )
+        db.add(dv)
+        db.flush()
+
+        # Case 1: Legacy sheet-name fallback (business_domain == source_sheet == "Test data",
+        # real category in title == "multi_turn") with 2 turns (turn 1 has cards, turn 2 has none)
+        tc1 = TestCase(
+            dataset_version_id=dv.id,
+            external_case_key="FG-MT-01",
+            title="multi_turn",
+            business_domain="Test data",
+            variables_json=json.dumps(
+                {
+                    "source_sheet": "Test data",
+                    "input_metadata": {"user_id": "u1"},
+                }
+            ),
+            case_expected_json="{}",
+        )
+        # Case 2: Explicit section_name configured by user (must be honored)
+        tc2 = TestCase(
+            dataset_version_id=dv.id,
+            external_case_key="FG-EXP-01",
+            title="normal_business",
+            business_domain="Test data",
+            variables_json=json.dumps(
+                {
+                    "source_sheet": "Test data",
+                    "section_name": "Custom Checkout Flow",
+                    "input_metadata": {"user_id": "u2"},
+                }
+            ),
+            case_expected_json="{}",
+        )
+        db.add_all([tc1, tc2])
+        db.flush()
+
+        tt1_1 = TestTurn(test_case_id=tc1.id, turn_index=1, input_payload_json='{"text":"T1"}')
+        tt1_2 = TestTurn(test_case_id=tc1.id, turn_index=2, input_payload_json='{"text":"T2"}')
+        tt2_1 = TestTurn(test_case_id=tc2.id, turn_index=1, input_payload_json='{"text":"T3"}')
+        db.add_all([tt1_1, tt1_2, tt2_1])
+        db.flush()
+
+        run = Run(
+            project_id=proj.id,
+            dataset_version_id=dv.id,
+            target_version_id=tv.id,
+            name="R21-R27 Run",
+            run_mode="live",
+            status="completed",
+            config_snapshot_json="{}",
+            snapshot_hash="snap_r21",
+            total_cases=2,
+            total_turns=3,
+            completed_turns=3,
+            created_by=user_id,
+        )
+        db.add(run)
+        db.flush()
+
+        ce1 = CaseExecution(
+            run_id=run.id,
+            test_case_id=tc1.id,
+            external_case_key="FG-MT-01",
+            conversation_key="conv_mt_01",
+            session_id="sess_r21_1",
+            status="completed",
+        )
+        ce2 = CaseExecution(
+            run_id=run.id,
+            test_case_id=tc2.id,
+            external_case_key="FG-EXP-01",
+            conversation_key="conv_exp_01",
+            session_id="sess_r21_2",
+            status="completed",
+        )
+        db.add_all([ce1, ce2])
+        db.flush()
+
+        # Turn 1: explicit nested structured ui.cards & ui.quick_replies (positive fixture)
+        art1 = _write_raw_response_artifact(
+            db,
+            artifact_store,
+            project_id=proj.id,
+            run_id=run.id,
+            user_id=user_id,
+            raw_text=json.dumps(
+                {
+                    "reply": "Gợi ý Quán Sen cho bạn.",
+                    "ui": {
+                        "cards": [{"id": "r01", "name": "Quán Sen"}],
+                        "quick_replies": ["Xem thực đơn", "Đặt xe"],
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        )
+        # Turn 2: no cards/suggestions (negative fixture — must stay null, NOT fabricated)
+        art2 = _write_raw_response_artifact(
+            db,
+            artifact_store,
+            project_id=proj.id,
+            run_id=run.id,
+            user_id=user_id,
+            raw_text=json.dumps(
+                {"reply": "Bạn có muốn đặt món này không?"},
+                ensure_ascii=False,
+            ),
+        )
+        # Turn 3: invalid prose string at ui.cards (must NOT be accepted as valid card object)
+        art3 = _write_raw_response_artifact(
+            db,
+            artifact_store,
+            project_id=proj.id,
+            run_id=run.id,
+            user_id=user_id,
+            raw_text=json.dumps(
+                {"reply": "Đã xác nhận.", "ui": {"cards": "not-a-structured-object"}},
+                ensure_ascii=False,
+            ),
+        )
+
+        te1_1 = TurnExecution(
+            run_id=run.id, case_execution_id=ce1.id, test_turn_id=tt1_1.id, turn_index=1,
+            status="completed", idempotency_key="r21-1", request_fingerprint="r21-1",
+            raw_response_artifact_id=art1, response_preview="Gợi ý Quán Sen cho bạn.",
+            trace_status="collected",
+        )
+        te1_2 = TurnExecution(
+            run_id=run.id, case_execution_id=ce1.id, test_turn_id=tt1_2.id, turn_index=2,
+            status="completed", idempotency_key="r21-2", request_fingerprint="r21-2",
+            raw_response_artifact_id=art2, response_preview="Bạn có muốn đặt món này không?",
+            trace_status="collected",
+        )
+        te2_1 = TurnExecution(
+            run_id=run.id, case_execution_id=ce2.id, test_turn_id=tt2_1.id, turn_index=1,
+            status="completed", idempotency_key="r21-3", request_fingerprint="r21-3",
+            raw_response_artifact_id=art3, response_preview="Đã xác nhận.",
+            trace_status="collected",
+        )
+        db.add_all([te1_1, te1_2, te2_1])
+        db.commit()
+        run_id = run.id
+        proj_id = proj.id
+
+    # 1. Dynamic discovery exposes safe identity fields on Case grain
+    disc = client.get(f"/api/v1/runs/{run_id}/report/discover-fields?row_granularity=case")
+    assert disc.status_code == 200
+    disc_paths = {f["path"] for f in disc.json()["fields"]}
+    for expected_path in (
+        "case.case_key",
+        "case.case_id",
+        "case.case_execution_id",
+        "case.conversation_key",
+        "turn.turn_index",
+    ):
+        assert expected_path in disc_paths
+
+    # 2. Preview Case grain with default 15 columns + turn_index
+    tpl = client.get(f"/api/v1/projects/{proj_id}/report-templates").json()["items"][0]["config"]
+    case_cfg = {
+        **tpl,
+        "row_granularity": "case",
+        "columns": [
+            *tpl["columns"],
+            {"key": "turn_index", "header": "turn_index", "field_path": "turn.turn_index"},
+            {
+                "key": "card_status",
+                "header": "card_status",
+                "field_path": "response.card_render_status",
+            },
+        ],
+    }
+    prev = client.post(
+        f"/api/v1/runs/{run_id}/report/preview",
+        json={"template_id": BUILTIN_DEFAULT_15_TEMPLATE_ID, "template_config": case_cfg},
+        headers=headers,
+    )
+    assert prev.status_code == 200
+    pdata = prev.json()
+    by_key = {
+        dict(zip(pdata["headers"], r, strict=True))["case_key"]: dict(
+            zip(pdata["headers"], r, strict=True)
+        )
+        for r in pdata["rows"]
+    }
+
+    # Case 1: legacy sheet fallback resolved to "multi_turn", sheet_name stays "Test data"
+    mt = by_key["FG-MT-01"]
+    assert mt["section_name"] == "multi_turn"
+    assert mt["sheet_name"] == "Test data"
+    assert json.loads(mt["turn_index"]) == [1, 2]
+    assert json.loads(mt["card_render_object"]) == [
+        {"turn_index": 1, "value": [{"id": "r01", "name": "Quán Sen"}]},
+        {"turn_index": 2, "value": None},
+    ]
+    assert json.loads(mt["custom_actual_chatbot_suggestion"]) == [
+        {"turn_index": 1, "value": ["Xem thực đơn", "Đặt xe"]},
+        {"turn_index": 2, "value": None},
+    ]
+
+    # Case 2: explicit section_name honored; malformed prose card rejected with explicit diagnostic
+    exp = by_key["FG-EXP-01"]
+    assert exp["section_name"] == "Custom Checkout Flow"
+    assert exp["sheet_name"] == "Test data"
+    assert exp["card_render_object"] == ""
+    assert exp["card_status"] == "invalid_mapping_shape"
