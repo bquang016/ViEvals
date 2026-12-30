@@ -1,0 +1,354 @@
+"""Phase 7 core reporting engine, dynamic field discovery & Excel export tests (P7-AC02..09)."""
+
+from __future__ import annotations
+
+import io
+import time
+
+import openpyxl
+import pytest
+
+from vieval_core.reporting import (
+    MENTOR_13_HEADERS,
+    ReportColumnSpec,
+    ReportTemplateConfig,
+    build_mentor_13_columns_preset,
+    compute_run_report_metrics,
+    discover_report_fields,
+    format_cell_value,
+    nearest_rank_percentile,
+    normalize_report_status,
+    render_xlsx_bytes,
+    resolve_report_table,
+    resolve_verdict_bundle,
+    sanitize_excel_formula,
+)
+
+
+def _make_sample_doc(
+    *,
+    case_key: str = "CASE-001",
+    turn_index: int = 1,
+    category: str = "DatMon",
+    status: str = "PASS",
+    pic: str = "Hybrid AI",
+    reason: str = "Dung yeu cau",
+    trace_id: str | None = "tr-ext-001",
+    trace_status: str = "collected",
+    latency_ms: float | None = 120.0,
+    cost_usd: float | None = 0.0,
+    cost_classification: str = "synthetic_zero",
+    tokens_total: int | None = 150,
+    extra_trace: dict | None = None,
+    is_blind: bool = False,
+) -> dict:
+    return {
+        "run": {"id": "run-1", "name": "FoodGo Run 1", "status": "completed"},
+        "case": {
+            "id": f"ce-{case_key}",
+            "external_case_key": case_key,
+            "title": f"Case {case_key}",
+            "category": category,
+            "section_name": category,
+            "sheet_name": "OJT_Sheet_1",
+            "user_id": f"u_{case_key}",
+            "precond": "Nguoi dung da dang nhap",
+            "metadata": {
+                "user_id": f"u_{case_key}",
+                "section_name": category,
+                "custom_precond": "Nguoi dung da dang nhap",
+                "sheet_name": "OJT_Sheet_1",
+                "api_key": "sk-secret-must-strip",
+            },
+        },
+        "turn": {
+            "id": f"te-{case_key}-{turn_index}",
+            "turn_index": turn_index,
+            "status": "completed",
+            "input_text": "Cho toi dat 2 phan bun bo Hue",
+            "expected_behavior": "Xac nhan mon an va hoi dia chi giao hang",
+            "attempt_count": 1,
+            "latency_ms": latency_ms,
+            "parse_status": "ok",
+            "cost_usd": cost_usd,
+            "cost_classification": cost_classification,
+            "tokens_total": tokens_total,
+            "is_blind_pending": is_blind,
+        },
+        "response": {
+            "full_text": (
+                "Da, quan da ghi nhan 2 phan bun bo Hue. "
+                "Anh/chi cho xin dia chi giao hang a!"
+            ),
+            "preview": "Da, quan da ghi nhan 2 phan bun bo Hue...",
+            "card_render_object": {"type": "menu_card", "items": ["Bun bo Hue"]},
+            "suggestion": ["Xac nhan don", "Them tra da"],
+        },
+        "trace": {
+            "trace_id": trace_id,
+            "status": trace_status,
+            "extracted": {
+                "intent": "order_food",
+                "model_name": "gpt-4o-mini",
+                "custom_dynamic_slot": {"city": "Ha Noi", "count": 2},
+                "bearer_token": "Bearer secret-should-never-appear",
+                **(extra_trace or {}),
+            },
+        },
+        "eval": {}
+        if is_blind
+        else {
+            "hybrid_verdict": status,
+            "hybrid_reason": reason,
+            "hybrid_score": 0.95 if status == "PASS" else 0.2,
+        },
+        "qc": {"verdict": None, "reviewer": None, "reason": None},
+        "verdict": {
+            "status": "PENDING" if is_blind else status,
+            "pic": "Đang chờ duyệt mù (Blind)" if is_blind else pic,
+            "reason": "" if is_blind else reason,
+            "score": None if is_blind else 0.95,
+            "source": "blind_masked" if is_blind else "hybrid_ai",
+            "verdict_grain": "turn",
+            "is_blind_masked": is_blind,
+        },
+    }
+
+
+def test_status_normalization_and_nearest_rank_percentiles() -> None:
+    assert normalize_report_status("pass") == "PASS"
+    assert normalize_report_status("failed") == "FAIL"
+    assert normalize_report_status("error") == "ERROR"
+    assert normalize_report_status("blocked") == "BLOCKED"
+    assert normalize_report_status("uncertain") == "UNCERTAIN"
+    assert normalize_report_status("cancelled") == "CANCELLED"
+    assert normalize_report_status("pending") == "PENDING"
+    assert normalize_report_status("not_evaluated") == "NOT_EVALUATED"
+    assert normalize_report_status("excluded") == "N/A"
+    assert normalize_report_status(None) == "NOT_EVALUATED"
+
+    vals = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0]
+    assert nearest_rank_percentile(vals, 50) == 50.0
+    assert nearest_rank_percentile(vals, 95) == 100.0
+    assert nearest_rank_percentile(vals, 99) == 100.0
+    assert nearest_rank_percentile([], 95) is None
+
+
+def test_metrics_exact_denominators_zero_denom_and_honest_unknown_cost() -> None:
+    # Zero evaluated items -> pass_rate is None (never 0/0 crash or fake 0%)
+    unevaluated = [
+        _make_sample_doc(
+            case_key="C1",
+            status="NOT_EVALUATED",
+            cost_usd=None,
+            cost_classification="unknown",
+            tokens_total=None,
+            trace_id=None,
+            trace_status="missing",
+        )
+    ]
+    m0 = compute_run_report_metrics(unevaluated)
+    assert m0["evaluated_count"] == 0
+    assert m0["pass_rate"] is None
+    assert m0["cost_and_tokens"]["cost_usd"]["status"] == "unknown"
+    assert m0["cost_and_tokens"]["cost_usd"]["total"] is None
+    assert m0["cost_and_tokens"]["tokens"]["status"] == "unknown"
+    assert m0["trace_coverage"]["coverage_rate"] == 0.0
+
+    # Mixed statuses + partial cost
+    docs = [
+        _make_sample_doc(
+            case_key="C1",
+            category="Order",
+            status="PASS",
+            latency_ms=100,
+            cost_usd=0.01,
+            cost_classification="known",
+        ),
+        _make_sample_doc(
+            case_key="C2",
+            category="Order",
+            status="FAIL",
+            latency_ms=250,
+            cost_usd=None,
+            cost_classification="unknown",
+        ),
+        _make_sample_doc(
+            case_key="C3",
+            category="FAQ",
+            status="ERROR",
+            latency_ms=500,
+            cost_usd=0.0,
+            cost_classification="synthetic_zero",
+        ),
+        _make_sample_doc(
+            case_key="C4",
+            category="FAQ",
+            status="N/A",
+            latency_ms=80,
+            cost_usd=0.0,
+            cost_classification="synthetic_zero",
+        ),
+    ]
+    m = compute_run_report_metrics(docs)
+    assert m["total_items"] == 4
+    # Evaluated denominator = PASS + FAIL + ERROR = 3 (excludes N/A)
+    assert m["evaluated_count"] == 3
+    assert m["pass_count"] == 1
+    assert m["fail_count"] == 1
+    assert m["pass_rate"] == pytest.approx(1 / 3)
+    assert m["cost_and_tokens"]["cost_usd"]["status"] == "partial"
+    assert m["latency_ms"]["p50"] == 100.0
+    assert m["latency_ms"]["p95"] == 500.0
+
+
+def test_verdict_bundle_single_winner_and_case_level_qc_label() -> None:
+    # QC override on a turn row must annotate (QC cấp Case)
+    bundle = resolve_verdict_bundle(
+        verdict_source="qc_override_or_ai",
+        row_granularity="turn",
+        execution_status="completed",
+        hybrid_verdict="FAIL",
+        hybrid_reason="AI sai",
+        hybrid_score=0.2,
+        rule_verdict="FAIL",
+        rule_reason="Rule sai",
+        judge_verdict="FAIL",
+        judge_reason="Judge sai",
+        judge_score=0.2,
+        qc_verdict="PASS",
+        qc_reviewer="Nguyen QC",
+        qc_reason="Thuc te bot tra loi dung",
+        is_blind_pending=False,
+    )
+    assert bundle["status"] == "PASS"
+    assert "Nguyen QC" in bundle["pic"]
+    assert "(QC cấp Case)" in bundle["pic"]
+    assert bundle["verdict_grain"] == "case_level_qc"
+
+    # Blind pending must completely mask AI verdict/reason/score
+    blind = resolve_verdict_bundle(
+        verdict_source="hybrid_ai",
+        row_granularity="turn",
+        execution_status="completed",
+        hybrid_verdict="FAIL",
+        hybrid_reason="Sensitive AI fail reason",
+        hybrid_score=0.1,
+        rule_verdict="FAIL",
+        rule_reason="Rule fail",
+        judge_verdict="FAIL",
+        judge_reason="Judge fail",
+        judge_score=0.1,
+        qc_verdict=None,
+        qc_reviewer=None,
+        qc_reason=None,
+        is_blind_pending=True,
+    )
+    assert blind["status"] == "PENDING"
+    assert blind["reason"] == ""
+    assert blind["score"] is None
+    assert blind["is_blind_masked"] is True
+
+
+def test_mentor_13_columns_preset_exact_order_and_xlsx_readback() -> None:
+    preset = build_mentor_13_columns_preset()
+    assert [c.header for c in preset.columns] == list(MENTOR_13_HEADERS)
+
+    docs = [
+        _make_sample_doc(
+            case_key="CASE-VI-01",
+            reason="=SUM(A1:A5) Phản hồi đúng tiếng Việt có dấu",
+        )
+    ]
+    table = resolve_report_table(docs, preset)
+    assert table["headers"] == list(MENTOR_13_HEADERS)
+    assert len(table["rows"]) == 1
+    # Formula injection neutralized with leading single quote
+    assert table["rows"][0][-1].startswith("'=SUM(A1:A5)")
+
+    xlsx_bytes = render_xlsx_bytes(headers=table["headers"], rows=table["rows"])
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), read_only=True)
+    ws = wb["Report"]
+    read_rows = list(ws.iter_rows(values_only=True))
+    wb.close()
+
+    assert list(read_rows[0]) == list(MENTOR_13_HEADERS)
+    assert read_rows[1][0] == "u_CASE-VI-01"
+    assert read_rows[1][9] == "tr-ext-001"
+    assert read_rows[1][12].startswith("'=SUM(A1:A5)")
+    assert "tiếng Việt có dấu" in read_rows[1][12]
+
+
+def test_dynamic_field_discovery_finds_unknown_trace_strips_secrets_and_blind() -> None:
+    docs = [
+        _make_sample_doc(
+            case_key="C1",
+            extra_trace={"brand_new_tool_latency": 42, "nested_obj": {"score_v2": 99}},
+        ),
+        _make_sample_doc(case_key="C2", extra_trace={}),
+    ]
+    disc = discover_report_fields(
+        docs,
+        is_blind_active=False,
+        configured_trace_fields=["trace.extracted.configured_but_missing"],
+    )
+    paths = {f["path"]: f for f in disc["fields"]}
+    assert "trace.extracted.brand_new_tool_latency" in paths
+    assert paths["trace.extracted.brand_new_tool_latency"]["non_empty_count"] == 1
+    assert paths["trace.extracted.brand_new_tool_latency"]["total_scanned"] == 2
+    assert "trace.extracted.nested_obj.score_v2" in paths
+    assert "trace.extracted.configured_but_missing" in paths
+    assert paths["trace.extracted.configured_but_missing"]["is_configured_missing"] is True
+
+    # Secret keys must be stripped
+    assert not any("api_key" in p or "bearer_token" in p for p in paths)
+
+    # Blind mode must strip all eval.* and verdict.* paths
+    disc_blind = discover_report_fields(docs, is_blind_active=True)
+    blind_paths = {f["path"] for f in disc_blind["fields"]}
+    assert not any(p.startswith(("eval.", "verdict.")) for p in blind_paths)
+
+
+def test_formula_injection_and_truncation_sanitization() -> None:
+    assert sanitize_excel_formula("=HYPERLINK(\"http://evil\")").startswith("'")
+    assert sanitize_excel_formula("+cmd|' /C calc'!A0").startswith("'")
+    assert sanitize_excel_formula("-2+3").startswith("'")
+    assert sanitize_excel_formula("@SUM(A1)").startswith("'")
+    assert sanitize_excel_formula("\t=1+1").startswith("'")
+    assert sanitize_excel_formula("Normal text") == "Normal text"
+
+    huge = "x" * 35_000
+    val, truncated = format_cell_value(huge)
+    assert truncated is True
+    assert len(val) <= 32_100
+
+
+@pytest.mark.parametrize("row_count", [100, 1000])
+def test_scale_streaming_xlsx_100_and_1000_rows(row_count: int) -> None:
+    preset = build_mentor_13_columns_preset()
+    custom_cfg = ReportTemplateConfig(
+        name="Scale Custom",
+        builder_mode="expanded_13_plus",
+        columns=[
+            *preset.columns,
+            ReportColumnSpec(
+                key="intent",
+                header="Detected Intent",
+                field_path="trace.extracted.intent",
+            ),
+        ],
+    )
+    docs = [_make_sample_doc(case_key=f"SCALE-{i:04d}") for i in range(row_count)]
+    t0 = time.perf_counter()
+    table = resolve_report_table(docs, custom_cfg)
+    xlsx_bytes = render_xlsx_bytes(headers=table["headers"], rows=table["rows"])
+    elapsed = time.perf_counter() - t0
+
+    assert elapsed < 15.0
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), read_only=True)
+    ws = wb["Report"]
+    rows_read = list(ws.iter_rows(values_only=True))
+    wb.close()
+    assert len(rows_read) == row_count + 1
+    assert rows_read[0][-1] == "Detected Intent"
+    assert rows_read[-1][0] == f"u_SCALE-{row_count - 1:04d}"

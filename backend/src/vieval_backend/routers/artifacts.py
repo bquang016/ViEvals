@@ -18,6 +18,7 @@ from vieval_backend.deps import (
 )
 from vieval_backend.errors import AppError
 from vieval_backend.models import ArtifactRef, User, UserSession
+from vieval_backend.report_service import assert_artifact_not_blind_blocked
 from vieval_backend.schemas import ArtifactCreateRequest, ArtifactResponse
 from vieval_core.artifacts import (
     CONTENT_TYPE_EXTENSIONS,
@@ -124,6 +125,7 @@ def download_artifact(
         raise AppError(status_code=404, code="ARTIFACT_NOT_FOUND", message="Artifact not found.")
 
     get_owned_project(row.project_id, db, user)
+    assert_artifact_not_blind_blocked(db, artifact_id=row.id, user_id=user.id)
 
     if row.is_raw_sensitive and not user.can_read_raw_artifacts:
         raise AppError(

@@ -23,6 +23,7 @@ ALLOWED_ARTIFACT_CONTENT_TYPES: frozenset[str] = frozenset(
         "text/plain",
         "text/csv",
         "application/octet-stream",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     }
 )
 
@@ -32,6 +33,7 @@ CONTENT_TYPE_EXTENSIONS: dict[str, str] = {
     "text/plain": ".txt",
     "text/csv": ".csv",
     "application/octet-stream": ".bin",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
 }
 
 
@@ -135,6 +137,15 @@ class LocalFilesystemArtifactStore(ArtifactStore):
                             raise ArtifactValidationError(
                                 "Artifact declared as application/x-ndjson has invalid JSON line."
                             ) from exc
+
+        elif (
+            normalized_ct
+            == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        ):
+            if not data.startswith(b"PK\x03\x04"):
+                raise ArtifactValidationError(
+                    "Artifact declared as .xlsx is not a valid OpenXML ZIP archive."
+                )
 
         return normalized_ct
 

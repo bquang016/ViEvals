@@ -1,11 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  BarChart3,
   Bot,
   ChevronLeft,
   ChevronRight,
   Database,
   ExternalLink,
+  FileSpreadsheet,
   FileUp,
   MessageSquare,
   PanelLeftClose,
@@ -40,6 +42,8 @@ import {
   type TraceConnectorItem,
   type TraceProfileItem,
 } from "./runs/TraceEvidencePanels";
+import { ReportTemplateModal } from "./ReportTemplateModal";
+import { ReportsView } from "./ReportsView";
 import { EmptyState, ErrorBanner, PageHeader } from "./shared";
 import {
   Button,
@@ -50,6 +54,7 @@ import {
   SelectMenu,
   SemanticBadge,
   Textarea,
+  UiIcon,
   type SemanticBadgeTone,
 } from "./ui";
 
@@ -244,6 +249,8 @@ export function RunsView({
   const [offlinePreview, setOfflinePreview] = useState<Record<string, unknown> | null>(null);
 
   // Durable SSE + Polling state (L03, R23)
+  const [runDetailTab, setRunDetailTab] = useState<"execution" | "report">("execution");
+  const [reportExportOpen, setReportExportOpen] = useState(false);
   const [streamMode, setStreamMode] = useState<"idle" | "sse" | "polling">("idle");
   const [liveEvents, setLiveEvents] = useState<RunEventItem[]>([]);
   const [seenSeqCount, setSeenSeqCount] = useState<number>(0);
@@ -1331,6 +1338,26 @@ export function RunsView({
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button
                   size="sm"
+                  variant={runDetailTab === "report" ? "primary" : "secondary"}
+                  data-testid="run-detail-toggle-report"
+                  onClick={() =>
+                    setRunDetailTab((prev) => (prev === "report" ? "execution" : "report"))
+                  }
+                >
+                  <UiIcon icon={BarChart3} size="xs" />
+                  {runDetailTab === "report" ? qc.reportExecutionTabLabel : qc.reportTabLabel}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  data-testid="run-detail-open-export"
+                  onClick={() => setReportExportOpen(true)}
+                >
+                  <UiIcon icon={FileSpreadsheet} size="xs" />
+                  {qc.reportExportBtn}
+                </Button>
+                <Button
+                  size="sm"
                   variant="secondary"
                   data-testid="run-detail-open-trace-config"
                   onClick={() => setTraceConfigOpen(true)}
@@ -1548,7 +1575,14 @@ export function RunsView({
             </details>
           </div>
 
-          {/* Full-Height Hairline Master-Detail Split with Collapsible Case Sidebar (Braintrust style) */}
+          {runDetailTab === "report" && activeProjectId ? (
+            <ReportsView
+              projectId={activeProjectId}
+              runId={runDetail.id}
+              runName={runDetail.name}
+            />
+          ) : (
+          /* Full-Height Hairline Master-Detail Split with Collapsible Case Sidebar (Braintrust style) */
           <div className="grid grid-cols-1 overflow-hidden rounded-xl border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] lg:grid-cols-12">
             {!isCaseListCollapsed && (
               <div
@@ -2032,7 +2066,18 @@ export function RunsView({
               )}
             </div>
           </div>
+          )}
         </div>
+      )}
+
+      {runDetail && activeProjectId && (
+        <ReportTemplateModal
+          open={reportExportOpen}
+          onClose={() => setReportExportOpen(false)}
+          projectId={activeProjectId}
+          runId={runDetail.id}
+          runName={runDetail.name}
+        />
       )}
 
       {/* Create Run Modal (Basic-First + Progressive Disclosure + Lossless JSON — UX02, GUX01..08) */}

@@ -18,6 +18,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -1548,6 +1549,96 @@ class HumanReview(Base):
     evidence_snapshot_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     submitted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+
+# --- Phase 7: Reporting Dashboard & Configurable Excel Export ---
+
+
+class ReportTemplate(Base):
+    """Project-scoped reusable report template (Mentor 13-col, Expanded 13+N, or Custom)."""
+
+    __tablename__ = "report_templates"
+    __table_args__ = (
+        Index("idx_report_templates_project", "project_id", "is_archived", "updated_at"),
+        Index(
+            "uq_report_templates_project_default",
+            "project_id",
+            unique=True,
+            postgresql_where=text("is_default = true AND is_archived = false"),
+            sqlite_where=text("is_default = 1 AND is_archived = 0"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    is_builtin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    template_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    config_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    config_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class ReportExport(Base):
+    """Immutable reproducible export snapshot with frozen template, source manifest & artifact."""
+
+    __tablename__ = "report_exports"
+    __table_args__ = (
+        Index("idx_report_exports_run", "run_id", "created_at"),
+        Index("idx_report_exports_project", "project_id", "created_at"),
+        Index("idx_report_exports_artifact", "artifact_ref_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("runs.id", ondelete="CASCADE"), nullable=False
+    )
+    template_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("report_templates.id", ondelete="SET NULL"), nullable=True
+    )
+    template_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    template_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    frozen_template_json: Mapped[str] = mapped_column(Text, nullable=False)
+    filters_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    source_manifest_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    source_manifest_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    format: Mapped[str] = mapped_column(String(16), default="xlsx", nullable=False)
+    row_granularity: Mapped[str] = mapped_column(String(16), default="turn", nullable=False)
+    verdict_source: Mapped[str] = mapped_column(
+        String(32), default="qc_override_or_ai", nullable=False
+    )
+    row_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    column_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    artifact_ref_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artifact_refs.id", ondelete="RESTRICT"), nullable=False
+    )
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    file_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    blind_mode_applied: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="completed", nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False

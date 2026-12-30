@@ -315,3 +315,25 @@ Trước khi đóng P7.3 hoặc P7.4, hệ thống bắt buộc bàn giao gói U
    - File `.xlsx` thực tế sinh từ engine cho cả **Mentor 13-column preset** và **Custom Template**.
    - Kết quả đọc ngược bằng `openpyxl` xác nhận chính xác danh sách header, số dòng, Unicode tiếng Việt, JSON lồng nhau và chống Formula Injection.
    - **Cổng chốt:** Dừng chờ xác nhận UAT của người dùng trước khi đánh dấu hoàn thành P7.3/P7.4.
+
+---
+
+## 7. Mở Rộng Smart Report Builder & Dynamic Field Discovery (R11–R14)
+
+Bổ sung chính thức cho Phase 7.3 để người dùng QA/QC có thể vừa xuất chuẩn 13 cột Mentor trong 1 cú bấm, vừa mở rộng thêm các trường động thực sự tồn tại trong Trace/Metadata/Response mà không cần nhớ tên đường dẫn JSONPath:
+
+1. **R11 — Dynamic Field Discovery (0 LLM, thuần deterministic):**
+   - Endpoint `GET /api/v1/runs/{run_id}/report/discover-fields?row_granularity=turn|case` duyệt có giới hạn (`max_depth=5`, `max_fields=250`, `max_rows_scan=500`) trên các dữ liệu persisted của lần chạy (core, conversation, trace, evaluation, metadata, response).
+   - Tự động tính `non_empty_count / total_scanned` (`coverage_ratio`), kiểu dữ liệu (`string`, `number`, `boolean`, `object`, `array`), `sample_value` đã redact, và cờ `is_exact` (xác nhận quét đủ 100% hay ước lượng trên 500 dòng đầu).
+   - Bao gồm cả các trường đã cấu hình trong `TraceExtractionProfile` nhưng chưa có dữ liệu (`is_configured_missing=True`, `0/n`).
+   - Tự động loại bỏ mọi key nghi ngờ secret (`api_key`, `authorization`, `password`, `secret`, `token`, `cookie`, `credential`) và **loại bỏ toàn bộ đường dẫn AI/eval** khi Blind Human Review đang pending.
+2. **R12 — Gợi ý trường & cảnh báo dữ liệu thưa (Sparse / Missing):**
+   - Các trường được nhóm theo nguồn (`core`, `conversation`, `trace`, `evaluation`, `metadata`, `response`) kèm tỷ lệ phủ `k/n (%)`, nhãn cảnh báo **Ít dữ liệu** (`coverage < 50%`) hoặc **Chưa có dữ liệu** (`0%`).
+   - Không suy diễn bằng LLM; toàn bộ là thống kê deterministic từ dữ liệu đã lưu.
+3. **R13 — 3 chế độ UX trong Smart Report Builder (`builder_mode`):**
+   - `default_13`: **Mặc định Mentor (13 cột)** — xuất ngay 13 cột chuẩn Mentor theo đúng thứ tự `user_id`..`eval_final_reason`.
+   - `expanded_13_plus`: **Mở rộng (13 cột + chọn thêm)** — khóa an toàn 13 cột Mentor gốc và cho phép tick chọn thêm trường bất kỳ từ Dynamic Field Discovery hoặc JSONPath thủ công.
+   - `custom`: **Tùy biến hoàn toàn** — thêm/bỏ/đổi tên/đảo thứ tự mọi cột tự do.
+4. **R14 — Tái sử dụng mẫu mở rộng giữa các lần chạy:**
+   - Mẫu lưu trong `report_templates` (gồm cả `builder_mode`, `columns`, `verdict_source`, `row_granularity`, `filters`) có thể tái sử dụng cho các lần chạy khác trong cùng dự án.
+   - Nếu lần chạy khác thiếu một trường đã chọn, preview và export hiển thị cảnh báo `diagnostics.missing_fields` và điền giá trị fallback an toàn thay vì gây lỗi crash.
