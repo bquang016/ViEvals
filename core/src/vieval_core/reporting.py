@@ -15,7 +15,8 @@ from typing import Any, Literal
 
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from vieval_core.logging import redact_sensitive_data
@@ -72,7 +73,9 @@ AI_VERDICT_SOURCE_PREFIXES: tuple[str, ...] = (
     "score.",
 )
 
-MAX_EXCEL_CELL_CHARS = 32_000
+MAX_EXCEL_CELL_CHARS = 32_767
+OVERFLOW_CHUNK_SIZE = 30_000
+OVERFLOW_SHEET_NAME = "_Payload_Overflow"
 _FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
 _SECRET_KEY_TOKENS: tuple[str, ...] = (
     "secret",
@@ -603,25 +606,44 @@ def sanitize_excel_formula(value: str) -> str:
     return value
 
 
-def format_cell_value(val: Any, formatter: str = "auto") -> tuple[str, bool]:
-    """Redact secrets, stringify Unicode/JSON safely, neutralize formulas, and bound length."""
+def format_cell_value(
+    val: Any,
+    formatter: str = "auto",
+) -> tuple[Any, bool]:
+    """Redact secrets, preserve native numbers and valid JSON, neutralize formulas.
+
+    Returns (typed_cell_value, is_overflow_needed).
+    - Native int/float (excluding bool) are preserved as native Excel numbers when formatter
+      allows it (auto/number) so Excel formulas and sorting work natively.
+    - dict/list are serialized once as compact valid UTF-8 JSON (never double-encoded,
+      never blindly sliced).
+    - Strings > 32,767 chars are NOT blindly sliced here; render_xlsx_bytes moves them into
+      ordered _Payload_Overflow chunks and writes a valid JSON overflow reference.
+    """
     if val is None:
         return "", False
+
     safe_val = redact_sensitive_data(val)
+
+    # Preserve native numeric values for Excel numeric cells (excluding bool)
+    if (
+        isinstance(safe_val, (int, float))
+        and not isinstance(safe_val, bool)
+        and formatter in {"auto", "number"}
+        and math.isfinite(float(safe_val))
+    ):
+        return safe_val, False
+
     if isinstance(safe_val, (dict, list)):
-        text = json.dumps(safe_val, ensure_ascii=False, sort_keys=True)
+        text = json.dumps(safe_val, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     elif isinstance(safe_val, bool):
         text = "true" if safe_val else "false"
     else:
         text = str(safe_val)
 
-    del formatter
-    truncated = False
-    if len(text) > MAX_EXCEL_CELL_CHARS:
-        text = text[:MAX_EXCEL_CELL_CHARS] + "... [TRUNCATED]"
-        truncated = True
     text = sanitize_excel_formula(text)
-    return text, truncated
+    is_overflow = len(text) > MAX_EXCEL_CELL_CHARS
+    return text, is_overflow
 
 
 def resolve_field_value(doc: dict[str, Any], field_path: str) -> tuple[Any, bool]:
@@ -674,22 +696,22 @@ def resolve_report_table(
     missing_counts: dict[str, int] = {c.key: 0 for c in enabled_cols}
     invalid_paths: set[str] = set()
     truncated_cells = 0
-    rows_out: list[list[str]] = []
+    rows_out: list[list[Any]] = []
 
     for doc in target_docs:
-        row_cells: list[str] = []
+        row_cells: list[Any] = []
         for col in enabled_cols:
             if not _SAFE_PATH_RE.match(col.field_path.lstrip("$.")):
                 invalid_paths.add(col.field_path)
             raw_val, found = resolve_field_value(doc, col.field_path)
             if not found or raw_val is None or raw_val == "":
                 missing_counts[col.key] += 1
-                cell_str, trunc = format_cell_value(col.fallback, col.formatter)
+                cell_val, is_ovf = format_cell_value(col.fallback, col.formatter)
             else:
-                cell_str, trunc = format_cell_value(raw_val, col.formatter)
-            if trunc:
+                cell_val, is_ovf = format_cell_value(raw_val, col.formatter)
+            if is_ovf:
                 truncated_cells += 1
-            row_cells.append(cell_str)
+            row_cells.append(cell_val)
         rows_out.append(row_cells)
 
     missing_fields = [
@@ -706,6 +728,7 @@ def resolve_report_table(
     return {
         "headers": headers,
         "column_keys": column_keys,
+        "column_specs": enabled_cols,
         "rows": rows_out,
         "diagnostics": {
             "missing_fields": missing_fields,
@@ -783,8 +806,8 @@ def discover_report_fields(
             if entry["data_type"] == "string":
                 entry["data_type"] = _infer_type(val)
             if entry["sample_value"] is None:
-                sample_str, _ = format_cell_value(val)
-                entry["sample_value"] = sample_str[:120]
+                sample_val, _ = format_cell_value(val)
+                entry["sample_value"] = str(sample_val)[:120]
 
     def _walk(obj: Any, prefix: str, depth: int) -> None:
         if depth > max_depth or not isinstance(obj, dict):
@@ -839,49 +862,361 @@ def discover_report_fields(
     }
 
 
+_STATUS_CELL_STYLES: dict[str, tuple[str, str]] = {
+    "PASS": ("DCFCE7", "166534"),
+    "FAIL": ("FEE2E2", "991B1B"),
+    "ERROR": ("FEE2E2", "991B1B"),
+    "BLOCKED": ("FEF3C7", "92400E"),
+    "UNCERTAIN": ("FEF3C7", "92400E"),
+    "PENDING": ("FEF3C7", "92400E"),
+    "CANCELLED": ("F4F4F5", "3F3F46"),
+    "NOT_EVALUATED": ("F4F4F5", "3F3F46"),
+    "N/A": ("F4F4F5", "3F3F46"),
+}
+
+_LONG_COL_HINTS: tuple[str, ...] = (
+    "response",
+    "sample",
+    "expected",
+    "reason",
+    "card",
+    "suggestion",
+    "precond",
+    "json",
+    "payload",
+    "notes",
+)
+
+
+def _compute_column_widths(
+    headers: list[str],
+    rows: list[list[Any]],
+    column_specs: list[ReportColumnSpec] | None = None,
+) -> list[float]:
+    """Compute header-, filter-, and content-aware Excel column widths (never cramped)."""
+    sample_rows = rows[:200]
+    widths: list[float] = []
+    for idx, header in enumerate(headers):
+        h_str = str(header or "")
+        h_low = h_str.lower()
+        spec = column_specs[idx] if column_specs and idx < len(column_specs) else None
+        is_long = any(tok in h_low for tok in _LONG_COL_HINTS) or (
+            spec is not None and spec.formatter == "json"
+        )
+        # +6 chars covers bold header font + AutoFilter dropdown arrow comfortably
+        min_w = max(len(h_str) + 6, 28 if is_long else 16)
+        max_w = 58 if is_long else 36
+        if len(h_str) + 6 > max_w:
+            max_w = min(len(h_str) + 6, 64)
+
+        observed = min_w
+        for row in sample_rows:
+            if idx >= len(row):
+                continue
+            val = row[idx]
+            if val is None or val == "":
+                continue
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                s = f"{val:,.2f}" if isinstance(val, float) else f"{val:,}"
+                observed = max(observed, len(s) + 4)
+            else:
+                s = str(val)
+                longest_line = max((len(line) for line in s.splitlines()[:6]), default=0)
+                observed = max(observed, min(longest_line + 3, max_w))
+
+        if spec is not None and spec.width_hint is not None:
+            observed = max(observed, min(spec.width_hint + 4, max_w))
+        widths.append(float(max(min_w, min(observed, max_w))))
+    return widths
+
+
+def _estimate_row_height(row: list[Any], col_widths: list[float]) -> float:
+    """Estimate readable top-aligned wrapped row height bounded to [20, 132] pt."""
+    max_lines = 1
+    for idx, val in enumerate(row):
+        if val is None or val == "" or isinstance(val, (int, float)):
+            continue
+        s = str(val)
+        w = max(int(col_widths[idx]) - 2, 12) if idx < len(col_widths) else 24
+        lines = 0
+        for part in s.splitlines() or [""]:
+            lines += max(1, math.ceil(len(part) / w))
+        max_lines = max(max_lines, lines)
+    return float(max(20, min(max_lines * 15 + 6, 132)))
+
+
+def _detect_content_type(text: str) -> str:
+    stripped = text.strip()
+    if (stripped.startswith("{") and stripped.endswith("}")) or (
+        stripped.startswith("[") and stripped.endswith("]")
+    ):
+        try:
+            json.loads(stripped)
+            return "application/json"
+        except Exception:
+            return "text/plain"
+    return "text/plain"
+
+
+def _apply_overflow_guard(
+    *,
+    val: Any,
+    row_number: int,
+    column_header: str,
+    overflow_rows: list[list[Any]],
+    overflow_counter: list[int],
+) -> Any:
+    """Preserve >32,767-char payloads in ordered _Payload_Overflow chunks with a valid JSON ref."""
+    if not isinstance(val, str) or len(val) <= MAX_EXCEL_CELL_CHARS:
+        return val
+    overflow_counter[0] += 1
+    ovf_id = f"OVF-{overflow_counter[0]:04d}"
+    digest = hashlib.sha256(val.encode("utf-8")).hexdigest()
+    ctype = _detect_content_type(val)
+    chunks = [
+        val[i : i + OVERFLOW_CHUNK_SIZE] for i in range(0, len(val), OVERFLOW_CHUNK_SIZE)
+    ]
+    for c_idx, chunk in enumerate(chunks, start=1):
+        overflow_rows.append(
+            [
+                ovf_id,
+                row_number,
+                column_header,
+                ctype,
+                len(val),
+                digest,
+                c_idx,
+                len(chunks),
+                chunk,
+            ]
+        )
+    ref = {
+        "_overflow": True,
+        "overflow_id": ovf_id,
+        "sheet": OVERFLOW_SHEET_NAME,
+        "chunks": len(chunks),
+        "total_chars": len(val),
+        "sha256": digest,
+        "content_type": ctype,
+    }
+    return json.dumps(ref, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def reconstruct_overflow_payload(wb: Workbook, cell_value: str) -> str:
+    """Reconstruct and SHA-256-verify an overflowed cell payload from _Payload_Overflow."""
+    ref = json.loads(cell_value)
+    if not isinstance(ref, dict) or not ref.get("_overflow"):
+        raise ValueError("Cell value is not a valid overflow reference.")
+    ovf_id = ref["overflow_id"]
+    expected_sha = ref["sha256"]
+    expected_chunks = int(ref["chunks"])
+    ws = wb[ref["sheet"]]
+    parts: list[tuple[int, str]] = []
+    for row in ws.iter_rows(min_row=2, values_only=True):
+        if row and row[0] == ovf_id:
+            parts.append((int(row[6]), str(row[8] or "")))
+    parts.sort(key=lambda item: item[0])
+    if len(parts) != expected_chunks:
+        raise ValueError(
+            f"Overflow {ovf_id} expected {expected_chunks} chunks, found {len(parts)}."
+        )
+    full = "".join(p[1] for p in parts)
+    actual_sha = hashlib.sha256(full.encode("utf-8")).hexdigest()
+    if actual_sha != expected_sha:
+        raise ValueError(f"Overflow {ovf_id} checksum mismatch: {actual_sha} != {expected_sha}")
+    return full
+
+
 def render_xlsx_bytes(
     *,
     headers: list[str],
-    rows: list[list[str]],
+    rows: list[list[Any]],
     sheet_name: str = "Report",
     freeze_header: bool = True,
     auto_filter: bool = True,
     wrap_text: bool = True,
+    column_specs: list[ReportColumnSpec] | None = None,
 ) -> bytes:
-    """Stream .xlsx workbook bytes using openpyxl write_only=True for 100..1,000+ row scale."""
-    wb = Workbook(write_only=True)
-    ws = wb.create_sheet(title=sheet_name[:31] or "Report")
+    """Render a professional, Excel-compatible .xlsx workbook with auto-sizing & overflow sheets.
+
+    - Single-line high-contrast headers (wrap_text=False unless header > 64 chars).
+    - Font/header/AutoFilter-aware column widths (never cramped 13-char defaults).
+    - Native numeric cells for int/float, explicit '@' text format for strings/IDs.
+    - Subtle zebra striping, semantic status pill colors, top-aligned wrapped body,
+      bounded row heights, freeze panes, and AutoFilter.
+    - >32,767-char payloads stored losslessly in ordered _Payload_Overflow chunks.
+    - Uses standard openpyxl Workbook for <=2,000 rows (full row-height & style fidelity)
+      and switches to write_only=True streaming for >2,000 rows.
+    """
+    safe_headers = [sanitize_excel_formula(str(h)) for h in headers]
+    overflow_rows: list[list[Any]] = []
+    overflow_counter = [0]
+
+    processed_rows: list[list[Any]] = []
+    for r_idx, row in enumerate(rows, start=2):
+        out_row: list[Any] = []
+        for c_idx, val in enumerate(row):
+            h_name = safe_headers[c_idx] if c_idx < len(safe_headers) else f"col_{c_idx + 1}"
+            out_row.append(
+                _apply_overflow_guard(
+                    val=val,
+                    row_number=r_idx,
+                    column_header=h_name,
+                    overflow_rows=overflow_rows,
+                    overflow_counter=overflow_counter,
+                )
+            )
+        processed_rows.append(out_row)
+
+    col_widths = _compute_column_widths(safe_headers, processed_rows, column_specs)
+    use_write_only = len(processed_rows) > 2000
+
+    thin_side = Side(style="thin", color="E4E4E7")
+    header_bottom = Side(style="medium", color="3F3F46")
+    cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+    header_border = Border(
+        left=thin_side, right=thin_side, top=thin_side, bottom=header_bottom
+    )
+    header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+    header_fill = PatternFill(start_color="18181B", end_color="18181B", fill_type="solid")
+    body_font = Font(name="Calibri", size=10, color="18181B")
+    zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+    white_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+
+    status_fills = {
+        k: PatternFill(start_color=bg, end_color=bg, fill_type="solid")
+        for k, (bg, _) in _STATUS_CELL_STYLES.items()
+    }
+    status_fonts = {
+        k: Font(name="Calibri", size=10, bold=True, color=fg)
+        for k, (_, fg) in _STATUS_CELL_STYLES.items()
+    }
+
+    text_align = Alignment(horizontal="left", vertical="top", wrap_text=wrap_text)
+    num_align = Alignment(horizontal="right", vertical="top", wrap_text=False)
+    status_align = Alignment(horizontal="center", vertical="top", wrap_text=False)
+
+    wb = Workbook(write_only=use_write_only)
+    if use_write_only:
+        ws = wb.create_sheet(title=sheet_name[:31] or "Report")
+    else:
+        ws = wb.active
+        ws.title = sheet_name[:31] or "Report"
+
     if freeze_header:
         ws.freeze_panes = "A2"
 
-    header_font = Font(bold=True, color="111113")
-    header_fill = PatternFill(start_color="EFEFF1", end_color="EFEFF1", fill_type="solid")
-    header_align = Alignment(horizontal="left", vertical="center", wrap_text=True)
-    cell_align = Alignment(horizontal="left", vertical="top", wrap_text=wrap_text)
+    # Set column widths BEFORE appending rows so both standard & write_only modes emit <cols>
+    for idx, width in enumerate(col_widths, start=1):
+        ws.column_dimensions[get_column_letter(idx)].width = width
 
-    header_cells = []
-    for h in headers:
-        c = WriteOnlyCell(ws, value=sanitize_excel_formula(str(h)))
-        c.font = header_font
-        c.fill = header_fill
-        c.alignment = header_align
-        header_cells.append(c)
-    ws.append(header_cells)
+    def _style_data_cell(cell: Any, val: Any, is_even_row: bool, header_low: str) -> None:
+        cell.border = cell_border
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            cell.font = body_font
+            cell.fill = zebra_fill if is_even_row else white_fill
+            cell.alignment = num_align
+            if isinstance(val, int):
+                cell.number_format = "#,##0"
+            elif "cost" in header_low or (0 < abs(val) < 1):
+                cell.number_format = "0.000000"
+            else:
+                cell.number_format = "#,##0.00"
+            return
 
-    for row in rows:
-        out_cells = []
-        for val in row:
-            c = WriteOnlyCell(ws, value=val)
-            c.alignment = cell_align
-            out_cells.append(c)
-        ws.append(out_cells)
+        s_val = str(val) if val is not None else ""
+        if s_val in status_fills:
+            cell.fill = status_fills[s_val]
+            cell.font = status_fonts[s_val]
+            cell.alignment = status_align
+            cell.number_format = "@"
+            return
 
-    if auto_filter and headers:
-        from openpyxl.utils import get_column_letter
+        cell.font = body_font
+        cell.fill = zebra_fill if is_even_row else white_fill
+        cell.alignment = text_align
+        cell.number_format = "@"
 
-        last_col = get_column_letter(len(headers))
-        last_row = max(1, len(rows) + 1)
+    if use_write_only:
+        header_cells = []
+        for h in safe_headers:
+            c = WriteOnlyCell(ws, value=h)
+            c.font = header_font
+            c.fill = header_fill
+            c.border = header_border
+            c.alignment = Alignment(
+                horizontal="left", vertical="center", wrap_text=len(h) > 64
+            )
+            header_cells.append(c)
+        ws.append(header_cells)
+
+        for r_idx, row in enumerate(processed_rows, start=2):
+            is_even = r_idx % 2 == 0
+            out_cells = []
+            for c_idx, val in enumerate(row):
+                c = WriteOnlyCell(ws, value=val)
+                h_low = safe_headers[c_idx].lower() if c_idx < len(safe_headers) else ""
+                _style_data_cell(c, val, is_even, h_low)
+                out_cells.append(c)
+            ws.append(out_cells)
+    else:
+        ws.row_dimensions[1].height = 28
+        for c_idx, h in enumerate(safe_headers, start=1):
+            c = ws.cell(row=1, column=c_idx, value=h)
+            c.font = header_font
+            c.fill = header_fill
+            c.border = header_border
+            c.alignment = Alignment(
+                horizontal="left", vertical="center", wrap_text=len(h) > 64
+            )
+
+        for r_idx, row in enumerate(processed_rows, start=2):
+            is_even = r_idx % 2 == 0
+            ws.row_dimensions[r_idx].height = _estimate_row_height(row, col_widths)
+            for c_idx, val in enumerate(row, start=1):
+                c = ws.cell(row=r_idx, column=c_idx, value=val)
+                h_low = safe_headers[c_idx - 1].lower() if c_idx - 1 < len(safe_headers) else ""
+                _style_data_cell(c, val, is_even, h_low)
+
+    if auto_filter and safe_headers:
+        last_col = get_column_letter(len(safe_headers))
+        last_row = max(1, len(processed_rows) + 1)
         ws.auto_filter.ref = f"A1:{last_col}{last_row}"
+
+    if overflow_rows:
+        ovf_headers = [
+            "overflow_id",
+            "row_number",
+            "column_header",
+            "content_type",
+            "total_chars",
+            "sha256",
+            "chunk_index",
+            "chunk_count",
+            "chunk_text",
+        ]
+        ws_ovf = wb.create_sheet(title=OVERFLOW_SHEET_NAME)
+        ws_ovf.freeze_panes = "A2"
+        ovf_widths = [14, 14, 28, 18, 14, 66, 14, 14, 60]
+        for idx, w in enumerate(ovf_widths, start=1):
+            ws_ovf.column_dimensions[get_column_letter(idx)].width = w
+        if use_write_only:
+            ws_ovf.append(ovf_headers)
+            for orow in overflow_rows:
+                ws_ovf.append(orow)
+        else:
+            ws_ovf.row_dimensions[1].height = 24
+            for c_idx, oh in enumerate(ovf_headers, start=1):
+                oc = ws_ovf.cell(row=1, column=c_idx, value=oh)
+                oc.font = header_font
+                oc.fill = header_fill
+                oc.alignment = Alignment(horizontal="left", vertical="center", wrap_text=False)
+            for r_idx, orow in enumerate(overflow_rows, start=2):
+                for c_idx, oval in enumerate(orow, start=1):
+                    oc = ws_ovf.cell(row=r_idx, column=c_idx, value=oval)
+                    oc.font = body_font
+                    if isinstance(oval, str):
+                        oc.number_format = "@"
 
     buf = io.BytesIO()
     wb.save(buf)

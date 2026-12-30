@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import io
+import json
 import time
 
 import openpyxl
 import pytest
+from openpyxl.utils import get_column_letter
 
 from vieval_core.reporting import (
     MENTOR_13_HEADERS,
+    OVERFLOW_SHEET_NAME,
     ReportColumnSpec,
     ReportTemplateConfig,
     build_mentor_13_columns_preset,
@@ -18,6 +21,7 @@ from vieval_core.reporting import (
     format_cell_value,
     nearest_rank_percentile,
     normalize_report_status,
+    reconstruct_overflow_payload,
     render_xlsx_bytes,
     resolve_report_table,
     resolve_verdict_bundle,
@@ -309,18 +313,143 @@ def test_dynamic_field_discovery_finds_unknown_trace_strips_secrets_and_blind() 
     assert not any(p.startswith(("eval.", "verdict.")) for p in blind_paths)
 
 
-def test_formula_injection_and_truncation_sanitization() -> None:
-    assert sanitize_excel_formula("=HYPERLINK(\"http://evil\")").startswith("'")
+def test_formula_injection_and_overflow_sanitization() -> None:
+    assert sanitize_excel_formula('=HYPERLINK("http://evil")').startswith("'")
     assert sanitize_excel_formula("+cmd|' /C calc'!A0").startswith("'")
     assert sanitize_excel_formula("-2+3").startswith("'")
     assert sanitize_excel_formula("@SUM(A1)").startswith("'")
     assert sanitize_excel_formula("\t=1+1").startswith("'")
     assert sanitize_excel_formula("Normal text") == "Normal text"
 
+    # >32,767-char payload is NOT blindly truncated; flagged for _Payload_Overflow
     huge = "x" * 35_000
-    val, truncated = format_cell_value(huge)
-    assert truncated is True
-    assert len(val) <= 32_100
+    val, is_ovf = format_cell_value(huge)
+    assert is_ovf is True
+    assert len(val) == 35_000
+
+
+def test_excel_professional_styling_widths_native_numbers_leading_zeros_and_json_overflow() -> None:
+    nested_card = {
+        "type": "order_summary",
+        "title": "Đơn hàng Bún bò Huế\nGiao nhanh",
+        "items": [{"name": "Bún bò đặc biệt", "qty": 2, "price": 60000, "spicy": True}],
+        "nested": {"district": "Cầu Giấy", "escapes": 'quote"and\\slash'},
+    }
+    oversize_json = {
+        "kind": "full_span_tree",
+        "note": "Tiếng Việt có dấu",
+        "spans": [{"idx": i, "payload": "dữ_liệu_trace_" * 20} for i in range(130)],
+    }
+    raw_oversize_expected = json.dumps(
+        oversize_json, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    assert len(raw_oversize_expected) > 32_767
+
+    doc = _make_sample_doc(
+        case_key="00123",
+        status="PASS",
+        latency_ms=142.75,
+        cost_usd=0.0025,
+        cost_classification="known",
+        tokens_total=456,
+        extra_trace={"oversize_blob": oversize_json},
+    )
+    doc["case"]["user_id"] = "00123"
+    doc["response"]["card_render_object"] = nested_card
+
+    cfg = ReportTemplateConfig(
+        name="Executive Styled Test",
+        builder_mode="custom",
+        columns=[
+            ReportColumnSpec(
+                key="uid", header="user_id", field_path="case.user_id", formatter="text"
+            ),
+            ReportColumnSpec(
+                key="lat", header="Latency (ms)", field_path="turn.latency_ms", formatter="number"
+            ),
+            ReportColumnSpec(
+                key="tok", header="Total Tokens", field_path="turn.tokens_total", formatter="number"
+            ),
+            ReportColumnSpec(
+                key="cost", header="Cost (USD)", field_path="turn.cost_usd", formatter="number"
+            ),
+            ReportColumnSpec(
+                key="st",
+                header="eval_final_status",
+                field_path="verdict.status",
+                formatter="status",
+            ),
+            ReportColumnSpec(
+                key="card",
+                header="card_render_object",
+                field_path="response.card_render_object",
+                formatter="json",
+            ),
+            ReportColumnSpec(
+                key="ovf",
+                header="oversize_trace_json",
+                field_path="trace.extracted.oversize_blob",
+                formatter="json",
+            ),
+        ],
+    )
+    table = resolve_report_table([doc], cfg)
+    xlsx_bytes = render_xlsx_bytes(
+        headers=table["headers"],
+        rows=table["rows"],
+        column_specs=table["column_specs"],
+    )
+
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), read_only=False)
+    ws = wb["Report"]
+
+    # 1. Header single-line wrap=False, contrast style, height, and filter-aware widths
+    assert ws.freeze_panes == "A2"
+    assert ws.auto_filter.ref == "A1:G2"
+    assert ws.row_dimensions[1].height == 28
+    for col_idx, header in enumerate(table["headers"], start=1):
+        h_cell = ws.cell(row=1, column=col_idx)
+        assert h_cell.value == header
+        assert not h_cell.alignment.wrap_text
+        assert h_cell.font.bold is True
+        assert h_cell.font.color.rgb.endswith("FFFFFF")
+        assert h_cell.fill.start_color.rgb.endswith("18181B")
+        width = ws.column_dimensions[get_column_letter(col_idx)].width
+        assert width >= len(header) + 6
+
+    # 2. Leading-zero ID preserved as text '@'
+    uid_cell = ws.cell(row=2, column=1)
+    assert uid_cell.value == "00123"
+    assert uid_cell.number_format == "@"
+
+    # 3. Native numeric cells (float/int, NOT str!)
+    lat_cell = ws.cell(row=2, column=2)
+    tok_cell = ws.cell(row=2, column=3)
+    cost_cell = ws.cell(row=2, column=4)
+    assert isinstance(lat_cell.value, float) and lat_cell.value == pytest.approx(142.75)
+    assert isinstance(tok_cell.value, int) and tok_cell.value == 456
+    assert isinstance(cost_cell.value, float) and cost_cell.value == pytest.approx(0.0025)
+
+    # 4. Semantic status cell fill + text preserved
+    st_cell = ws.cell(row=2, column=5)
+    assert st_cell.value == "PASS"
+    assert st_cell.fill.start_color.rgb.endswith("DCFCE7")
+    assert st_cell.font.color.rgb.endswith("166534")
+
+    # 5. Valid nested Unicode JSON deep equality (zero double-encoding)
+    card_cell = ws.cell(row=2, column=6)
+    assert json.loads(card_cell.value) == nested_card
+
+    # 6. >32,767-char payload stored in _Payload_Overflow with valid JSON ref & SHA-256 round-trip
+    assert OVERFLOW_SHEET_NAME in wb.sheetnames
+    ovf_cell = ws.cell(row=2, column=7)
+    ovf_ref = json.loads(ovf_cell.value)
+    assert ovf_ref["_overflow"] is True
+    assert ovf_ref["sheet"] == OVERFLOW_SHEET_NAME
+    assert ovf_ref["chunks"] >= 2
+    reconstructed = reconstruct_overflow_payload(wb, ovf_cell.value)
+    assert json.loads(reconstructed) == oversize_json
+    wb.close()
 
 
 @pytest.mark.parametrize("row_count", [100, 1000])

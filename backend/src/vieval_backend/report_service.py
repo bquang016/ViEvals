@@ -1083,7 +1083,7 @@ def preview_run_report(
         "blind_export_blocked": bool(pending_blind and _is_ai_sensitive_template(config)),
         "headers": table["headers"],
         "column_keys": table["column_keys"],
-        "rows": table["rows"],
+        "rows": [["" if v is None else str(v) for v in r] for r in table["rows"]],
         "diagnostics": table["diagnostics"],
     }
 
@@ -1135,6 +1135,7 @@ def export_run_report_xlsx(
         freeze_header=config.freeze_header,
         auto_filter=config.auto_filter,
         wrap_text=config.wrap_text,
+        column_specs=table["column_specs"],
     )
 
     artifact_id = str(uuid.uuid4())
