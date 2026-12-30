@@ -835,3 +835,28 @@ def test_f03_verdict_coherence_partial_turns_case_fail_and_generic_hybrid(
     assert "Turn 1 trả lời đúng." not in by_case["F03-CASEFAIL"]["eval_final_reason"]
     assert by_case["F03-HYBRID"]["eval_final_status"] == "PASS"
     assert by_case["F03-HYBRID"]["eval_final_reason"] == "Đáp ứng đầy đủ nghiệp vụ giao hàng."
+
+
+def test_b01_combine_verdicts_order_independent_permutations() -> None:
+    from vieval_backend.report_service import _combine_verdicts
+
+    # [PASS, NOT_EVALUATED] in ANY order -> UNCERTAIN when require_all_evaluated=True
+    assert _combine_verdicts(["PASS", "NOT_EVALUATED"], require_all_evaluated=True) == "UNCERTAIN"
+    assert _combine_verdicts(["NOT_EVALUATED", "PASS"], require_all_evaluated=True) == "UNCERTAIN"
+    assert _combine_verdicts(["PASS", None], require_all_evaluated=True) == "UNCERTAIN"
+    assert _combine_verdicts([None, "PASS"], require_all_evaluated=True) == "UNCERTAIN"
+
+    # [PASS, N/A] in ANY order -> PASS (N/A is not an unevaluated missing turn)
+    assert _combine_verdicts(["PASS", "N/A"], require_all_evaluated=True) == "PASS"
+    assert _combine_verdicts(["N/A", "PASS"], require_all_evaluated=True) == "PASS"
+    assert _combine_verdicts(["N/A", "N/A"], require_all_evaluated=True) == "N/A"
+
+    # FAIL always wins regardless of order
+    assert (
+        _combine_verdicts(["NOT_EVALUATED", "FAIL", "PASS"], require_all_evaluated=True)
+        == "FAIL"
+    )
+    assert (
+        _combine_verdicts(["N/A", "NOT_EVALUATED"], require_all_evaluated=True)
+        == "NOT_EVALUATED"
+    )

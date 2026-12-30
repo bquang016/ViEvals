@@ -354,18 +354,35 @@ def _is_generic_technical_reason(reason: str | None) -> bool:
 def _combine_verdicts(
     verdicts: list[str | None], *, require_all_evaluated: bool = False
 ) -> str | None:
-    has_missing = any(v is None for v in verdicts)
-    clean = [normalize_report_status(v) for v in verdicts if v is not None]
-    if not clean:
+    """Order-independent status combiner distinguishing unevaluated/missing vs N/A (B01)."""
+    if not verdicts:
+        return None
+    norm_list: list[str | None] = [
+        None if v is None else normalize_report_status(v) for v in verdicts
+    ]
+    non_none = [s for s in norm_list if s is not None]
+    if not non_none:
         return None
     for priority in ("FAIL", "ERROR", "BLOCKED", "UNCERTAIN", "CANCELLED", "PENDING"):
-        if priority in clean:
+        if priority in non_none:
             return priority
-    if require_all_evaluated and has_missing:
-        return "UNCERTAIN"
-    if all(v == "PASS" for v in clean):
+
+    applicable = [s for s in norm_list if s != "N/A"]
+    if not applicable:
+        return "N/A"
+
+    has_unevaluated = any(s is None or s == "NOT_EVALUATED" for s in applicable)
+    has_pass = any(s == "PASS" for s in applicable)
+    if has_unevaluated:
+        if has_pass:
+            return "UNCERTAIN" if require_all_evaluated else "PASS"
+        if "NOT_EVALUATED" in applicable:
+            return "NOT_EVALUATED"
+        return None
+
+    if all(s == "PASS" for s in applicable):
         return "PASS"
-    return clean[0]
+    return "UNCERTAIN"
 
 
 def _qc_provenance_label(hr: HumanReview | None) -> str:
@@ -805,19 +822,16 @@ def _build_run_row_context(
                 and turn_hybrid_verdict is not None
                 and case_eval_summary["hybrid_verdict"] != turn_hybrid_verdict
             ):
-                # Do not pair a case-level FAIL/UNCERTAIN with turn-level PASS reasons
+                # B01: Keep (verdict, reason, score) strictly from the winning source
                 eff_hybrid_verdict = _combine_verdicts(
                     [case_eval_summary["hybrid_verdict"], turn_hybrid_verdict]
                 )
-                if eff_hybrid_verdict == turn_hybrid_verdict and turn_hybrid_reason:
+                if eff_hybrid_verdict == turn_hybrid_verdict:
                     eff_hybrid_reason = turn_hybrid_reason
+                    eff_hybrid_score = turn_judge_score
                 else:
-                    eff_hybrid_reason = case_eval_summary["hybrid_reason"] or turn_hybrid_reason
-                eff_hybrid_score = (
-                    case_eval_summary["hybrid_score"]
-                    if case_eval_summary["hybrid_score"] is not None
-                    else eff_judge_score
-                )
+                    eff_hybrid_reason = case_eval_summary["hybrid_reason"]
+                    eff_hybrid_score = case_eval_summary["hybrid_score"]
             else:
                 eff_hybrid_verdict = turn_hybrid_verdict or case_eval_summary["hybrid_verdict"]
                 eff_hybrid_reason = (

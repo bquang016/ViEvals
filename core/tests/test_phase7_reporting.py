@@ -804,3 +804,60 @@ def test_f02_langflow_competing_outputs_whitespace_and_unextractable_preview() -
     )
     assert st2 == "unextractable_envelope"
     assert txt2 == ""
+
+
+def test_b02_tool_calls_no_cross_span_dup_conflicting_and_malformed() -> None:
+    # Duplicate identical summaries echoed across two spans -> single list (no doubling)
+    echoed_trace = {
+        "full_trace": {
+            "spans": [
+                {
+                    "name": "Agent",
+                    "outputs": {
+                        "agent_result": {
+                            "data": {"trace": {"tools_called": [{"tool": "search_restaurants"}]}}
+                        }
+                    },
+                },
+                {
+                    "name": "Output Guardrail",
+                    "outputs": {
+                        "guard_result": {
+                            "data": {"trace": {"tools_called": [{"tool": "search_restaurants"}]}}
+                        }
+                    },
+                },
+            ]
+        }
+    }
+    v_echo, st_echo = extract_verified_tool_calls(echoed_trace, trace_status="collected")
+    assert st_echo == "verified_trace"
+    assert v_echo == ["search_restaurants"]
+
+    # Conflicting summaries across spans -> unknown (None), never merged or false []
+    conflict_trace = {
+        "full_trace": {
+            "spans": [
+                {"outputs": {"a": {"data": {"tools_called": ["search_restaurants"]}}}},
+                {"outputs": {"b": {"data": {"tools_called": ["check_menu"]}}}},
+            ]
+        }
+    }
+    v_conf, st_conf = extract_verified_tool_calls(conflict_trace, trace_status="collected")
+    assert v_conf is None
+    assert st_conf == "conflicting_tool_evidence"
+
+    # Malformed non-empty list -> invalid (None), NEVER false confirmed []
+    v_bad, st_bad = extract_verified_tool_calls(
+        {"actual_tool_calls": [{"unknown_key": 123}]},
+        trace_status="collected",
+    )
+    assert v_bad is None
+    assert st_bad == "invalid_tool_evidence"
+
+
+def test_b03_format_multiturn_text_preserves_exact_whitespace() -> None:
+    exact_single = "  Dòng 1\n- Mục 2\n"
+    assert format_multiturn_text([(1, exact_single)]) == exact_single
+    exact_multi = format_multiturn_text([(1, "  A  "), (2, "   "), (3, "B\n")])
+    assert exact_multi == "[Turn 1]   A  \n[Turn 2] —\n[Turn 3] B\n"

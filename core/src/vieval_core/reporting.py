@@ -512,22 +512,32 @@ def extract_canonical_response_text(
 
 
 def _normalize_tool_name_list(raw_list: Any) -> list[str] | None:
-    """Normalize a verified tool-call list into ordered tool names (preserving repetition)."""
+    """Normalize a verified tool-call list into ordered tool names (preserving repetition).
+
+    Returns None if raw_list is not a list or contains malformed entries (so malformed
+    non-empty lists never collapse into a false confirmed empty []).
+    """
     if not isinstance(raw_list, list):
         return None
+    if len(raw_list) == 0:
+        return []
     names: list[str] = []
     for item in raw_list:
+        extracted: str | None = None
         if isinstance(item, str) and item.strip():
-            names.append(item.strip())
+            extracted = item.strip()
         elif isinstance(item, dict):
             for key in ("tool", "tool_name", "name", "function", "action"):
                 v = item.get(key)
                 if isinstance(v, str) and v.strip():
-                    names.append(v.strip())
+                    extracted = v.strip()
                     break
                 if isinstance(v, dict) and isinstance(v.get("name"), str) and v["name"].strip():
-                    names.append(v["name"].strip())
+                    extracted = v["name"].strip()
                     break
+        if extracted is None:
+            return None
+        names.append(extracted)
     return names
 
 
@@ -540,9 +550,11 @@ def extract_verified_tool_calls(
     """Extract ordered actual tool calls strictly from persisted verified trace/tool evidence.
 
     - Requires verified trace status (collected / imported_offline / partial) for trace sources.
-    - Uses single authoritative source precedence (never merges summary list + TOOL spans).
+    - Uses single authoritative source precedence (never merges summary list + TOOL spans,
+      and never duplicates repeated summaries across spans).
     - Preserves exact order and true repetition (dedups spans only by invocation/span id).
-    - Returns [] ONLY when explicit tool evidence confirms 0 calls; returns None otherwise.
+    - Malformed or conflicting non-empty tool evidence returns None (never false []).
+    - Returns [] ONLY when explicit valid tool evidence confirms 0 calls.
     """
     te = trace_extracted if isinstance(trace_extracted, dict) else {}
     is_verified_trace = str(trace_status or "").lower() in VALID_TRACE_STATUSES
@@ -551,19 +563,24 @@ def extract_verified_tool_calls(
         # 1. Explicit direct normalized tool-call lists
         for key in ("actual_tool_calls", "tool_calls", "tools_called"):
             if key in te and isinstance(te[key], list):
-                return _normalize_tool_name_list(te[key]) or [], "verified_trace"
+                norm = _normalize_tool_name_list(te[key])
+                if norm is None:
+                    return None, "invalid_tool_evidence"
+                return norm, "verified_trace"
 
         # Non-empty last_turn_tools is authoritative
         if isinstance(te.get("last_turn_tools"), list) and len(te["last_turn_tools"]) > 0:
-            return _normalize_tool_name_list(te["last_turn_tools"]) or [], "verified_trace"
+            norm = _normalize_tool_name_list(te["last_turn_tools"])
+            if norm is None:
+                return None, "invalid_tool_evidence"
+            return norm, "verified_trace"
 
-        # 2. Langflow / Langfuse full_trace: explicit tools_called array takes precedence over spans
+        # 2. Langflow / Langfuse full_trace: single authoritative tools_called summary
         full_trace = te.get("full_trace")
         if isinstance(full_trace, dict):
             spans = full_trace.get("spans")
             if isinstance(spans, list):
-                explicit_tools_seen = False
-                explicit_tools: list[str] = []
+                candidate_lists: list[list[str]] = []
                 for sp in spans:
                     if not isinstance(sp, dict):
                         continue
@@ -578,25 +595,25 @@ def extract_verified_tool_calls(
                         if not isinstance(data_obj, dict):
                             continue
                         tr_obj = data_obj.get("trace")
+                        raw_candidate: Any = None
                         if isinstance(tr_obj, dict) and isinstance(
                             tr_obj.get("tools_called"), list
                         ):
-                            explicit_tools_seen = True
-                            explicit_tools.extend(
-                                _normalize_tool_name_list(tr_obj["tools_called"]) or []
-                            )
+                            raw_candidate = tr_obj["tools_called"]
                         elif isinstance(data_obj.get("tools_called"), list):
-                            explicit_tools_seen = True
-                            explicit_tools.extend(
-                                _normalize_tool_name_list(data_obj["tools_called"]) or []
-                            )
+                            raw_candidate = data_obj["tools_called"]
                         elif isinstance(data_obj.get("tool_calls"), list):
-                            explicit_tools_seen = True
-                            explicit_tools.extend(
-                                _normalize_tool_name_list(data_obj["tool_calls"]) or []
-                            )
-                if explicit_tools_seen:
-                    return explicit_tools, "verified_trace"
+                            raw_candidate = data_obj["tool_calls"]
+                        if raw_candidate is not None:
+                            norm = _normalize_tool_name_list(raw_candidate)
+                            if norm is None:
+                                return None, "invalid_tool_evidence"
+                            candidate_lists.append(norm)
+                if candidate_lists:
+                    first = candidate_lists[0]
+                    if all(c == first for c in candidate_lists[1:]):
+                        return first, "verified_trace"
+                    return None, "conflicting_tool_evidence"
 
                 # Fallback within spans: explicit TOOL-typed spans (dedup by span id, NOT name)
                 span_tools: list[str] = []
@@ -643,13 +660,19 @@ def extract_verified_tool_calls(
         if isinstance(turn_facts, dict):
             for key in ("tools_called", "tool_calls", "actual_tool_calls"):
                 if isinstance(turn_facts.get(key), list):
-                    return _normalize_tool_name_list(turn_facts[key]) or [], "verified_trace"
+                    norm = _normalize_tool_name_list(turn_facts[key])
+                    if norm is None:
+                        return None, "invalid_tool_evidence"
+                    return norm, "verified_trace"
 
     # 4. Explicit structured tool_calls in parsed response JSON (not prose)
     if isinstance(parsed_response, dict):
         for key in ("actual_tool_calls", "tool_calls", "tools_called"):
             if isinstance(parsed_response.get(key), list):
-                return _normalize_tool_name_list(parsed_response[key]) or [], "verified_response"
+                norm = _normalize_tool_name_list(parsed_response[key])
+                if norm is None:
+                    return None, "invalid_tool_evidence"
+                return norm, "verified_response"
 
     if is_verified_trace:
         return None, "unknown_no_tool_evidence"
@@ -661,15 +684,17 @@ def format_multiturn_text(
     *,
     empty_marker: str = "—",
 ) -> str:
-    """Format ordered per-turn text for Case grain (clean single-turn, [Turn N] multi-turn)."""
+    """Format ordered per-turn text for Case grain (preserves exact non-empty text)."""
     if not entries:
         return ""
     if len(entries) == 1:
-        return (entries[0][1] or "").strip()
-    if all(not (val or "").strip() for _, val in entries):
+        val = entries[0][1]
+        return val if (val is not None and val.strip() != "") else ""
+    if all(val is None or val.strip() == "" for _, val in entries):
         return ""
     return "\n".join(
-        f"[Turn {t_idx}] {(val or '').strip() or empty_marker}" for t_idx, val in entries
+        f"[Turn {t_idx}] {val if (val is not None and val.strip() != '') else empty_marker}"
+        for t_idx, val in entries
     )
 
 
