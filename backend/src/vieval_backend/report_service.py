@@ -42,6 +42,7 @@ from vieval_backend.review_service import (
     get_blind_locked_case_ids_for_user,
 )
 from vieval_core.artifacts import LocalFilesystemArtifactStore
+from vieval_core.logging import redact_sensitive_data
 from vieval_core.reporting import (
     AI_VERDICT_SOURCE_PREFIXES,
     BUILTIN_DEFAULT_14_TEMPLATE_ID,
@@ -228,11 +229,12 @@ def _resolve_configured_structured_path(
     path: str | None,
     parsed_resp: Any,
     trace_extracted: dict[str, Any],
+    allow_trace_sources: bool = True,
 ) -> tuple[Any, str]:
-    """Safely resolve a target/profile-configured JSONPath for card/suggestion (R26).
+    """Safely resolve a target/profile-configured JSONPath for card/suggestion (R26, F02-F03).
 
-    Never uses eval/exec, enforces secret restriction, and validates structured shape
-    (dict or list — never raw prose strings).
+    Never uses eval/exec, enforces secret restriction & nested redaction, gates trace
+    sources behind VALID_TRACE_STATUSES, and distinguishes missing/null/empty/malformed.
     """
     if not path or not isinstance(path, str) or not path.strip():
         return None, "not_configured"
@@ -240,24 +242,40 @@ def _resolve_configured_structured_path(
     if is_path_secret_restricted(cleaned):
         return None, "secret_blocked"
 
-    # Try parsed response first, then trace_extracted (including full_trace)
-    ft_root = trace_extracted.get("full_trace") if isinstance(trace_extracted, dict) else None
-    for source_label, root_obj in (
-        ("response", parsed_resp),
-        ("trace", trace_extracted),
-        ("full_trace", ft_root),
-    ):
+    sources: list[tuple[str, Any]] = [("response", parsed_resp)]
+    if allow_trace_sources:
+        ft_root = (
+            trace_extracted.get("full_trace") if isinstance(trace_extracted, dict) else None
+        )
+        sources.append(("trace", trace_extracted))
+        sources.append(("full_trace", ft_root))
+
+    saw_null = False
+    saw_empty = False
+    saw_invalid_shape = False
+    for source_label, root_obj in sources:
         if not isinstance(root_obj, dict):
             continue
         val, found = resolve_field_value(root_obj, cleaned)
-        if not found or val is None:
+        if not found:
+            continue
+        if val is None:
+            saw_null = True
             continue
         if isinstance(val, (dict, list)):
             if len(val) == 0:
-                return None, "not_supplied"
-            return val, f"extracted_configured_{source_label}"
+                saw_empty = True
+                continue
+            return redact_sensitive_data(val), f"extracted_configured_{source_label}"
+        saw_invalid_shape = True
+
+    if saw_invalid_shape:
         return None, "invalid_mapping_shape"
-    return None, "not_supplied"
+    if saw_empty:
+        return None, "configured_value_empty"
+    if saw_null:
+        return None, "configured_value_null"
+    return None, "configured_path_missing"
 
 
 def _extract_card_and_suggestion(
@@ -265,100 +283,126 @@ def _extract_card_and_suggestion(
     trace_extracted: dict[str, Any],
     *,
     trace_status: str | None = None,
-    configured_card_paths: list[str] | None = None,
-    configured_suggestion_paths: list[str] | None = None,
+    target_card_paths: list[str] | None = None,
+    target_suggestion_paths: list[str] | None = None,
+    profile_card_paths: list[str] | None = None,
+    profile_suggestion_paths: list[str] | None = None,
 ) -> tuple[Any, str, Any, str]:
-    """Extract card_render_object & suggestion with explicit provenance diagnostics (R25-R26).
+    """Extract card_render_object & suggestion with per-turn provenance diagnostics (F02-F03).
 
-    Returns (card_value, card_status, suggestion_value, suggestion_status).
-    Never fabricates cards from tool JSON or suggestions from natural-language closing questions.
+    - Target response_mapping paths evaluate on final parsed response (and verified trace).
+    - Per-turn TraceExtractionProfile paths evaluate ONLY when trace_status is verified.
+    - Malformed standard fields produce 'malformed_standard_field' rather than silent absence.
+    - Nested secrets are always redacted. Never fabricates from tool JSON or prose.
     """
-    card_render: Any = None
-    card_status = "not_supplied"
-    suggestion: Any = None
-    suggestion_status = "not_supplied"
-
-    # 1. Target-scoped / TraceExtractionProfile-scoped configured paths (R26)
-    for cpath in configured_card_paths or []:
-        val, st = _resolve_configured_structured_path(
-            path=cpath, parsed_resp=parsed_resp, trace_extracted=trace_extracted
-        )
-        if val is not None:
-            card_render, card_status = val, st
-            break
-        if st in {"invalid_mapping_shape", "secret_blocked"}:
-            card_status = st
-
-    for spath in configured_suggestion_paths or []:
-        val, st = _resolve_configured_structured_path(
-            path=spath, parsed_resp=parsed_resp, trace_extracted=trace_extracted
-        )
-        if val is not None:
-            suggestion, suggestion_status = val, st
-            break
-        if st in {"invalid_mapping_shape", "secret_blocked"}:
-            suggestion_status = st
-
-    # 2. Standard structured fields in parsed response
-    if card_render is None and card_status == "not_supplied":
-        val = _extract_structured_field(
-            parsed_resp,
-            ("card_render_object", "cards", "card_render", "attachments", "ui_cards", "card_items"),
-        )
-        if isinstance(val, (dict, list)) and len(val) > 0:
-            card_render, card_status = val, "extracted_response"
-
-    if suggestion is None and suggestion_status == "not_supplied":
-        val = _extract_structured_field(
-            parsed_resp,
-            (
-                "custom_actual_chatbot_suggestion",
-                "suggestions",
-                "suggested_replies",
-                "quick_replies",
-            ),
-        )
-        if isinstance(val, (dict, list)) and len(val) > 0:
-            suggestion, suggestion_status = val, "extracted_response"
-
-    # 3. Normalized trace extracted fields (only when trace is verified)
     is_verified_trace = str(trace_status or "").lower() in VALID_TRACE_STATUSES
-    if isinstance(trace_extracted, dict) and is_verified_trace:
-        if card_render is None and card_status == "not_supplied":
-            for k in ("card_render_object", "card_items", "cards"):
-                val = trace_extracted.get(k)
-                if isinstance(val, (dict, list)) and len(val) > 0:
-                    card_render, card_status = val, "extracted_trace"
-                    break
-        if suggestion is None and suggestion_status == "not_supplied":
-            for k in ("custom_actual_chatbot_suggestion", "suggestions", "suggested_replies"):
-                val = trace_extracted.get(k)
-                if isinstance(val, (dict, list)) and len(val) > 0:
-                    suggestion, suggestion_status = val, "extracted_trace"
-                    break
-        selected = trace_extracted.get("selected_fields")
-        if isinstance(selected, dict):
-            if card_render is None and card_status == "not_supplied":
-                for k in ("card_render_object", "card_items", "cards"):
-                    entry = selected.get(k)
-                    val = entry.get("value") if isinstance(entry, dict) else entry
-                    if isinstance(val, (dict, list)) and len(val) > 0:
-                        card_render, card_status = val, "extracted_trace_selected"
-                        break
-            if suggestion is None and suggestion_status == "not_supplied":
-                for k in ("custom_actual_chatbot_suggestion", "suggestions"):
-                    entry = selected.get(k)
-                    val = entry.get("value") if isinstance(entry, dict) else entry
-                    if isinstance(val, (dict, list)) and len(val) > 0:
-                        suggestion, suggestion_status = val, "extracted_trace_selected"
-                        break
-    elif not is_verified_trace:
-        if card_render is None and card_status == "not_supplied":
-            card_status = "missing_trace"
-        if suggestion is None and suggestion_status == "not_supplied":
-            suggestion_status = "missing_trace"
 
-    return card_render, card_status, suggestion, suggestion_status
+    def _resolve_one(
+        *,
+        t_paths: list[str],
+        p_paths: list[str],
+        resp_keys: tuple[str, ...],
+        trace_keys: tuple[str, ...],
+        selected_keys: tuple[str, ...],
+    ) -> tuple[Any, str]:
+        diag_status = "not_supplied"
+
+        # 1a. Target-scoped configured paths (response first, trace only if verified)
+        for path in t_paths:
+            val, st = _resolve_configured_structured_path(
+                path=path,
+                parsed_resp=parsed_resp,
+                trace_extracted=trace_extracted,
+                allow_trace_sources=is_verified_trace,
+            )
+            if val is not None:
+                return val, st
+            if st != "not_configured":
+                diag_status = st
+
+        # 1b. Per-turn TraceExtractionProfile paths (strictly gated on verified trace)
+        if p_paths:
+            if not is_verified_trace:
+                if diag_status == "not_supplied":
+                    diag_status = "missing_trace"
+            else:
+                for path in p_paths:
+                    val, st = _resolve_configured_structured_path(
+                        path=path,
+                        parsed_resp=None,
+                        trace_extracted=trace_extracted,
+                        allow_trace_sources=True,
+                    )
+                    if val is not None:
+                        return val, st
+                    if st != "not_configured" and diag_status == "not_supplied":
+                        diag_status = st
+
+        # 2. Standard structured fields in final parsed response
+        if isinstance(parsed_resp, dict):
+            raw_std = _extract_structured_field(parsed_resp, resp_keys)
+            if raw_std is not None:
+                if isinstance(raw_std, (dict, list)):
+                    if len(raw_std) > 0:
+                        return redact_sensitive_data(raw_std), "extracted_response"
+                else:
+                    return None, "malformed_standard_field"
+
+        # 3. Normalized trace extracted fields (strictly gated on verified trace)
+        if is_verified_trace and isinstance(trace_extracted, dict):
+            for k in trace_keys:
+                if k in trace_extracted and trace_extracted[k] is not None:
+                    val = trace_extracted[k]
+                    if isinstance(val, (dict, list)):
+                        if len(val) > 0:
+                            return redact_sensitive_data(val), "extracted_trace"
+                    elif val != "":
+                        return None, "malformed_standard_field"
+            selected = trace_extracted.get("selected_fields")
+            if isinstance(selected, dict):
+                for k in selected_keys:
+                    if k in selected and selected[k] is not None:
+                        entry = selected[k]
+                        val = entry.get("value") if isinstance(entry, dict) else entry
+                        if val is None:
+                            continue
+                        if isinstance(val, (dict, list)):
+                            if len(val) > 0:
+                                return redact_sensitive_data(val), "extracted_trace_selected"
+                        elif val != "":
+                            return None, "malformed_standard_field"
+        elif not is_verified_trace and diag_status == "not_supplied":
+            diag_status = "missing_trace"
+
+        return None, diag_status
+
+    card_val, card_st = _resolve_one(
+        t_paths=target_card_paths or [],
+        p_paths=profile_card_paths or [],
+        resp_keys=(
+            "card_render_object",
+            "cards",
+            "card_render",
+            "attachments",
+            "ui_cards",
+            "card_items",
+        ),
+        trace_keys=("card_render_object", "card_items", "cards"),
+        selected_keys=("card_render_object", "card_items", "cards"),
+    )
+    sugg_val, sugg_st = _resolve_one(
+        t_paths=target_suggestion_paths or [],
+        p_paths=profile_suggestion_paths or [],
+        resp_keys=(
+            "custom_actual_chatbot_suggestion",
+            "suggestions",
+            "suggested_replies",
+            "quick_replies",
+        ),
+        trace_keys=("custom_actual_chatbot_suggestion", "suggestions", "suggested_replies"),
+        selected_keys=("custom_actual_chatbot_suggestion", "suggestions"),
+    )
+    return card_val, card_st, sugg_val, sugg_st
 
 
 def _extract_case_identity(
@@ -367,11 +411,12 @@ def _extract_case_identity(
     external_case_key: str,
     tc: TestCase | None,
 ) -> tuple[str, str, str, str, str]:
-    """Resolve (user_id, section_name, sheet_name, business_category, section_provenance) (R21).
+    """Resolve (user_id, section_name, sheet_name, business_category, section_provenance) (F01).
 
-    Distinguishes explicit business section/category from legacy importer sheet-name fallback
-    (where business_domain == source_sheet and original category was stored in TestCase.title).
-    Never duplicates worksheet name as section_name unless explicitly configured.
+    - Honors explicit user-configured section_name (even if it equals sheet_name).
+    - Title fallback fires ONLY for verified legacy importer provenance
+      (business_domain == source_sheet == sheet_name with non-empty source_row_numbers).
+    - Arbitrary case titles without legacy sheet-fallback provenance never become section_name.
     """
     input_meta = merged_meta.get("input_metadata")
     if not isinstance(input_meta, dict):
@@ -399,24 +444,32 @@ def _extract_case_identity(
     bd = str(tc.business_domain or "").strip() if tc else ""
     tc_title = str(tc.title or "").strip() if tc else ""
 
-    # 1. Explicit user-configured section_name
-    if explicit_section and (
-        bool(merged_meta.get("section_name_explicit"))
-        or explicit_section != sheet_name
-    ):
+    source_rows = merged_meta.get("source_row_numbers")
+    has_legacy_importer_provenance = bool(
+        sheet_name
+        and bd
+        and bd == sheet_name
+        and merged_meta.get("source_sheet") == sheet_name
+        and isinstance(source_rows, list)
+        and len(source_rows) > 0
+    )
+
+    # 1. Explicit user-configured section_name (honored even if equal to sheet_name)
+    if "section_name" in merged_meta and explicit_section:
         section_name = explicit_section
         section_prov = "explicit_section"
     # 2. Explicit category metadata
-    elif explicit_category and explicit_category != sheet_name:
+    elif "category" in merged_meta and explicit_category:
         section_name = explicit_category
         section_prov = "explicit_category"
     # 3. Persisted business_domain distinct from worksheet name
     elif bd and bd != sheet_name:
         section_name = bd
         section_prov = "business_domain"
-    # 4. Legacy importer fallback: business_domain == source_sheet, real category in tc.title
+    # 4. Verified legacy importer fallback: bd == source_sheet + source_row_numbers provenance
     elif (
-        tc_title
+        has_legacy_importer_provenance
+        and tc_title
         and tc_title != sheet_name
         and tc_title != external_case_key
     ):
@@ -598,10 +651,12 @@ def _build_run_row_context(
     ).scalars().all()
     trace_by_turn: dict[str, TurnTraceEvidence] = {tr.turn_execution_id: tr for tr in trace_rows}
 
-    # Discover configured trace extraction fields & target-scoped card/suggestion paths (R26)
+    # Discover configured trace extraction fields & per-profile / target-scoped paths (F02)
     configured_trace_fields: list[str] = []
-    configured_card_paths: list[str] = []
-    configured_suggestion_paths: list[str] = []
+    target_card_paths: list[str] = []
+    target_suggestion_paths: list[str] = []
+    profile_card_paths_by_id: dict[str, list[str]] = defaultdict(list)
+    profile_suggestion_paths_by_id: dict[str, list[str]] = defaultdict(list)
 
     if run.target_version_id:
         tv = db.get(TargetVersion, run.target_version_id)
@@ -611,14 +666,14 @@ def _build_run_row_context(
             if isinstance(rm, dict):
                 for ck in ("card_render_object_path", "card_path", "cards_path"):
                     if isinstance(rm.get(ck), str) and rm[ck].strip():
-                        configured_card_paths.append(rm[ck].strip())
+                        target_card_paths.append(rm[ck].strip())
                 for sk in (
                     "custom_actual_chatbot_suggestion_path",
                     "suggestion_path",
                     "suggestions_path",
                 ):
                     if isinstance(rm.get(sk), str) and rm[sk].strip():
-                        configured_suggestion_paths.append(rm[sk].strip())
+                        target_suggestion_paths.append(rm[sk].strip())
 
     profile_ids = {tr.extraction_profile_id for tr in trace_rows if tr.extraction_profile_id}
     if profile_ids:
@@ -637,12 +692,12 @@ def _build_run_row_context(
                     fcat = str(fld.get("category") or "").lower()
                     if isinstance(spath, str) and spath.strip() and fld.get("enabled", True):
                         if fcat == "cards" or fkey in ("card_render_object", "card_items"):
-                            configured_card_paths.append(spath.strip())
+                            profile_card_paths_by_id[prof.id].append(spath.strip())
                         elif fcat == "suggestions" or fkey in (
                             "custom_actual_chatbot_suggestion",
                             "suggestions",
                         ):
-                            configured_suggestion_paths.append(spath.strip())
+                            profile_suggestion_paths_by_id[prof.id].append(spath.strip())
                 for fld in cfg.get("custom_jsonpaths", []) or []:
                     if isinstance(fld, dict) and fld.get("key"):
                         configured_trace_fields.append(f"trace.extracted.{fld['key']}")
@@ -856,12 +911,19 @@ def _build_run_row_context(
         if not isinstance(trace_extracted, dict):
             trace_extracted = {}
 
+        turn_prof_id = tr.extraction_profile_id if tr else None
         card_render, card_status, suggestion, suggestion_status = _extract_card_and_suggestion(
             parsed_resp,
             trace_extracted,
             trace_status=trace_status,
-            configured_card_paths=configured_card_paths,
-            configured_suggestion_paths=configured_suggestion_paths,
+            target_card_paths=target_card_paths,
+            target_suggestion_paths=target_suggestion_paths,
+            profile_card_paths=(
+                profile_card_paths_by_id.get(turn_prof_id, []) if turn_prof_id else []
+            ),
+            profile_suggestion_paths=(
+                profile_suggestion_paths_by_id.get(turn_prof_id, []) if turn_prof_id else []
+            ),
         )
         actual_tool_calls, tool_calls_status = extract_verified_tool_calls(
             trace_extracted,
@@ -1093,18 +1155,18 @@ def _build_run_row_context(
                 preserve_empty_lists=True,
             )
             case_card_status = (
-                next(
-                    (p["card_status"] for p in turn_payloads if p["card_render"] is not None),
-                    None,
+                format_multiturn_structured(
+                    [(p["te"].turn_index, p["card_status"]) for p in turn_payloads]
                 )
-                or (turn_payloads[-1]["card_status"] if turn_payloads else "not_supplied")
+                if turn_payloads
+                else "not_supplied"
             )
             case_suggestion_status = (
-                next(
-                    (p["suggestion_status"] for p in turn_payloads if p["suggestion"] is not None),
-                    None,
+                format_multiturn_structured(
+                    [(p["te"].turn_index, p["suggestion_status"]) for p in turn_payloads]
                 )
-                or (turn_payloads[-1]["suggestion_status"] if turn_payloads else "not_supplied")
+                if turn_payloads
+                else "not_supplied"
             )
 
             case_trace_status = "not_configured"
