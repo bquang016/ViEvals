@@ -10,6 +10,7 @@ export interface ModalDialogProps {
   description?: string;
   children: ReactNode;
   className?: string;
+  bodyClassName?: string;
 }
 
 function ignoreVePortal(event: { target: EventTarget | null; preventDefault: () => void }) {
@@ -26,6 +27,7 @@ export function ModalDialog({
   description,
   children,
   className,
+  bodyClassName,
 }: ModalDialogProps) {
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -36,7 +38,7 @@ export function ModalDialog({
           onInteractOutside={ignoreVePortal}
           onFocusOutside={ignoreVePortal}
           className={cn(
-            "fixed top-1/2 left-1/2 z-50 flex max-h-[90vh] w-full max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-5 text-[var(--ve-text-primary)] shadow-[var(--ve-shadow-lg)]",
+            "fixed top-1/2 left-1/2 z-50 flex max-h-[90vh] w-full max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-[var(--ve-border-default)] bg-[var(--ve-bg-elevated)] p-5 text-[var(--ve-text-primary)] shadow-[var(--ve-shadow-lg)] focus:outline-none",
             className,
           )}
         >
@@ -58,7 +60,9 @@ export function ModalDialog({
               <X className="h-4 w-4" />
             </DialogPrimitive.Close>
           </div>
-          <div className="mt-4 min-h-0 flex-1 overflow-y-auto">{children}</div>
+          <div className={cn("mt-4 min-h-0 flex-1 overflow-y-auto", bodyClassName)}>
+            {children}
+          </div>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
