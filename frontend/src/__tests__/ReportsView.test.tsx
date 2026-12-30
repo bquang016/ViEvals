@@ -208,8 +208,12 @@ describe("ReportsView & Smart Report Builder (Phase 7)", () => {
       expect(screen.getByTestId("report-preview-table")).toBeInTheDocument();
     });
 
-    // Switch to Expanded (13+N) mode and verify discovered dynamic trace field appears
-    fireEvent.click(screen.getByTestId("report-mode-expanded_13_plus"));
+    // Default mode label must be "Mặc định" (no Mentor 13 branding)
+    expect(screen.getByTestId("report-mode-default_14")).toHaveTextContent("Mặc định");
+    expect(screen.queryByText(/Mentor 13/i)).not.toBeInTheDocument();
+
+    // Switch to Expanded (14+N) mode and verify discovered dynamic trace field appears
+    fireEvent.click(screen.getByTestId("report-mode-expanded_14_plus"));
     await waitFor(() => {
       expect(screen.getByText("custom_branch_code")).toBeInTheDocument();
     });

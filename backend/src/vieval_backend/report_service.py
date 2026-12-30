@@ -43,17 +43,25 @@ from vieval_backend.review_service import (
 from vieval_core.artifacts import LocalFilesystemArtifactStore
 from vieval_core.reporting import (
     AI_VERDICT_SOURCE_PREFIXES,
+    BUILTIN_DEFAULT_TEMPLATE_ID,
+    BUILTIN_DEFAULT_TEMPLATE_NAME,
     BUILTIN_MENTOR_TEMPLATE_ID,
     BUILTIN_MENTOR_TEMPLATE_NAME,
+    BUILTIN_TEMPLATE_IDS,
     VALID_TRACE_STATUSES,
     XLSX_CONTENT_TYPE,
     ReportFilterSpec,
     ReportTemplateConfig,
+    build_default_14_columns_preset,
     build_mentor_13_columns_preset,
     compute_independent_agreement,
     compute_run_report_metrics,
     compute_template_hash,
     discover_report_fields,
+    extract_canonical_response_text,
+    extract_verified_tool_calls,
+    format_multiturn_structured,
+    format_multiturn_text,
     normalize_report_status,
     render_xlsx_bytes,
     resolve_report_table,
@@ -190,43 +198,154 @@ def _load_artifact_text(
         return None, None
 
 
-def _extract_response_text(parsed: Any, fallback_text: str) -> str:
-    """Extract clean human-readable chatbot reply from parsed JSON response if structured."""
-    if isinstance(parsed, dict):
-        for key in (
-            "actual_chatbot_response",
-            "response_text",
-            "answer",
-            "message",
-            "text",
-            "content",
-            "output",
-            "reply",
-        ):
-            val = parsed.get(key)
-            if isinstance(val, str) and val.strip():
-                return val
-        data = parsed.get("data")
-        if isinstance(data, dict):
-            for key in ("text", "answer", "message", "content", "reply", "response"):
-                val = data.get(key)
-                if isinstance(val, str) and val.strip():
-                    return val
-    return fallback_text
+_TECHNICAL_AGGREGATE_CODES: frozenset[str] = frozenset(
+    {"__case_aggregate__", "__turn_aggregate__"}
+)
 
 
 def _extract_structured_field(parsed: Any, keys: tuple[str, ...]) -> Any:
     if not isinstance(parsed, dict):
         return None
     for k in keys:
-        if k in parsed and parsed[k] is not None:
+        if k in parsed and parsed[k] not in (None, "", [], {}):
             return parsed[k]
     data = parsed.get("data")
     if isinstance(data, dict):
         for k in keys:
-            if k in data and data[k] is not None:
+            if k in data and data[k] not in (None, "", [], {}):
                 return data[k]
     return None
+
+
+def _extract_card_and_suggestion(
+    parsed_resp: Any,
+    trace_extracted: dict[str, Any],
+) -> tuple[Any, Any]:
+    """Extract card_render_object & suggestion from parsed response or normalized trace."""
+    card_render = _extract_structured_field(
+        parsed_resp,
+        ("card_render_object", "cards", "card_render", "attachments", "ui_cards", "card_items"),
+    )
+    suggestion = _extract_structured_field(
+        parsed_resp,
+        (
+            "custom_actual_chatbot_suggestion",
+            "suggestions",
+            "suggested_replies",
+            "quick_replies",
+        ),
+    )
+
+    if isinstance(trace_extracted, dict):
+        if card_render is None:
+            for k in ("card_render_object", "card_items", "cards"):
+                val = trace_extracted.get(k)
+                if val not in (None, "", [], {}):
+                    card_render = val
+                    break
+        if suggestion is None:
+            for k in ("custom_actual_chatbot_suggestion", "suggestions", "suggested_replies"):
+                val = trace_extracted.get(k)
+                if val not in (None, "", [], {}):
+                    suggestion = val
+                    break
+        selected = trace_extracted.get("selected_fields")
+        if isinstance(selected, dict):
+            if card_render is None:
+                for k in ("card_render_object", "card_items", "cards"):
+                    entry = selected.get(k)
+                    val = entry.get("value") if isinstance(entry, dict) else entry
+                    if val not in (None, "", [], {}):
+                        card_render = val
+                        break
+            if suggestion is None:
+                for k in ("custom_actual_chatbot_suggestion", "suggestions"):
+                    entry = selected.get(k)
+                    val = entry.get("value") if isinstance(entry, dict) else entry
+                    if val not in (None, "", [], {}):
+                        suggestion = val
+                        break
+    return card_render, suggestion
+
+
+def _extract_case_identity(
+    merged_meta: dict[str, Any],
+    *,
+    external_case_key: str,
+    case_category: str,
+) -> tuple[str, str, str]:
+    """Resolve (user_id, section_name, sheet_name) from persisted case/turn metadata."""
+    input_meta = merged_meta.get("input_metadata")
+    if not isinstance(input_meta, dict):
+        input_meta = {}
+    provenance = merged_meta.get("provenance")
+    if not isinstance(provenance, dict):
+        provenance = {}
+
+    user_id = str(
+        merged_meta.get("user_id")
+        or input_meta.get("user_id")
+        or merged_meta.get("external_user_id")
+        or external_case_key
+    ).strip()
+    section_name = str(merged_meta.get("section_name") or case_category).strip()
+    sheet_name = str(
+        merged_meta.get("source_sheet")
+        or merged_meta.get("sheet_name")
+        or provenance.get("sheet_name")
+        or ""
+    ).strip()
+    return user_id, section_name, sheet_name
+
+
+def _extract_turn_precond(
+    tt: TestTurn | None,
+    merged_meta: dict[str, Any],
+) -> str:
+    """Resolve custom_precond from TestTurn.preconditions_json or fallback metadata."""
+    if tt is not None and tt.preconditions_json:
+        parsed = _json_loads_safe(tt.preconditions_json, None)
+        if isinstance(parsed, dict):
+            raw = parsed.get("raw")
+            if isinstance(raw, str) and raw.strip():
+                return raw.strip()
+            entries = parsed.get("entries")
+            if isinstance(entries, list) and entries:
+                parts: list[str] = []
+                for e in entries:
+                    if isinstance(e, str) and e.strip():
+                        parts.append(e.strip())
+                    elif isinstance(e, dict):
+                        val = e.get("raw") or e.get("value") or e.get("text")
+                        if val:
+                            parts.append(str(val).strip())
+                if parts:
+                    return "; ".join(parts)
+            resolved_meta = parsed.get("resolved_metadata")
+            if isinstance(resolved_meta, dict) and resolved_meta:
+                return json.dumps(resolved_meta, ensure_ascii=False, sort_keys=True)
+        elif isinstance(parsed, list) and parsed:
+            return "; ".join(str(x).strip() for x in parsed if str(x).strip())
+        elif isinstance(parsed, str) and parsed.strip():
+            return parsed.strip()
+        elif isinstance(tt.preconditions_json, str) and tt.preconditions_json.strip():
+            raw_s = tt.preconditions_json.strip()
+            if raw_s not in ("{}", "[]", "null"):
+                return raw_s
+
+    return str(merged_meta.get("custom_precond") or merged_meta.get("precond") or "").strip()
+
+
+def _combine_verdicts(verdicts: list[str | None]) -> str | None:
+    clean = [normalize_report_status(v) for v in verdicts if v]
+    if not clean:
+        return None
+    for priority in ("FAIL", "ERROR", "BLOCKED", "UNCERTAIN", "CANCELLED", "PENDING"):
+        if priority in clean:
+            return priority
+    if all(v == "PASS" for v in clean):
+        return "PASS"
+    return clean[0]
 
 
 def _qc_provenance_label(hr: HumanReview | None) -> str:
@@ -365,60 +484,83 @@ def _build_run_row_context(
     # Budget ledger for cost metadata
     ledger = db.get(RunBudgetLedger, run.id)
 
-    # Group turns by case
+    # Group turns by case ordered deterministically by (turn_index, id)
     turns_by_case: dict[str, list[TurnExecution]] = defaultdict(list)
     for t in turn_execs:
         turns_by_case[t.case_execution_id].append(t)
+    for cid in turns_by_case:
+        turns_by_case[cid].sort(key=lambda t: (t.turn_index, t.id))
 
     def _summarize_eval_list(items: list[EvaluationResult]) -> dict[str, Any]:
         hybrid_row = next((r for r in items if r.criterion_code == "overall_hybrid"), None)
         if hybrid_row is None:
             hybrid_row = next((r for r in items if r.evaluator_kind == "hybrid"), None)
-        rule_rows = [r for r in items if r.evaluator_kind in ("rule", "deterministic")]
+        agg_rows = [r for r in items if r.criterion_code in _TECHNICAL_AGGREGATE_CODES]
+        rule_rows = [
+            r
+            for r in items
+            if r.evaluator_kind in ("rule", "deterministic")
+            and r.criterion_code not in _TECHNICAL_AGGREGATE_CODES
+        ]
         judge_rows = [r for r in items if r.evaluator_kind in ("llm_judge", "judge")]
 
         rule_verdict = None
         rule_reason = None
         if rule_rows:
-            verdicts = [normalize_report_status(r.verdict) for r in rule_rows]
-            if "FAIL" in verdicts:
-                rule_verdict = "FAIL"
-            elif "ERROR" in verdicts:
-                rule_verdict = "ERROR"
-            elif "UNCERTAIN" in verdicts:
-                rule_verdict = "UNCERTAIN"
-            elif all(v == "PASS" for v in verdicts):
-                rule_verdict = "PASS"
-            else:
-                rule_verdict = verdicts[0]
-            rule_reason = "; ".join(
-                f"{r.criterion_code}: {r.reason}" for r in rule_rows if r.reason
-            ) or None
+            rule_verdict = _combine_verdicts([r.verdict for r in rule_rows])
+            rule_reason = (
+                "; ".join(f"{r.criterion_code}: {r.reason}" for r in rule_rows if r.reason)
+                or None
+            )
 
         judge_verdict = None
         judge_reason = None
         judge_score = None
         if judge_rows:
-            jr = judge_rows[0]
-            judge_verdict = normalize_report_status(jr.verdict)
-            judge_reason = jr.reason or None
-            judge_score = jr.numeric_score
+            judge_verdict = _combine_verdicts([r.verdict for r in judge_rows])
+            if len(judge_rows) == 1:
+                judge_reason = (judge_rows[0].reason or "").strip() or None
+            else:
+                judge_reason = (
+                    "; ".join(
+                        f"{r.criterion_code}: {r.reason.strip()}"
+                        for r in judge_rows
+                        if r.reason and r.reason.strip()
+                    )
+                    or None
+                )
+            scores = [r.numeric_score for r in judge_rows if r.numeric_score is not None]
+            judge_score = (sum(scores) / len(scores)) if scores else None
 
-        hybrid_verdict = (
-            normalize_report_status(hybrid_row.verdict)
-            if hybrid_row is not None
-            else (judge_verdict or rule_verdict)
+        # Business reasons from constituent criteria (never replace with generic __case_aggregate__)
+        business_reason_parts: list[str] = []
+        if judge_reason:
+            business_reason_parts.append(judge_reason)
+        if rule_reason:
+            business_reason_parts.append(rule_reason)
+        business_reason = "; ".join(business_reason_parts) or None
+
+        agg_verdict = _combine_verdicts([r.verdict for r in agg_rows]) if agg_rows else None
+        agg_reason = next(
+            (r.reason.strip() for r in agg_rows if r.reason and r.reason.strip()),
+            None,
         )
-        hybrid_reason = (
-            hybrid_row.reason
-            if hybrid_row is not None and hybrid_row.reason
-            else (judge_reason or rule_reason)
-        )
-        hybrid_score = (
-            hybrid_row.numeric_score
-            if hybrid_row is not None and hybrid_row.numeric_score is not None
-            else judge_score
-        )
+
+        if hybrid_row is not None:
+            hybrid_verdict = normalize_report_status(hybrid_row.verdict)
+            hybrid_reason = (
+                (hybrid_row.reason or "").strip() or business_reason or agg_reason
+            )
+            hybrid_score = (
+                hybrid_row.numeric_score
+                if hybrid_row.numeric_score is not None
+                else judge_score
+            )
+        else:
+            hybrid_verdict = agg_verdict or _combine_verdicts([rule_verdict, judge_verdict])
+            hybrid_reason = business_reason or agg_reason
+            hybrid_score = judge_score
+
         criteria_map = {
             r.criterion_code: {
                 "verdict": normalize_report_status(r.verdict),
@@ -427,6 +569,7 @@ def _build_run_row_context(
                 "evaluator_kind": r.evaluator_kind,
             }
             for r in items
+            if r.criterion_code not in _TECHNICAL_AGGREGATE_CODES
         }
         return {
             "hybrid_verdict": hybrid_verdict,
@@ -440,6 +583,107 @@ def _build_run_row_context(
             "criteria": criteria_map,
         }
 
+    def _extract_turn_payload(
+        te: TurnExecution,
+        tc_vars: dict[str, Any],
+    ) -> dict[str, Any]:
+        tt = test_turns.get(te.test_turn_id)
+        tt_input = _json_loads_safe(tt.input_payload_json if tt else None, {})
+        resolved_input = _json_loads_safe(te.resolved_input_json, {})
+        req_meta = _json_loads_safe(te.request_metadata_json, {})
+        if not isinstance(req_meta, dict):
+            req_meta = {}
+
+        merged_meta = dict(tc_vars)
+        for k, v in req_meta.items():
+            if k not in merged_meta:
+                merged_meta[k] = v
+
+        input_text = ""
+        if isinstance(resolved_input, dict) and resolved_input.get("text"):
+            input_text = str(resolved_input["text"])
+        elif isinstance(tt_input, dict) and tt_input.get("text"):
+            input_text = str(tt_input["text"])
+        elif tt_input:
+            input_text = str(tt_input)
+
+        expected_behavior = (
+            tt.expected_behavior
+            if tt and tt.expected_behavior
+            else str(merged_meta.get("custom_nlp_expected_dialog") or "")
+        )
+        precond = _extract_turn_precond(tt, merged_meta)
+
+        raw_text, parsed_resp = _load_artifact_text(
+            db, artifact_store, te.raw_response_artifact_id
+        )
+        if raw_text is None and te.response_preview:
+            parsed_resp = _json_loads_safe(te.response_preview, None)
+        full_resp_text, resp_extract_status = extract_canonical_response_text(
+            raw_text,
+            parsed_resp,
+            fallback_preview=te.response_preview,
+        )
+        is_truncated_preview = bool(
+            raw_text is None
+            and te.raw_response_artifact_id
+            and resp_extract_status == "fallback_preview"
+        )
+
+        tr = trace_by_turn.get(te.id)
+        canonical_trace_id = (
+            tr.matched_trace_id
+            if tr and tr.is_current and tr.status in VALID_TRACE_STATUSES
+            else None
+        )
+        trace_status = tr.status if tr else te.trace_status
+        trace_extracted = (
+            _json_loads_safe(tr.normalized_evidence_json, {}) if tr else {}
+        )
+        if not isinstance(trace_extracted, dict):
+            trace_extracted = {}
+
+        card_render, suggestion = _extract_card_and_suggestion(parsed_resp, trace_extracted)
+        actual_tool_calls, tool_calls_status = extract_verified_tool_calls(
+            trace_extracted,
+            trace_status=trace_status,
+            parsed_response=parsed_resp,
+        )
+
+        usage_dict = _json_loads_safe(te.usage_metadata_json, {})
+        tokens_total = (
+            int(usage_dict["total_tokens"])
+            if isinstance(usage_dict, dict)
+            and isinstance(usage_dict.get("total_tokens"), (int, float))
+            else None
+        )
+
+        return {
+            "te": te,
+            "tt": tt,
+            "tr": tr,
+            "merged_meta": merged_meta,
+            "input_text": input_text,
+            "expected_behavior": expected_behavior,
+            "expected_output": _json_loads_safe(
+                tt.expected_output_json if tt else None, None
+            ),
+            "precond": precond,
+            "full_resp_text": full_resp_text,
+            "resp_extract_status": resp_extract_status,
+            "is_truncated_preview": is_truncated_preview,
+            "parsed_resp": parsed_resp,
+            "card_render": card_render,
+            "suggestion": suggestion,
+            "canonical_trace_id": canonical_trace_id,
+            "trace_status": trace_status,
+            "trace_provenance": tr.provenance if tr else "none",
+            "trace_extracted": trace_extracted,
+            "actual_tool_calls": actual_tool_calls,
+            "tool_calls_status": tool_calls_status,
+            "tokens_total": tokens_total,
+        }
+
     row_docs: list[dict[str, Any]] = []
 
     for ce in case_execs:
@@ -447,9 +691,6 @@ def _build_run_row_context(
         tc_vars = _json_loads_safe(tc.variables_json if tc else None, {})
         if not isinstance(tc_vars, dict):
             tc_vars = {}
-        tc_expected = _json_loads_safe(tc.case_expected_json if tc else None, {})
-        if not isinstance(tc_expected, dict):
-            tc_expected = {}
 
         case_category = (
             (tc.business_domain if tc and tc.business_domain else None)
@@ -461,75 +702,163 @@ def _build_run_row_context(
 
         case_turns = turns_by_case.get(ce.id, [])
         if row_granularity == "case":
-            # Build one aggregated case-level row document
+            # Build one aligned case-level row document preserving ALL turns in order
+            turn_payloads = [_extract_turn_payload(t, tc_vars) for t in case_turns]
             turn_latencies = [t.latency_ms for t in case_turns if t.latency_ms is not None]
             total_latency = sum(turn_latencies) if turn_latencies else None
-            first_turn = case_turns[0] if case_turns else None
             last_turn = case_turns[-1] if case_turns else None
+            last_payload = turn_payloads[-1] if turn_payloads else None
 
-            # Use case-level eval if present, else aggregate from turns
-            eff_eval = case_eval_summary
-            if eff_eval["hybrid_verdict"] is None and case_turns:
-                all_turn_evals: list[EvaluationResult] = []
-                for t in case_turns:
-                    all_turn_evals.extend(eval_by_turn.get(t.id, []))
-                eff_eval = _summarize_eval_list(all_turn_evals)
+            # Aggregate per-turn evaluations with case-level evaluations without generic masking
+            per_turn_evals = [
+                (t.turn_index, _summarize_eval_list(eval_by_turn.get(t.id, [])))
+                for t in case_turns
+            ]
+            turn_rule_verdict = _combine_verdicts(
+                [s["rule_verdict"] for _, s in per_turn_evals]
+            )
+            turn_rule_reason = (
+                format_multiturn_text([(idx, s["rule_reason"]) for idx, s in per_turn_evals])
+                or None
+            )
+            turn_judge_verdict = _combine_verdicts(
+                [s["judge_verdict"] for _, s in per_turn_evals]
+            )
+            turn_judge_reason = (
+                format_multiturn_text([(idx, s["judge_reason"]) for idx, s in per_turn_evals])
+                or None
+            )
+            turn_judge_scores = [
+                s["judge_score"] for _, s in per_turn_evals if s["judge_score"] is not None
+            ]
+            turn_judge_score = (
+                (sum(turn_judge_scores) / len(turn_judge_scores))
+                if turn_judge_scores
+                else None
+            )
+            turn_hybrid_verdict = _combine_verdicts(
+                [s["hybrid_verdict"] for _, s in per_turn_evals]
+            )
+            turn_hybrid_reason = (
+                format_multiturn_text([(idx, s["hybrid_reason"]) for idx, s in per_turn_evals])
+                or None
+            )
+
+            eff_rule_verdict = case_eval_summary["rule_verdict"] or turn_rule_verdict
+            eff_rule_reason = case_eval_summary["rule_reason"] or turn_rule_reason
+            eff_judge_verdict = case_eval_summary["judge_verdict"] or turn_judge_verdict
+            eff_judge_reason = case_eval_summary["judge_reason"] or turn_judge_reason
+            eff_judge_score = (
+                case_eval_summary["judge_score"]
+                if case_eval_summary["judge_score"] is not None
+                else turn_judge_score
+            )
+            eff_hybrid_verdict = case_eval_summary["hybrid_verdict"] or turn_hybrid_verdict
+            # Prefer real criterion reasons (turn/case) over generic __case_aggregate__ text
+            has_case_real_criteria = bool(case_eval_summary["criteria"])
+            eff_hybrid_reason = (
+                case_eval_summary["hybrid_reason"]
+                if has_case_real_criteria and case_eval_summary["hybrid_reason"]
+                else (
+                    turn_hybrid_reason
+                    or eff_judge_reason
+                    or eff_rule_reason
+                    or case_eval_summary["hybrid_reason"]
+                )
+            )
+            eff_hybrid_score = (
+                case_eval_summary["hybrid_score"]
+                if case_eval_summary["hybrid_score"] is not None
+                else eff_judge_score
+            )
+            merged_criteria = dict(case_eval_summary["criteria"])
+            for t_idx, s in per_turn_evals:
+                for c_code, c_val in s["criteria"].items():
+                    key = c_code if len(case_turns) == 1 else f"turn_{t_idx}.{c_code}"
+                    if key not in merged_criteria:
+                        merged_criteria[key] = c_val
 
             verdict_bundle = resolve_verdict_bundle(
                 verdict_source=verdict_source,
                 row_granularity="case",
                 execution_status=ce.status,
-                hybrid_verdict=eff_eval["hybrid_verdict"],
-                hybrid_reason=eff_eval["hybrid_reason"],
-                hybrid_score=eff_eval["hybrid_score"],
-                rule_verdict=eff_eval["rule_verdict"],
-                rule_reason=eff_eval["rule_reason"],
-                judge_verdict=eff_eval["judge_verdict"],
-                judge_reason=eff_eval["judge_reason"],
-                judge_score=eff_eval["judge_score"],
+                hybrid_verdict=eff_hybrid_verdict,
+                hybrid_reason=eff_hybrid_reason,
+                hybrid_score=eff_hybrid_score,
+                rule_verdict=eff_rule_verdict,
+                rule_reason=eff_rule_reason,
+                judge_verdict=eff_judge_verdict,
+                judge_reason=eff_judge_reason,
+                judge_score=eff_judge_score,
                 qc_verdict=hr.human_verdict if hr else None,
                 qc_reviewer=hr.reviewer_name if hr else None,
                 qc_reason=hr.reason if hr else None,
                 is_blind_pending=is_blind,
             )
 
-            # Trace status at case level: take last turn's canonical trace if available
-            last_trace = trace_by_turn.get(last_turn.id) if last_turn else None
-            canonical_trace_id = (
-                last_trace.matched_trace_id
-                if last_trace
-                and last_trace.is_current
-                and last_trace.status in VALID_TRACE_STATUSES
-                else None
-            )
-            trace_extracted = (
-                _json_loads_safe(last_trace.normalized_evidence_json, {})
-                if last_trace
-                else {}
-            )
-
             # Cost & usage aggregation for case
             case_cost: float | None = None
             has_unknown_cost = False
             case_tokens: int | None = None
-            for t in case_turns:
+            for p in turn_payloads:
+                t = p["te"]
                 if t.cost_classification == "unknown" or t.cost_usd is None:
                     if t.cost_classification != "synthetic_zero":
                         has_unknown_cost = True
                 else:
                     case_cost = (case_cost or 0.0) + float(t.cost_usd)
-                usage = _json_loads_safe(t.usage_metadata_json, {})
-                if isinstance(usage, dict) and isinstance(usage.get("total_tokens"), (int, float)):
-                    case_tokens = (case_tokens or 0) + int(usage["total_tokens"])
+                if p["tokens_total"] is not None:
+                    case_tokens = (case_tokens or 0) + int(p["tokens_total"])
 
-            first_tt = test_turns.get(first_turn.test_turn_id) if first_turn else None
-            first_input = _json_loads_safe(first_tt.input_payload_json if first_tt else None, {})
-            input_text = (
-                first_input.get("text", "")
-                if isinstance(first_input, dict)
-                else str(first_input or "")
+            case_merged_meta = dict(tc_vars)
+            for p in turn_payloads:
+                for k, v in p["merged_meta"].items():
+                    if k not in case_merged_meta:
+                        case_merged_meta[k] = v
+            user_id, section_name, sheet_name = _extract_case_identity(
+                case_merged_meta,
+                external_case_key=ce.external_case_key,
+                case_category=case_category,
             )
-            last_resp_text = last_turn.response_preview if last_turn else ""
+
+            aligned_input = format_multiturn_text(
+                [(p["te"].turn_index, p["input_text"]) for p in turn_payloads]
+            )
+            aligned_expected = format_multiturn_text(
+                [(p["te"].turn_index, p["expected_behavior"]) for p in turn_payloads]
+            )
+            aligned_response = format_multiturn_text(
+                [(p["te"].turn_index, p["full_resp_text"]) for p in turn_payloads]
+            )
+            aligned_precond = format_multiturn_text(
+                [(p["te"].turn_index, p["precond"]) for p in turn_payloads]
+            )
+            aligned_trace_id = (
+                format_multiturn_text(
+                    [(p["te"].turn_index, p["canonical_trace_id"]) for p in turn_payloads]
+                )
+                or None
+            )
+            aligned_card = format_multiturn_structured(
+                [(p["te"].turn_index, p["card_render"]) for p in turn_payloads]
+            )
+            aligned_suggestion = format_multiturn_structured(
+                [(p["te"].turn_index, p["suggestion"]) for p in turn_payloads]
+            )
+            aligned_tool_calls = format_multiturn_structured(
+                [(p["te"].turn_index, p["actual_tool_calls"]) for p in turn_payloads],
+                preserve_empty_lists=True,
+            )
+
+            case_trace_status = "not_configured"
+            if turn_payloads:
+                t_statuses = [str(p["trace_status"] or "not_configured") for p in turn_payloads]
+                if all(s in VALID_TRACE_STATUSES for s in t_statuses):
+                    case_trace_status = t_statuses[-1]
+                elif any(s in VALID_TRACE_STATUSES for s in t_statuses):
+                    case_trace_status = "partial"
+                else:
+                    case_trace_status = t_statuses[-1]
 
             doc = {
                 "run": {
@@ -545,24 +874,24 @@ def _build_run_row_context(
                     "conversation_key": ce.conversation_key,
                     "title": tc.title if tc else ce.external_case_key,
                     "category": case_category,
-                    "section_name": str(tc_vars.get("section_name") or case_category),
-                    "sheet_name": str(tc_vars.get("sheet_name") or ""),
-                    "user_id": str(tc_vars.get("user_id") or ce.external_case_key),
-                    "precond": str(tc_vars.get("custom_precond") or tc_vars.get("precond") or ""),
+                    "section_name": section_name,
+                    "sheet_name": sheet_name,
+                    "user_id": user_id,
+                    "precond": aligned_precond,
                     "repeat_index": ce.repeat_index,
                     "session_id": ce.session_id,
                     "status": ce.status,
                     "turn_count": len(case_turns),
-                    "metadata": tc_vars,
+                    "metadata": case_merged_meta,
                 },
                 "turn": {
                     "id": last_turn.id if last_turn else "",
                     "turn_index": len(case_turns),
                     "status": ce.status,
-                    "input_text": input_text,
-                    "expected_behavior": first_tt.expected_behavior if first_tt else "",
-                    "expected_output": _json_loads_safe(
-                        first_tt.expected_output_json if first_tt else None, None
+                    "input_text": aligned_input,
+                    "expected_behavior": aligned_expected,
+                    "expected_output": format_multiturn_structured(
+                        [(p["te"].turn_index, p["expected_output"]) for p in turn_payloads]
                     ),
                     "attempt_count": sum(t.attempt_count for t in case_turns),
                     "latency_ms": total_latency,
@@ -578,31 +907,47 @@ def _build_run_row_context(
                     "is_blind_pending": is_blind,
                 },
                 "response": {
-                    "full_text": last_resp_text,
-                    "preview": last_resp_text,
-                    "is_truncated_preview": False,
-                    "card_render_object": None,
-                    "suggestion": None,
-                    "raw_json": None,
+                    "full_text": aligned_response,
+                    "preview": aligned_response[:500],
+                    "extraction_status": (
+                        last_payload["resp_extract_status"] if last_payload else "empty"
+                    ),
+                    "is_truncated_preview": any(
+                        p["is_truncated_preview"] for p in turn_payloads
+                    ),
+                    "card_render_object": aligned_card,
+                    "suggestion": aligned_suggestion,
+                    "raw_json": format_multiturn_structured(
+                        [
+                            (
+                                p["te"].turn_index,
+                                p["parsed_resp"]
+                                if isinstance(p["parsed_resp"], (dict, list))
+                                else None,
+                            )
+                            for p in turn_payloads
+                        ]
+                    ),
                 },
                 "trace": {
-                    "trace_id": canonical_trace_id,
-                    "status": last_trace.status if last_trace else "not_configured",
-                    "provenance": last_trace.provenance if last_trace else "none",
-                    "extracted": trace_extracted if isinstance(trace_extracted, dict) else {},
+                    "trace_id": aligned_trace_id,
+                    "actual_tool_calls": aligned_tool_calls,
+                    "status": case_trace_status,
+                    "provenance": last_payload["trace_provenance"] if last_payload else "none",
+                    "extracted": last_payload["trace_extracted"] if last_payload else {},
                 },
                 "eval": {}
                 if is_blind
                 else {
-                    "hybrid_verdict": eff_eval["hybrid_verdict"],
-                    "hybrid_reason": eff_eval["hybrid_reason"],
-                    "hybrid_score": eff_eval["hybrid_score"],
-                    "rule_verdict": eff_eval["rule_verdict"],
-                    "rule_reason": eff_eval["rule_reason"],
-                    "judge_verdict": eff_eval["judge_verdict"],
-                    "judge_reason": eff_eval["judge_reason"],
-                    "judge_score": eff_eval["judge_score"],
-                    "criteria": eff_eval["criteria"],
+                    "hybrid_verdict": eff_hybrid_verdict,
+                    "hybrid_reason": eff_hybrid_reason,
+                    "hybrid_score": eff_hybrid_score,
+                    "rule_verdict": eff_rule_verdict,
+                    "rule_reason": eff_rule_reason,
+                    "judge_verdict": eff_judge_verdict,
+                    "judge_reason": eff_judge_reason,
+                    "judge_score": eff_judge_score,
+                    "criteria": merged_criteria,
                 },
                 "qc": {
                     "verdict": normalize_report_status(hr.human_verdict) if hr else None,
@@ -620,63 +965,13 @@ def _build_run_row_context(
 
         # Turn-level granularity (default, OJT-first)
         for te in case_turns:
-            tt = test_turns.get(te.test_turn_id)
-            tt_input = _json_loads_safe(tt.input_payload_json if tt else None, {})
-            resolved_input = _json_loads_safe(te.resolved_input_json, {})
-            req_meta = _json_loads_safe(te.request_metadata_json, {})
-            if not isinstance(req_meta, dict):
-                req_meta = {}
-
-            input_text = ""
-            if isinstance(resolved_input, dict) and resolved_input.get("text"):
-                input_text = str(resolved_input["text"])
-            elif isinstance(tt_input, dict) and tt_input.get("text"):
-                input_text = str(tt_input["text"])
-            elif tt_input:
-                input_text = str(tt_input)
-
-            raw_text, parsed_resp = _load_artifact_text(
-                db, artifact_store, te.raw_response_artifact_id
+            p = _extract_turn_payload(te, tc_vars)
+            merged_meta = p["merged_meta"]
+            user_id, section_name, sheet_name = _extract_case_identity(
+                merged_meta,
+                external_case_key=ce.external_case_key,
+                case_category=case_category,
             )
-            if raw_text is not None:
-                full_resp_text = _extract_response_text(parsed_resp, raw_text)
-                is_truncated_preview = False
-            else:
-                full_resp_text = te.response_preview or ""
-                is_truncated_preview = bool(te.raw_response_artifact_id)
-                parsed_resp = _json_loads_safe(te.response_preview, None)
-
-            card_render = _extract_structured_field(
-                parsed_resp,
-                ("card_render_object", "cards", "card_render", "attachments", "ui_cards"),
-            )
-            suggestion = _extract_structured_field(
-                parsed_resp,
-                (
-                    "custom_actual_chatbot_suggestion",
-                    "suggestions",
-                    "suggested_replies",
-                    "quick_replies",
-                ),
-            )
-
-            tr = trace_by_turn.get(te.id)
-            canonical_trace_id = (
-                tr.matched_trace_id
-                if tr and tr.is_current and tr.status in VALID_TRACE_STATUSES
-                else None
-            )
-            trace_extracted = (
-                _json_loads_safe(tr.normalized_evidence_json, {}) if tr else {}
-            )
-            if not isinstance(trace_extracted, dict):
-                trace_extracted = {}
-
-            # Fallback card/suggestion from trace extracted if not in raw response
-            if card_render is None and "card_render_object" in trace_extracted:
-                card_render = trace_extracted.get("card_render_object")
-            if suggestion is None and "custom_actual_chatbot_suggestion" in trace_extracted:
-                suggestion = trace_extracted.get("custom_actual_chatbot_suggestion")
 
             turn_eval_summary = _summarize_eval_list(eval_by_turn.get(te.id, []))
             if turn_eval_summary["hybrid_verdict"] is None and case_eval_summary["hybrid_verdict"]:
@@ -700,20 +995,6 @@ def _build_run_row_context(
                 is_blind_pending=is_blind,
             )
 
-            usage_dict = _json_loads_safe(te.usage_metadata_json, {})
-            tokens_total = (
-                int(usage_dict["total_tokens"])
-                if isinstance(usage_dict, dict)
-                and isinstance(usage_dict.get("total_tokens"), (int, float))
-                else None
-            )
-
-            # Merge case metadata + turn request metadata
-            merged_meta = dict(tc_vars)
-            for k, v in req_meta.items():
-                if k not in merged_meta:
-                    merged_meta[k] = v
-
             doc = {
                 "run": {
                     "id": run.id,
@@ -728,36 +1009,23 @@ def _build_run_row_context(
                     "conversation_key": ce.conversation_key,
                     "title": tc.title if tc else ce.external_case_key,
                     "category": case_category,
-                    "section_name": str(
-                        merged_meta.get("section_name") or case_category
-                    ),
-                    "sheet_name": str(merged_meta.get("sheet_name") or ""),
-                    "user_id": str(
-                        merged_meta.get("user_id") or ce.external_case_key
-                    ),
-                    "precond": str(
-                        merged_meta.get("custom_precond")
-                        or merged_meta.get("precond")
-                        or ""
-                    ),
+                    "section_name": section_name,
+                    "sheet_name": sheet_name,
+                    "user_id": user_id,
+                    "precond": p["precond"],
                     "repeat_index": ce.repeat_index,
                     "session_id": ce.session_id,
                     "status": ce.status,
+                    "turn_count": len(case_turns),
                     "metadata": merged_meta,
                 },
                 "turn": {
                     "id": te.id,
                     "turn_index": te.turn_index,
                     "status": te.status,
-                    "input_text": input_text,
-                    "expected_behavior": (
-                        tt.expected_behavior
-                        if tt and tt.expected_behavior
-                        else str(merged_meta.get("custom_nlp_expected_dialog") or "")
-                    ),
-                    "expected_output": _json_loads_safe(
-                        tt.expected_output_json if tt else None, None
-                    ),
+                    "input_text": p["input_text"],
+                    "expected_behavior": p["expected_behavior"],
+                    "expected_output": p["expected_output"],
                     "attempt_count": te.attempt_count,
                     "latency_ms": te.latency_ms,
                     "http_status": te.http_status,
@@ -767,22 +1035,28 @@ def _build_run_row_context(
                     "blocked_reason": te.blocked_reason,
                     "cost_usd": float(te.cost_usd) if te.cost_usd is not None else None,
                     "cost_classification": te.cost_classification,
-                    "tokens_total": tokens_total,
+                    "tokens_total": p["tokens_total"],
                     "is_blind_pending": is_blind,
                 },
                 "response": {
-                    "full_text": full_resp_text,
-                    "preview": te.response_preview or "",
-                    "is_truncated_preview": is_truncated_preview,
-                    "card_render_object": card_render,
-                    "suggestion": suggestion,
-                    "raw_json": parsed_resp if isinstance(parsed_resp, (dict, list)) else None,
+                    "full_text": p["full_resp_text"],
+                    "preview": p["full_resp_text"][:500],
+                    "extraction_status": p["resp_extract_status"],
+                    "is_truncated_preview": p["is_truncated_preview"],
+                    "card_render_object": p["card_render"],
+                    "suggestion": p["suggestion"],
+                    "raw_json": (
+                        p["parsed_resp"]
+                        if isinstance(p["parsed_resp"], (dict, list))
+                        else None
+                    ),
                 },
                 "trace": {
-                    "trace_id": canonical_trace_id,
-                    "status": tr.status if tr else te.trace_status,
-                    "provenance": tr.provenance if tr else "none",
-                    "extracted": trace_extracted,
+                    "trace_id": p["canonical_trace_id"],
+                    "actual_tool_calls": p["actual_tool_calls"],
+                    "status": p["trace_status"],
+                    "provenance": p["trace_provenance"],
+                    "extracted": p["trace_extracted"],
                 },
                 "eval": {}
                 if is_blind
@@ -1093,7 +1367,7 @@ def _resolve_template_config(
     if template_config is not None:
         persisted_tid = (
             None
-            if (not template_id or template_id == BUILTIN_MENTOR_TEMPLATE_ID)
+            if (not template_id or template_id in BUILTIN_TEMPLATE_IDS)
             else template_id
         )
         if persisted_tid is not None:
@@ -1102,7 +1376,11 @@ def _resolve_template_config(
                 persisted_tid = None
         return template_config, persisted_tid, template_config.name or "Custom Report"
 
-    if template_id and template_id != BUILTIN_MENTOR_TEMPLATE_ID:
+    if template_id == BUILTIN_MENTOR_TEMPLATE_ID:
+        preset = build_mentor_13_columns_preset()
+        return preset, None, BUILTIN_MENTOR_TEMPLATE_NAME
+
+    if template_id and template_id not in BUILTIN_TEMPLATE_IDS:
         row = db.get(ReportTemplate, template_id)
         if row is None or row.project_id != project_id or row.is_archived:
             raise AppError(
@@ -1113,8 +1391,8 @@ def _resolve_template_config(
         parsed = ReportTemplateConfig.model_validate(_json_loads_safe(row.config_json, {}))
         return parsed, row.id, row.name
 
-    preset = build_mentor_13_columns_preset()
-    return preset, None, BUILTIN_MENTOR_TEMPLATE_NAME
+    preset = build_default_14_columns_preset()
+    return preset, None, BUILTIN_DEFAULT_TEMPLATE_NAME
 
 
 def preview_run_report(
@@ -1155,7 +1433,7 @@ def preview_run_report(
     return {
         "run_id": run.id,
         "report_context": "ordinary",
-        "template_id": resolved_template_id or BUILTIN_MENTOR_TEMPLATE_ID,
+        "template_id": resolved_template_id or BUILTIN_DEFAULT_TEMPLATE_ID,
         "template_name": resolved_name,
         "template_hash": compute_template_hash(config),
         "builder_mode": config.builder_mode,
@@ -1318,7 +1596,7 @@ def list_project_report_templates(
     *,
     project_id: str,
 ) -> list[dict[str, Any]]:
-    """Return built-in Mentor 13-col preset plus saved non-archived project templates."""
+    """Return built-in Default 14-col preset plus saved non-archived project templates."""
     saved = db.execute(
         select(ReportTemplate)
         .where(
@@ -1329,12 +1607,12 @@ def list_project_report_templates(
     ).scalars().all()
 
     has_custom_default = any(t.is_default for t in saved)
-    preset = build_mentor_13_columns_preset()
+    preset = build_default_14_columns_preset()
     items: list[dict[str, Any]] = [
         {
-            "id": BUILTIN_MENTOR_TEMPLATE_ID,
+            "id": BUILTIN_DEFAULT_TEMPLATE_ID,
             "project_id": project_id,
-            "name": BUILTIN_MENTOR_TEMPLATE_NAME,
+            "name": BUILTIN_DEFAULT_TEMPLATE_NAME,
             "description": preset.description,
             "is_builtin": True,
             "is_default": not has_custom_default,
@@ -1375,7 +1653,7 @@ def serialize_report_export(row: ReportExport) -> dict[str, Any]:
         "run_id": row.run_id,
         "report_context": row.report_context,
         "review_queue_id": row.review_queue_id,
-        "template_id": row.template_id or BUILTIN_MENTOR_TEMPLATE_ID,
+        "template_id": row.template_id or BUILTIN_DEFAULT_TEMPLATE_ID,
         "template_name": row.template_name,
         "template_hash": row.template_hash,
         "source_manifest_hash": row.source_manifest_hash,
@@ -1520,7 +1798,11 @@ def clone_report_template(
     user: User,
     new_name: str | None = None,
 ) -> ReportTemplate:
-    if template_id == BUILTIN_MENTOR_TEMPLATE_ID:
+    if template_id == BUILTIN_DEFAULT_TEMPLATE_ID:
+        src_cfg = build_default_14_columns_preset()
+        src_name = BUILTIN_DEFAULT_TEMPLATE_NAME
+        src_desc = src_cfg.description
+    elif template_id == BUILTIN_MENTOR_TEMPLATE_ID:
         src_cfg = build_mentor_13_columns_preset()
         src_name = BUILTIN_MENTOR_TEMPLATE_NAME
         src_desc = src_cfg.description
@@ -1876,7 +2158,7 @@ def preview_independent_report(
         "run_id": run.id,
         "review_queue_id": queue.id,
         "report_context": "independent",
-        "template_id": resolved_template_id or BUILTIN_MENTOR_TEMPLATE_ID,
+        "template_id": resolved_template_id or BUILTIN_DEFAULT_TEMPLATE_ID,
         "template_name": resolved_name,
         "template_hash": compute_template_hash(config),
         "builder_mode": config.builder_mode,

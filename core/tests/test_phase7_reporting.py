@@ -11,14 +11,22 @@ import pytest
 from openpyxl.utils import get_column_letter
 
 from vieval_core.reporting import (
+    BUILTIN_DEFAULT_TEMPLATE_ID,
+    BUILTIN_DEFAULT_TEMPLATE_NAME,
+    DEFAULT_14_HEADERS,
     MENTOR_13_HEADERS,
     OVERFLOW_SHEET_NAME,
     ReportColumnSpec,
     ReportTemplateConfig,
+    build_default_14_columns_preset,
     build_mentor_13_columns_preset,
     compute_run_report_metrics,
     discover_report_fields,
+    extract_canonical_response_text,
+    extract_verified_tool_calls,
     format_cell_value,
+    format_multiturn_structured,
+    format_multiturn_text,
     nearest_rank_percentile,
     normalize_report_status,
     reconstruct_overflow_payload,
@@ -552,3 +560,149 @@ def test_scale_streaming_xlsx_100_and_1000_rows(row_count: int) -> None:
     assert len(rows_read) == row_count + 1
     assert rows_read[0][-1] == "Detected Intent"
     assert rows_read[-1][0] == f"u_SCALE-{row_count - 1:04d}"
+
+
+def test_default_14_columns_preset_includes_actual_tool_calls() -> None:
+    preset = build_default_14_columns_preset()
+    assert BUILTIN_DEFAULT_TEMPLATE_ID == "builtin:default_14_columns"
+    assert BUILTIN_DEFAULT_TEMPLATE_NAME == "Mặc định"
+    assert preset.name == "Mặc định"
+    assert preset.builder_mode == "default_14"
+    assert len(preset.columns) == 14
+    assert [c.header for c in preset.columns] == list(DEFAULT_14_HEADERS)
+    assert preset.columns[9].key == "actual_tool_calls"
+    assert preset.columns[9].field_path == "trace.actual_tool_calls"
+
+
+def test_extract_canonical_response_text_langflow_rest_and_unextractable() -> None:
+    lf_envelope = {
+        "session_id": "sess-1",
+        "outputs": [
+            {
+                "inputs": {"input_value": "User prompt that must not be extracted"},
+                "outputs": [
+                    {
+                        "results": {
+                            "message": {
+                                "text": "User prompt that must not be extracted",
+                                "sender": "User",
+                            }
+                        }
+                    },
+                    {
+                        "results": {
+                            "message": {
+                                "text": "First assistant draft",
+                                "data": {"sender": "Machine", "text": "First assistant draft"},
+                            }
+                        }
+                    },
+                ],
+            },
+            {
+                "inputs": {"input_value": "Ignored"},
+                "outputs": [
+                    {
+                        "results": {
+                            "message": {
+                                "text_key": "text",
+                                "data": {
+                                    "sender": "Machine",
+                                    "text": "Quán Sen ở Hoàn Kiếm giá 35.000đ/người.",
+                                },
+                                "text": "Quán Sen ở Hoàn Kiếm giá 35.000đ/người.",
+                            }
+                        }
+                    }
+                ],
+            },
+        ],
+    }
+    raw_lf = json.dumps(lf_envelope, ensure_ascii=False)
+    text, status = extract_canonical_response_text(raw_lf, lf_envelope)
+    assert status == "extracted_langflow"
+    assert text == "Quán Sen ở Hoàn Kiếm giá 35.000đ/người."
+    assert not text.startswith("{")
+
+    rest_obj = {"data": {"reply": "Xin chào từ REST API"}}
+    r_text, r_status = extract_canonical_response_text(json.dumps(rest_obj), rest_obj)
+    assert r_status == "extracted_rest_json"
+    assert r_text == "Xin chào từ REST API"
+
+    p_text, p_status = extract_canonical_response_text("Plain chatbot answer", None)
+    assert p_status == "extracted_plain_text"
+    assert p_text == "Plain chatbot answer"
+
+    unknown_obj = {
+        "session_id": "s1",
+        "outputs": [{"inputs": {"input_value": "hi"}, "outputs": []}],
+    }
+    u_text, u_status = extract_canonical_response_text(json.dumps(unknown_obj), unknown_obj)
+    assert u_status == "unextractable_envelope"
+    assert u_text == ""
+
+
+def test_extract_verified_tool_calls_order_repetition_and_missing_trace() -> None:
+    trace_with_tools = {
+        "full_trace": {
+            "spans": [
+                {
+                    "name": "FoodGo Gemini Agent",
+                    "outputs": {
+                        "agent_result": {
+                            "data": {
+                                "trace": {
+                                    "tools_called": [
+                                        {"tool": "search_restaurants", "path": "/search"},
+                                        {"tool": "check_menu", "path": "/menu"},
+                                        {"tool": "search_restaurants", "path": "/search"},
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                }
+            ]
+        }
+    }
+    tools, st = extract_verified_tool_calls(trace_with_tools, trace_status="collected")
+    assert st == "verified_trace"
+    assert tools == ["search_restaurants", "check_menu", "search_restaurants"]
+
+    trace_empty = {
+        "full_trace": {
+            "spans": [
+                {
+                    "name": "FoodGo Gemini Agent",
+                    "outputs": {"agent_result": {"data": {"trace": {"tools_called": []}}}},
+                }
+            ]
+        }
+    }
+    empty_tools, empty_st = extract_verified_tool_calls(trace_empty, trace_status="collected")
+    assert empty_st == "verified_trace"
+    assert empty_tools == []
+
+    unk_tools, unk_st = extract_verified_tool_calls({}, trace_status="missing")
+    assert unk_st == "unknown_missing_trace"
+    assert unk_tools is None
+
+
+def test_multiturn_alignment_helpers_single_vs_multi() -> None:
+    assert format_multiturn_text([(1, "Tìm quán phở")]) == "Tìm quán phở"
+    assert format_multiturn_text([(1, "Tìm quán phở"), (2, ""), (3, "Đặt 1 phần")]) == (
+        "[Turn 1] Tìm quán phở\n[Turn 2] —\n[Turn 3] Đặt 1 phần"
+    )
+    assert format_multiturn_text([(1, ""), (2, None)]) == ""
+
+    assert format_multiturn_structured([(1, ["search_restaurants"])]) == ["search_restaurants"]
+    multi_struct = format_multiturn_structured(
+        [(1, ["search_restaurants"]), (2, []), (3, ["get_saved_addresses"])],
+        preserve_empty_lists=True,
+    )
+    assert multi_struct == [
+        {"turn_index": 1, "value": ["search_restaurants"]},
+        {"turn_index": 2, "value": []},
+        {"turn_index": 3, "value": ["get_saved_addresses"]},
+    ]
+    assert format_multiturn_structured([(1, None), (2, None)], preserve_empty_lists=True) is None

@@ -31,11 +31,22 @@ VerdictSource = Literal[
     "qc_final_strict",
     "qc_override_or_ai",
 ]
-TemplateBuilderMode = Literal["default_13", "expanded_13_plus", "custom"]
+TemplateBuilderMode = Literal[
+    "default_14",
+    "expanded_14_plus",
+    "default_13",
+    "expanded_13_plus",
+    "custom",
+]
 
 XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+BUILTIN_DEFAULT_TEMPLATE_ID = "builtin:default_14_columns"
+BUILTIN_DEFAULT_TEMPLATE_NAME = "Mặc định"
 BUILTIN_MENTOR_TEMPLATE_ID = "builtin:mentor_13_columns"
-BUILTIN_MENTOR_TEMPLATE_NAME = "Preset Mentor (13 cột)"
+BUILTIN_MENTOR_TEMPLATE_NAME = "Mặc định"
+BUILTIN_TEMPLATE_IDS: frozenset[str] = frozenset(
+    {BUILTIN_DEFAULT_TEMPLATE_ID, BUILTIN_MENTOR_TEMPLATE_ID}
+)
 
 ALL_REPORT_STATUSES: tuple[str, ...] = (
     "PASS",
@@ -50,6 +61,23 @@ ALL_REPORT_STATUSES: tuple[str, ...] = (
 )
 
 VALID_TRACE_STATUSES: frozenset[str] = frozenset({"collected", "imported_offline", "partial"})
+
+DEFAULT_14_HEADERS: tuple[str, ...] = (
+    "user_id",
+    "section_name",
+    "custom_precond",
+    "custom_nlp_sample",
+    "custom_nlp_expected_dialog",
+    "sheet_name",
+    "actual_chatbot_response",
+    "card_render_object",
+    "custom_actual_chatbot_suggestion",
+    "actual_tool_calls",
+    "trace_id",
+    "eval_final_status",
+    "eval_pic",
+    "eval_final_reason",
+)
 
 MENTOR_13_HEADERS: tuple[str, ...] = (
     "user_id",
@@ -175,8 +203,8 @@ def compute_template_hash(config: ReportTemplateConfig) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def build_mentor_13_columns_preset() -> ReportTemplateConfig:
-    """Built-in Mentor 13-column preset (purely declarative config, never hardcoded in core)."""
+def build_default_14_columns_preset() -> ReportTemplateConfig:
+    """Built-in Default 14-column preset (standard ViEvals report schema including tool calls)."""
     columns = [
         ReportColumnSpec(
             key="user_id",
@@ -242,6 +270,13 @@ def build_mentor_13_columns_preset() -> ReportTemplateConfig:
             width_hint=28,
         ),
         ReportColumnSpec(
+            key="actual_tool_calls",
+            header="actual_tool_calls",
+            field_path="trace.actual_tool_calls",
+            formatter="json",
+            width_hint=28,
+        ),
+        ReportColumnSpec(
             key="trace_id",
             header="trace_id",
             field_path="trace.trace_id",
@@ -271,14 +306,341 @@ def build_mentor_13_columns_preset() -> ReportTemplateConfig:
         ),
     ]
     return ReportTemplateConfig(
-        name=BUILTIN_MENTOR_TEMPLATE_NAME,
-        description="13 cột chuẩn Mentor (user_id .. eval_final_reason) ở mức Turn.",
-        builder_mode="default_13",
+        name=BUILTIN_DEFAULT_TEMPLATE_NAME,
+        description="14 cột mặc định (bao gồm actual_tool_calls).",
+        builder_mode="default_14",
         row_granularity="turn",
         verdict_source="qc_override_or_ai",
         columns=columns,
         filters=ReportFilterSpec(),
     )
+
+
+def build_mentor_13_columns_preset() -> ReportTemplateConfig:
+    """Legacy 13-column preset kept for backward compatibility with saved references."""
+    base = build_default_14_columns_preset()
+    cols_13 = [c for c in base.columns if c.key != "actual_tool_calls"]
+    return ReportTemplateConfig(
+        name=BUILTIN_MENTOR_TEMPLATE_NAME,
+        description="13 cột (tương thích ngược).",
+        builder_mode="default_13",
+        row_granularity="turn",
+        verdict_source="qc_override_or_ai",
+        columns=cols_13,
+        filters=ReportFilterSpec(),
+    )
+
+
+def _extract_langflow_assistant_text(parsed: dict[str, Any]) -> str | None:
+    """Extract final assistant message text from a Langflow run JSON envelope.
+
+    Traverses all outputs[*] -> outputs[*], ignores User sender / inputs.input_value,
+    and returns the final non-empty assistant message text.
+    """
+    outer_outputs = parsed.get("outputs")
+    if not isinstance(outer_outputs, list):
+        return None
+
+    candidates: list[str] = []
+
+    def _collect_msg_obj(msg: Any) -> None:
+        if isinstance(msg, str) and msg.strip():
+            candidates.append(msg.strip())
+            return
+        if not isinstance(msg, dict):
+            return
+        sender = str(
+            msg.get("sender")
+            or (msg.get("data") or {}).get("sender")
+            or ""
+        ).strip().lower()
+        if sender == "user":
+            return
+        for key in ("text", "message", "content", "reply"):
+            val = msg.get(key)
+            if isinstance(val, str) and val.strip():
+                candidates.append(val.strip())
+                return
+        data = msg.get("data")
+        if isinstance(data, dict):
+            for key in ("text", "reply", "message", "content"):
+                val = data.get(key)
+                if isinstance(val, str) and val.strip():
+                    candidates.append(val.strip())
+                    return
+
+    for outer in outer_outputs:
+        if not isinstance(outer, dict):
+            continue
+        inner_list = outer.get("outputs")
+        if not isinstance(inner_list, list):
+            continue
+        for inner in inner_list:
+            if not isinstance(inner, dict):
+                continue
+            # 1. results.message / results.text
+            results = inner.get("results")
+            if isinstance(results, dict):
+                if "message" in results:
+                    _collect_msg_obj(results.get("message"))
+                elif "text" in results:
+                    _collect_msg_obj(results.get("text"))
+            # 2. outputs.message.message
+            sub_out = inner.get("outputs")
+            if isinstance(sub_out, dict):
+                sub_msg = sub_out.get("message")
+                if isinstance(sub_msg, dict):
+                    _collect_msg_obj(sub_msg)
+            # 3. messages list
+            msgs = inner.get("messages")
+            if isinstance(msgs, list):
+                for m in msgs:
+                    _collect_msg_obj(m)
+            # 4. artifacts.message
+            artifacts = inner.get("artifacts")
+            if isinstance(artifacts, dict) and "message" in artifacts:
+                _collect_msg_obj(artifacts.get("message"))
+
+    return candidates[-1] if candidates else None
+
+
+def _looks_like_json_envelope(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped or not (stripped.startswith("{") or stripped.startswith("[")):
+        return False
+    try:
+        parsed = json.loads(stripped)
+        return isinstance(parsed, (dict, list))
+    except Exception:
+        return False
+
+
+def extract_canonical_response_text(
+    raw_text: str | None,
+    parsed_json: Any,
+    *,
+    fallback_preview: str | None = None,
+) -> tuple[str, str]:
+    """Extract clean human-readable assistant text from Langflow, REST JSON, or plain text.
+
+    Never dumps a raw Langflow/REST JSON wrapper into actual_chatbot_response.
+    Returns (clean_text, extraction_status).
+    """
+    if isinstance(parsed_json, dict):
+        # 1. Langflow multi-output envelope
+        if isinstance(parsed_json.get("outputs"), list):
+            lf_text = _extract_langflow_assistant_text(parsed_json)
+            if lf_text:
+                return lf_text, "extracted_langflow"
+
+        # 2. Standard REST JSON envelope
+        for key in (
+            "actual_chatbot_response",
+            "response_text",
+            "answer",
+            "reply",
+            "message",
+            "text",
+            "content",
+            "output",
+        ):
+            val = parsed_json.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip(), "extracted_rest_json"
+            if isinstance(val, dict):
+                for sub_k in ("text", "content", "message", "reply"):
+                    sub_v = val.get(sub_k)
+                    if isinstance(sub_v, str) and sub_v.strip():
+                        return sub_v.strip(), "extracted_rest_json"
+        data = parsed_json.get("data")
+        if isinstance(data, dict):
+            for key in ("text", "answer", "reply", "message", "content", "response"):
+                val = data.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val.strip(), "extracted_rest_json"
+
+        # Structured JSON envelope with no extractable assistant text
+        if (
+            fallback_preview
+            and fallback_preview.strip()
+            and not _looks_like_json_envelope(fallback_preview)
+        ):
+            return fallback_preview.strip(), "fallback_preview"
+        return "", "unextractable_envelope"
+
+    if raw_text is not None and raw_text.strip():
+        if not _looks_like_json_envelope(raw_text):
+            return raw_text.strip(), "extracted_plain_text"
+        if (
+            fallback_preview
+            and fallback_preview.strip()
+            and not _looks_like_json_envelope(fallback_preview)
+        ):
+            return fallback_preview.strip(), "fallback_preview"
+        return "", "unextractable_envelope"
+
+    if (
+        fallback_preview
+        and fallback_preview.strip()
+        and not _looks_like_json_envelope(fallback_preview)
+    ):
+        return fallback_preview.strip(), "fallback_preview"
+
+    return "", "empty"
+
+
+def _normalize_tool_name_list(raw_list: Any) -> list[str] | None:
+    """Normalize a verified tool-call list into ordered tool names (preserving repetition)."""
+    if not isinstance(raw_list, list):
+        return None
+    names: list[str] = []
+    for item in raw_list:
+        if isinstance(item, str) and item.strip():
+            names.append(item.strip())
+        elif isinstance(item, dict):
+            for key in ("tool", "tool_name", "name", "function", "action"):
+                v = item.get(key)
+                if isinstance(v, str) and v.strip():
+                    names.append(v.strip())
+                    break
+                if isinstance(v, dict) and isinstance(v.get("name"), str) and v["name"].strip():
+                    names.append(v["name"].strip())
+                    break
+    return names
+
+
+def extract_verified_tool_calls(
+    trace_extracted: dict[str, Any] | None,
+    *,
+    trace_status: str | None = None,
+    parsed_response: Any = None,
+) -> tuple[list[str] | None, str]:
+    """Extract ordered actual tool calls strictly from persisted verified trace/tool evidence.
+
+    Never infers tool calls from chatbot prose.
+    Distinguishes confirmed no-tool-call ([]) from unknown/missing trace (None).
+    """
+    te = trace_extracted if isinstance(trace_extracted, dict) else {}
+    is_verified_trace = str(trace_status or "").lower() in VALID_TRACE_STATUSES
+
+    # 1. Direct normalized tool-call lists
+    for key in ("actual_tool_calls", "tool_calls", "tools_called", "last_turn_tools"):
+        if key in te and isinstance(te[key], list):
+            norm = _normalize_tool_name_list(te[key])
+            if norm is not None and (len(norm) > 0 or key != "last_turn_tools"):
+                return norm, "verified_trace"
+
+    # 2. Langflow / Langfuse full_trace spans & observations
+    full_trace = te.get("full_trace")
+    if isinstance(full_trace, dict):
+        spans = full_trace.get("spans")
+        if isinstance(spans, list):
+            explicit_tools_seen = False
+            span_tools: list[str] = []
+            for sp in spans:
+                if not isinstance(sp, dict):
+                    continue
+                # Check agent_result.data.trace.tools_called (FoodGo / Langflow agent span)
+                outputs = sp.get("outputs")
+                if isinstance(outputs, dict):
+                    for out_val in outputs.values():
+                        if not isinstance(out_val, dict):
+                            continue
+                        raw_data = out_val.get("data")
+                        data_obj = raw_data if isinstance(raw_data, dict) else out_val
+                        if isinstance(data_obj, dict):
+                            tr_obj = data_obj.get("trace")
+                            if isinstance(tr_obj, dict) and isinstance(
+                                tr_obj.get("tools_called"), list
+                            ):
+                                explicit_tools_seen = True
+                                span_tools.extend(
+                                    _normalize_tool_name_list(tr_obj["tools_called"]) or []
+                                )
+                            elif isinstance(data_obj.get("tools_called"), list):
+                                explicit_tools_seen = True
+                                span_tools.extend(
+                                    _normalize_tool_name_list(data_obj["tools_called"]) or []
+                                )
+                            elif isinstance(data_obj.get("tool_calls"), list):
+                                explicit_tools_seen = True
+                                span_tools.extend(
+                                    _normalize_tool_name_list(data_obj["tool_calls"]) or []
+                                )
+                # Check explicit TOOL spans
+                sp_type = str(sp.get("type") or sp.get("kind") or "").strip().lower()
+                if sp_type == "tool" and isinstance(sp.get("name"), str) and sp["name"].strip():
+                    explicit_tools_seen = True
+                    span_tools.append(sp["name"].strip())
+            if explicit_tools_seen:
+                return span_tools, "verified_trace"
+
+        observations = full_trace.get("observations")
+        if isinstance(observations, list):
+            obs_tools: list[str] = []
+            for obs in observations:
+                if not isinstance(obs, dict):
+                    continue
+                obs_type = str(obs.get("type") or "").strip().lower()
+                if obs_type == "tool" and isinstance(obs.get("name"), str) and obs["name"].strip():
+                    obs_tools.append(obs["name"].strip())
+            if obs_tools:
+                return obs_tools, "verified_trace"
+
+    # 3. turn_facts
+    turn_facts = te.get("turn_facts")
+    if isinstance(turn_facts, dict):
+        for key in ("tools_called", "tool_calls", "actual_tool_calls"):
+            if isinstance(turn_facts.get(key), list):
+                return _normalize_tool_name_list(turn_facts[key]) or [], "verified_trace"
+
+    # 4. Explicit structured tool_calls in parsed response JSON (not prose)
+    if isinstance(parsed_response, dict):
+        for key in ("actual_tool_calls", "tool_calls", "tools_called"):
+            if isinstance(parsed_response.get(key), list):
+                return _normalize_tool_name_list(parsed_response[key]) or [], "verified_response"
+
+    # 5. Confirmed trace collected with 0 tool calls vs unknown/missing trace
+    if is_verified_trace:
+        return [], "verified_trace_empty"
+
+    return None, "unknown_missing_trace"
+
+
+def format_multiturn_text(
+    entries: list[tuple[int, str | None]],
+    *,
+    empty_marker: str = "—",
+) -> str:
+    """Format ordered per-turn text for Case grain (clean single-turn, [Turn N] multi-turn)."""
+    if not entries:
+        return ""
+    if len(entries) == 1:
+        return (entries[0][1] or "").strip()
+    if all(not (val or "").strip() for _, val in entries):
+        return ""
+    return "\n".join(
+        f"[Turn {t_idx}] {(val or '').strip() or empty_marker}" for t_idx, val in entries
+    )
+
+
+def format_multiturn_structured(
+    entries: list[tuple[int, Any]],
+    *,
+    preserve_empty_lists: bool = False,
+) -> Any:
+    """Format ordered per-turn structured values for Case grain as valid JSON array."""
+    if not entries:
+        return None
+    if len(entries) == 1:
+        return entries[0][1]
+    if preserve_empty_lists:
+        if all(val is None for _, val in entries):
+            return None
+    else:
+        if all(val in (None, "", [], {}) for _, val in entries):
+            return None
+    return [{"turn_index": t_idx, "value": val} for t_idx, val in entries]
 
 
 def _is_secret_key(key_name: str) -> bool:

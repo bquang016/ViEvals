@@ -33,7 +33,12 @@ import {
   useToast,
 } from "./ui";
 
-export type BuilderMode = "default_13" | "expanded_13_plus" | "custom";
+export type BuilderMode =
+  | "default_14"
+  | "expanded_14_plus"
+  | "default_13"
+  | "expanded_13_plus"
+  | "custom";
 export type RowGranularity = "turn" | "case";
 export type VerdictSource =
   | "qc_override_or_ai"
@@ -140,7 +145,9 @@ interface ReportExportItem {
   created_at: string;
 }
 
-const MENTOR_13_KEYS = new Set([
+const BUILTIN_DEFAULT_TEMPLATE_ID = "builtin:default_14_columns";
+
+const DEFAULT_14_KEYS = new Set([
   "user_id",
   "section_name",
   "custom_precond",
@@ -150,11 +157,20 @@ const MENTOR_13_KEYS = new Set([
   "actual_chatbot_response",
   "card_render_object",
   "custom_actual_chatbot_suggestion",
+  "actual_tool_calls",
   "trace_id",
   "eval_final_status",
   "eval_pic",
   "eval_final_reason",
 ]);
+
+function isDefaultBuilderMode(mode: BuilderMode | undefined): boolean {
+  return mode === "default_14" || mode === "default_13";
+}
+
+function isExpandedBuilderMode(mode: BuilderMode | undefined): boolean {
+  return mode === "expanded_14_plus" || mode === "expanded_13_plus";
+}
 
 function slugKey(path: string): string {
   return path.replace(/[^A-Za-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 60) || "field";
@@ -190,7 +206,7 @@ export function ReportTemplateModal({
     : `/api/v1/runs/${runId}/report`;
   const scopeKey = isIndependent ? `queue:${reviewQueueId}` : `run:${runId}`;
 
-  const [selectedTemplateId, setSelectedTemplateId] = useState<string>("builtin:mentor_13_columns");
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>(BUILTIN_DEFAULT_TEMPLATE_ID);
   const [templateName, setTemplateName] = useState<string>("");
   const [setAsDefault, setSetAsDefault] = useState<boolean>(false);
   const [draftConfig, setDraftConfig] = useState<ReportTemplateConfig | null>(null);
@@ -229,8 +245,10 @@ export function ReportTemplateModal({
       ),
   });
 
-  const builtinMentorConfig = useMemo(() => {
-    const found = templatesQuery.data?.items.find((i) => i.id === "builtin:mentor_13_columns");
+  const builtinDefaultConfig = useMemo(() => {
+    const found = templatesQuery.data?.items.find(
+      (i) => i.id === BUILTIN_DEFAULT_TEMPLATE_ID || i.is_builtin,
+    );
     return found?.config ?? null;
   }, [templatesQuery.data]);
 
@@ -375,21 +393,21 @@ export function ReportTemplateModal({
 
   const handleSwitchMode = (mode: BuilderMode) => {
     if (!draftConfig) return;
-    if (mode === "default_13" && builtinMentorConfig) {
+    if (isDefaultBuilderMode(mode) && builtinDefaultConfig) {
       setDraftConfig({
-        ...structuredClone(builtinMentorConfig),
+        ...structuredClone(builtinDefaultConfig),
         verdict_source: draftConfig.verdict_source,
         row_granularity: draftConfig.row_granularity,
-        builder_mode: "default_13",
+        builder_mode: "default_14",
       });
       return;
     }
-    if (mode === "expanded_13_plus" && builtinMentorConfig) {
-      const existingExtra = draftConfig.columns.filter((c) => !MENTOR_13_KEYS.has(c.key));
+    if (isExpandedBuilderMode(mode) && builtinDefaultConfig) {
+      const existingExtra = draftConfig.columns.filter((c) => !DEFAULT_14_KEYS.has(c.key));
       setDraftConfig({
         ...draftConfig,
-        builder_mode: "expanded_13_plus",
-        columns: [...structuredClone(builtinMentorConfig.columns), ...existingExtra],
+        builder_mode: "expanded_14_plus",
+        columns: [...structuredClone(builtinDefaultConfig.columns), ...existingExtra],
       });
       setLeftSubTab("discover");
       return;
@@ -407,7 +425,7 @@ export function ReportTemplateModal({
     const existsIdx = draftConfig.columns.findIndex((c) => c.field_path === field.path);
     const nextCols = [...draftConfig.columns];
     if (existsIdx >= 0) {
-      if (draftConfig.builder_mode === "expanded_13_plus" && MENTOR_13_KEYS.has(nextCols[existsIdx].key)) {
+      if (isExpandedBuilderMode(draftConfig.builder_mode) && DEFAULT_14_KEYS.has(nextCols[existsIdx].key)) {
         return;
       }
       nextCols.splice(existsIdx, 1);
@@ -421,8 +439,9 @@ export function ReportTemplateModal({
         fallback: "",
       });
     }
-    const nextMode: BuilderMode =
-      draftConfig.builder_mode === "default_13" ? "expanded_13_plus" : draftConfig.builder_mode;
+    const nextMode: BuilderMode = isDefaultBuilderMode(draftConfig.builder_mode)
+      ? "expanded_14_plus"
+      : draftConfig.builder_mode;
     setDraftConfig({ ...draftConfig, builder_mode: nextMode, columns: nextCols });
   };
 
@@ -432,8 +451,9 @@ export function ReportTemplateModal({
     const header = customHeader.trim() || path.split(".").pop() || path;
     setDraftConfig({
       ...draftConfig,
-      builder_mode:
-        draftConfig.builder_mode === "default_13" ? "expanded_13_plus" : draftConfig.builder_mode,
+      builder_mode: isDefaultBuilderMode(draftConfig.builder_mode)
+        ? "expanded_14_plus"
+        : draftConfig.builder_mode,
       columns: [
         ...draftConfig.columns,
         {
@@ -554,37 +574,34 @@ export function ReportTemplateModal({
             {/* Segmented Mode Control (Quiet Neutral Zinc) */}
             <div>
               <div className="mb-1.5 text-[11px] font-medium text-[var(--ve-text-muted)]">
-                {isVi ? "Chế độ cột báo cáo" : "Column layout mode"}
+                {t.reportColumnModeLabel}
               </div>
               <div
                 className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--ve-bg-muted)] p-1"
                 role="group"
-                aria-label="Builder mode"
+                aria-label={t.reportColumnModeLabel}
               >
                 {(
                   [
-                    { id: "default_13", label: isVi ? "Mentor 13" : "Mentor 13" },
-                    { id: "expanded_13_plus", label: isVi ? "Mở rộng" : "Expanded" },
-                    { id: "custom", label: isVi ? "Tùy biến" : "Custom" },
+                    { id: "default_14", label: t.reportModeDefault13, isActive: isDefaultBuilderMode(draftConfig?.builder_mode) },
+                    { id: "expanded_14_plus", label: t.reportModeExpanded, isActive: isExpandedBuilderMode(draftConfig?.builder_mode) },
+                    { id: "custom", label: t.reportModeCustom, isActive: draftConfig?.builder_mode === "custom" },
                   ] as const
-                ).map((m) => {
-                  const active = draftConfig?.builder_mode === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      data-testid={`report-mode-${m.id}`}
-                      onClick={() => handleSwitchMode(m.id)}
-                      className={`cursor-pointer rounded-md px-2 py-1.5 text-xs font-medium transition-all ${
-                        active
-                          ? "bg-[var(--ve-bg-elevated)] text-[var(--ve-text-primary)] shadow-[var(--ve-shadow-xs)]"
-                          : "text-[var(--ve-text-secondary)] hover:text-[var(--ve-text-primary)]"
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  );
-                })}
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    data-testid={`report-mode-${m.id}`}
+                    onClick={() => handleSwitchMode(m.id)}
+                    className={`cursor-pointer rounded-md px-2 py-1.5 text-xs font-medium transition-all ${
+                      m.isActive
+                        ? "bg-[var(--ve-bg-elevated)] text-[var(--ve-text-primary)] shadow-[var(--ve-shadow-xs)]"
+                        : "text-[var(--ve-text-secondary)] hover:text-[var(--ve-text-primary)]"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -636,16 +653,11 @@ export function ReportTemplateModal({
               </FormField>
             </div>
 
-            {/* Default 13 summary hint OR Interactive Field Discovery / Column Editor */}
-            {draftConfig && draftConfig.builder_mode === "default_13" ? (
+            {/* Default 14 summary hint OR Interactive Field Discovery / Column Editor */}
+            {draftConfig && isDefaultBuilderMode(draftConfig.builder_mode) ? (
               <div className="rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] p-3 text-xs text-[var(--ve-text-secondary)]">
-                <div className="font-medium text-[var(--ve-text-primary)]">
-                  {t.reportModeDefault13}
-                </div>
-                <p className="mt-1 leading-relaxed text-[var(--ve-text-muted)]">
-                  {isVi
-                    ? "Giữ nguyên 13 cột chuẩn Mentor (user_id → eval_final_reason). Chuyển sang tab Mở rộng hoặc Tùy biến để thêm trường Trace / Metadata."
-                    : "Keeps the exact 13 Mentor columns (user_id → eval_final_reason). Switch to Expanded or Custom to add Trace or Metadata fields."}
+                <p className="leading-relaxed text-[var(--ve-text-muted)]">
+                  {t.reportDefaultModeHint}
                 </p>
               </div>
             ) : (
@@ -662,8 +674,7 @@ export function ReportTemplateModal({
                           : "border-transparent text-[var(--ve-text-muted)] hover:text-[var(--ve-text-primary)]"
                       }`}
                     >
-                      {isVi ? "Trường phát hiện" : "Discovered"} (
-                      {discoveryQuery.data?.field_count ?? 0})
+                      {t.reportDiscoveredTab} ({discoveryQuery.data?.field_count ?? 0})
                     </button>
                     <button
                       type="button"
@@ -674,7 +685,7 @@ export function ReportTemplateModal({
                           : "border-transparent text-[var(--ve-text-muted)] hover:text-[var(--ve-text-primary)]"
                       }`}
                     >
-                      {isVi ? "Cột đã chọn" : "Columns"} ({enabledColCount})
+                      {t.reportSelectedColumnsTab} ({enabledColCount})
                     </button>
                   </div>
 
@@ -754,9 +765,9 @@ export function ReportTemplateModal({
                     <div className="flex flex-col">
                       <div className="max-h-52 divide-y divide-[var(--ve-border-subtle)] overflow-y-auto">
                         {draftConfig.columns.map((col, idx) => {
-                          const isLockedMentor =
-                            draftConfig.builder_mode === "expanded_13_plus" &&
-                            MENTOR_13_KEYS.has(col.key);
+                          const isLockedDefault =
+                            isExpandedBuilderMode(draftConfig.builder_mode) &&
+                            DEFAULT_14_KEYS.has(col.key);
                           return (
                             <div
                               key={`${col.key}-${idx}`}
@@ -766,7 +777,7 @@ export function ReportTemplateModal({
                                 label=""
                                 aria-label={`Toggle ${col.header}`}
                                 checked={col.enabled}
-                                disabled={isLockedMentor}
+                                disabled={isLockedDefault}
                                 onChange={(e) => toggleColumnEnabled(idx, e.target.checked)}
                               />
                               <Input
@@ -793,7 +804,7 @@ export function ReportTemplateModal({
                               >
                                 <UiIcon icon={ArrowDown} size="xs" />
                               </Button>
-                              {!isLockedMentor && (
+                              {!isLockedDefault && (
                                 <Button
                                   size="sm"
                                   variant="ghost"
@@ -826,7 +837,7 @@ export function ReportTemplateModal({
                           />
                           <Button size="sm" variant="secondary" onClick={addCustomField}>
                             <UiIcon icon={Plus} size="xs" />
-                            {isVi ? "Thêm" : "Add"}
+                            {t.reportAddBtn}
                           </Button>
                         </div>
                       </div>
@@ -843,7 +854,7 @@ export function ReportTemplateModal({
                 onClick={() => setSavePanelOpen((v) => !v)}
                 className="flex w-full cursor-pointer items-center justify-between text-xs font-medium text-[var(--ve-text-secondary)] hover:text-[var(--ve-text-primary)]"
               >
-                <span>{isVi ? "Lưu & quản lý mẫu dự án" : "Save & manage template"}</span>
+                <span>{t.reportSaveManageSection}</span>
                 <UiIcon
                   icon={ChevronDown}
                   size="xs"
@@ -889,10 +900,10 @@ export function ReportTemplateModal({
                     <Button
                       size="sm"
                       variant="ghost"
-                      onClick={() => handleSwitchMode("default_13")}
+                      onClick={() => handleSwitchMode("default_14")}
                     >
                       <UiIcon icon={RotateCcw} size="xs" />
-                      {isVi ? "Đặt lại 13 cột" : "Reset 13-col"}
+                      {t.reportResetDefault}
                     </Button>
                   </div>
                 </div>

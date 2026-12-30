@@ -370,3 +370,32 @@ Bổ sung chính thức cho Phase 7.3 để người dùng QA/QC có thể vừa
      - `GET /api/v1/review-queues/{queue_id}/report/exports`
    - Server-side gate `_require_completed_independent_queue`: chặn tuyệt đối phiên chưa hoàn tất (`403 INDEPENDENT_SESSION_INCOMPLETE`) và phiên đã hủy (`409 INDEPENDENT_SESSION_CANCELLED`) trên cả discovery, preview, export, download và `/api/v1/artifacts/{id}`.
    - Namespace `independent.*` cung cấp đầy đủ trường đối chiếu theo đúng phạm vi phiên: `blind_verdict/reason/pic/submitted_at`, `qc_final_*`, `ai_source/verdict/score/reason`, `agreement_status` (`AGREE`/`FALSE_PASS`/`FALSE_FAIL`/`NOT_COMPARABLE`), `sample_kind`, `stratum_key`, `sampling_seed/strategy`.
+
+---
+
+## 9. Chuẩn hóa Độ trung thực Dữ liệu Xuất & Mẫu Mặc định 14 cột (Phase 7.3 — Export Data Fidelity)
+
+Sau vòng kiểm thử thủ công UAT của `VIEVALS-P07.3-REVIEW-DECOUPLING` (6/7 PASS: `RT01–RT05`, `RT07`; `RT06 FAIL` trên live run FoodGo thực `40 cases / 52 turns`), tài liệu và kiến trúc xuất báo cáo được chuẩn hóa như sau:
+
+1. **Nguyên nhân gốc đã xác nhận trên dữ liệu thực PG16 (`40 cases / 52 turns`):**
+   - `actual_chatbot_response` từng trả nguyên Langflow JSON wrapper từ `raw_response_artifact_id` thay vì văn bản trả lời cuối của trợ lý.
+   - `sheet_name` (`variables_json.source_sheet`), `user_id` (`variables_json.input_metadata.user_id`), và `custom_precond` (`TestTurn.preconditions_json`) bị bỏ trống do lệch đường dẫn khóa.
+   - Mức `Case` trước đó ghép `first_turn` (Input/Expected) với `last_turn` (Actual), làm rơi toàn bộ các turn giữa (ví dụ `FG-MT-01` có 3 turn bị mất Turn 2 và lệch cặp Input 1 ↔ Actual 3).
+   - Các bản ghi kỹ thuật `__case_aggregate__` / `__turn_aggregate__` bị nhận nhầm thành rule deterministic và che khuất lý do nghiệp vụ của LLM Judge (`rubric_helpfulness`) trong `eval_final_reason`.
+   - Thiếu cột `actual_tool_calls` trong mẫu mặc định, và nhãn giao diện còn dùng tên nội bộ `"Mentor 13"`.
+
+2. **Mẫu Mặc định 14 cột (`builtin:default_14_columns`, tên hiển thị `"Mặc định"` / `"Default"`):**
+   - Thứ tự cố định 14 cột: `user_id`, `section_name`, `custom_precond`, `custom_nlp_sample`, `custom_nlp_expected_dialog`, `sheet_name`, `actual_chatbot_response`, `card_render_object`, `custom_actual_chatbot_suggestion`, `actual_tool_calls`, `trace_id`, `eval_final_status`, `eval_pic`, `eval_final_reason`.
+   - Giữ tương thích ngược cho `builtin:mentor_13_columns` và toàn bộ template đã lưu trong DB; không chỉnh sửa/xóa các `ReportExport` đã tồn tại.
+
+3. **Trích xuất chuẩn hóa (Zero target/Judge calls, không bịa dữ liệu):**
+   - `extract_canonical_response_text` (dùng chung cho cả `Turn` và `Case`): trích văn bản trợ lý cuối từ Langflow envelope (`outputs[*].outputs[*].results.message`), REST JSON hoặc plain text; tuyệt đối không xả raw JSON wrapper vào `actual_chatbot_response` (raw JSON vẫn giữ nguyên tại `response.raw_json` để chọn ở chế độ Mở rộng/Tùy biến).
+   - `extract_verified_tool_calls`: trích danh sách tên tool theo đúng thứ tự và bảo toàn lặp lại từ trace đã lưu (`last_turn_tools`, `full_trace.spans[*].outputs.*.data.trace.tools_called`, `TOOL` spans/observations, `turn_facts`); phân biệt rõ `[]` (trace đã thu thập, xác nhận không gọi tool) với rỗng `""` (thiếu/chưa cấu hình trace); không bao giờ suy đoán từ văn bản trả lời.
+
+4. **Đồng nhất chuyển đổi mức `Case` / `Turn` & Gộp đa lượt thẳng hàng:**
+   - Đổi `row_granularity` giữa `turn` và `case` trên giao diện giữ nguyên chế độ cột, danh sách/thứ tự/tiêu đề cột, formatter và `verdict_source`.
+   - Ở mức `Case`: ca 1 turn hiển thị sạch (không tiền tố thừa `[Turn 1]`); ca nhiều turn gom đủ mọi turn theo `(turn_index, id)` với định dạng thẳng hàng `[Turn N] ...` cho văn bản (`custom_nlp_sample`, `custom_nlp_expected_dialog`, `actual_chatbot_response`, `custom_precond`, `trace_id`, `eval_final_reason`) và mảng JSON hợp lệ `[{"turn_index": N, "value": ...}]` cho trường cấu trúc (`actual_tool_calls`, `card_render_object`, `custom_actual_chatbot_suggestion`).
+
+5. **Nhất quán nguồn kết luận (`eval_final_status` / `eval_pic` / `eval_final_reason`):**
+   - Loại trừ `__case_aggregate__` và `__turn_aggregate__` khỏi tập rule deterministic; `rule_only` trả `NOT_EVALUATED` trung thực nếu run không có rule deterministic.
+   - `hybrid_ai` / `qc_override_or_ai` / `llm_judge` luôn ưu tiên lý do nghiệp vụ thực tế của QC hoặc LLM Judge / Rule (theo từng `[Turn N]` ở mức Case khi cần) thay vì câu tổng hợp kỹ thuật chung chung.
