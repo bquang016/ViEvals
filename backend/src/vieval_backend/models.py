@@ -1517,6 +1517,15 @@ class HumanReview(Base):
     __tablename__ = "human_reviews"
     __table_args__ = (
         Index("idx_human_reviews_item", "queue_item_id", "submitted_at"),
+        Index(
+            "uq_human_reviews_direct_qc_idem",
+            "case_execution_id",
+            "reviewer_user_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("review_kind = 'direct_qc' AND idempotency_key IS NOT NULL"),
+            sqlite_where=text("review_kind = 'direct_qc' AND idempotency_key IS NOT NULL"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)

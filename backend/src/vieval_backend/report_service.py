@@ -1584,8 +1584,9 @@ def _require_completed_independent_queue(
     db: Session,
     *,
     queue: ReviewQueue,
+    user: User,
 ) -> tuple[Run, list[ReviewQueueItem], dict[str, Any]]:
-    """Enforce server-side that an Independent Blind Review session is validly completed."""
+    """Enforce server-side that an Independent session is completed & has no blind overlap."""
     state = evaluate_queue_completion_state(db, queue=queue)
     if not state["is_completed_valid"]:
         reason_code = str(state["reason_code"] or "INDEPENDENT_SESSION_INCOMPLETE")
@@ -1622,6 +1623,22 @@ def _require_completed_independent_queue(
         .scalars()
         .all()
     )
+
+    # B01: Block if ANY case in this completed queue overlaps user's active pending blind queue
+    pending_blind = get_pending_blind_case_ids(db, run_id=run.id, user_id=user.id)
+    overlap_ids = pending_blind & {it.case_execution_id for it in items}
+    if overlap_ids:
+        raise AppError(
+            status_code=403,
+            code="BLIND_REVIEW_PENDING",
+            message=(
+                "Cannot access independent AI/QC comparison while you have an active "
+                "pending blind review overlapping these cases. Complete or withdraw "
+                "from the active blind session first."
+            ),
+            details={"overlapping_case_count": len(overlap_ids)},
+        )
+
     return run, items, state
 
 
@@ -1793,11 +1810,12 @@ def discover_independent_report_fields(
     db: Session,
     *,
     queue: ReviewQueue,
+    user: User,
     artifact_store: LocalFilesystemArtifactStore,
     row_granularity: str = "turn",
 ) -> dict[str, Any]:
     """R13 Deterministic dynamic field discovery for a validly completed Independent session."""
-    run, queue_items, _ = _require_completed_independent_queue(db, queue=queue)
+    run, queue_items, _ = _require_completed_independent_queue(db, queue=queue, user=user)
     row_docs, _, configured_trace_fields = _build_independent_queue_row_context(
         db,
         queue=queue,
@@ -1824,6 +1842,7 @@ def preview_independent_report(
     db: Session,
     *,
     queue: ReviewQueue,
+    user: User,
     artifact_store: LocalFilesystemArtifactStore,
     template_id: str | None = None,
     template_config: ReportTemplateConfig | None = None,
@@ -1831,7 +1850,7 @@ def preview_independent_report(
     limit: int = _MAX_PREVIEW_ROWS,
 ) -> dict[str, Any]:
     """R12-R14 Live preview for a validly completed Independent Blind Review session."""
-    run, queue_items, _ = _require_completed_independent_queue(db, queue=queue)
+    run, queue_items, _ = _require_completed_independent_queue(db, queue=queue, user=user)
     eff_limit = max(1, min(limit, _MAX_PREVIEW_ROWS))
     config, resolved_template_id, resolved_name = _resolve_template_config(
         db,
@@ -1886,7 +1905,7 @@ def export_independent_report_xlsx(
     file_name_prefix: str | None = None,
 ) -> ReportExport:
     """R11-R14 Generate immutable .xlsx artifact for a validly completed Independent session."""
-    run, queue_items, _ = _require_completed_independent_queue(db, queue=queue)
+    run, queue_items, _ = _require_completed_independent_queue(db, queue=queue, user=user)
     config, resolved_template_id, resolved_name = _resolve_template_config(
         db,
         project_id=run.project_id,

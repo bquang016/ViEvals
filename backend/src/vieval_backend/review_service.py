@@ -879,6 +879,32 @@ def submit_blind_review(
             ),
         )
 
+    # Consistent lock ordering (ReviewQueue -> ReviewQueueItem) to prevent submit/cancel races (B03)
+    item_queue_id = db.execute(
+        select(ReviewQueueItem.queue_id).where(
+            ReviewQueueItem.id == queue_item_id,
+            ReviewQueueItem.project_id == project_id,
+        )
+    ).scalar_one_or_none()
+    if item_queue_id is None:
+        raise AppError(
+            status_code=404, code="REVIEW_ITEM_NOT_FOUND", message="Review item not found."
+        )
+
+    queue = (
+        db.execute(
+            select(ReviewQueue).where(ReviewQueue.id == item_queue_id).with_for_update()
+        )
+        .scalars()
+        .first()
+    )
+    if queue is not None and queue.status == "cancelled":
+        raise AppError(
+            status_code=409,
+            code="REVIEW_QUEUE_CANCELLED",
+            message="Cannot submit review on a cancelled blind review session.",
+        )
+
     item = (
         db.execute(
             select(ReviewQueueItem)
@@ -894,14 +920,6 @@ def submit_blind_review(
     if item is None:
         raise AppError(
             status_code=404, code="REVIEW_ITEM_NOT_FOUND", message="Review item not found."
-        )
-
-    queue = db.get(ReviewQueue, item.queue_id)
-    if queue is not None and queue.status == "cancelled":
-        raise AppError(
-            status_code=409,
-            code="REVIEW_QUEUE_CANCELLED",
-            message="Cannot submit review on a cancelled blind review session.",
         )
 
     if idempotency_key:
@@ -1060,6 +1078,32 @@ def submit_review_revision_or_qc_final(
             message=f"Invalid human_verdict '{human_verdict}'.",
         )
 
+    # Consistent lock ordering (ReviewQueue -> ReviewQueueItem) to prevent submit/cancel races (B03)
+    item_queue_id = db.execute(
+        select(ReviewQueueItem.queue_id).where(
+            ReviewQueueItem.id == queue_item_id,
+            ReviewQueueItem.project_id == project_id,
+        )
+    ).scalar_one_or_none()
+    if item_queue_id is None:
+        raise AppError(
+            status_code=404, code="REVIEW_ITEM_NOT_FOUND", message="Review item not found."
+        )
+
+    queue = (
+        db.execute(
+            select(ReviewQueue).where(ReviewQueue.id == item_queue_id).with_for_update()
+        )
+        .scalars()
+        .first()
+    )
+    if queue is not None and queue.status == "cancelled":
+        raise AppError(
+            status_code=409,
+            code="REVIEW_QUEUE_CANCELLED",
+            message="Cannot submit review on a cancelled blind review session.",
+        )
+
     item = (
         db.execute(
             select(ReviewQueueItem)
@@ -1075,14 +1119,6 @@ def submit_review_revision_or_qc_final(
     if item is None:
         raise AppError(
             status_code=404, code="REVIEW_ITEM_NOT_FOUND", message="Review item not found."
-        )
-
-    queue = db.get(ReviewQueue, item.queue_id)
-    if queue is not None and queue.status == "cancelled":
-        raise AppError(
-            status_code=409,
-            code="REVIEW_QUEUE_CANCELLED",
-            message="Cannot submit review on a cancelled blind review session.",
         )
 
     if idempotency_key:
@@ -1180,8 +1216,16 @@ def get_queue_calibration_metrics(
     project_id: str,
     reviewer_user_id: str,
 ) -> dict[str, Any]:
-    queue = db.get(ReviewQueue, queue_id)
-    if queue is None or queue.project_id != project_id:
+    queue = (
+        db.execute(
+            select(ReviewQueue)
+            .where(ReviewQueue.id == queue_id, ReviewQueue.project_id == project_id)
+            .with_for_update()
+        )
+        .scalars()
+        .first()
+    )
+    if queue is None:
         raise AppError(
             status_code=404, code="REVIEW_QUEUE_NOT_FOUND", message="Review queue not found."
         )
@@ -1459,8 +1503,16 @@ def cancel_review_queue(
     - Completed sessions cannot be cancelled (preserves immutable independent history).
     - Never deletes existing HumanReview records or fakes completion of pending items.
     """
-    queue = db.get(ReviewQueue, queue_id)
-    if queue is None or queue.project_id != project_id:
+    queue = (
+        db.execute(
+            select(ReviewQueue)
+            .where(ReviewQueue.id == queue_id, ReviewQueue.project_id == project_id)
+            .with_for_update()
+        )
+        .scalars()
+        .first()
+    )
+    if queue is None:
         raise AppError(
             status_code=404, code="REVIEW_QUEUE_NOT_FOUND", message="Review queue not found."
         )
@@ -1521,8 +1573,16 @@ def submit_direct_qc_review(
             ),
         )
 
-    case_exec = db.get(CaseExecution, case_execution_id)
-    if case_exec is None or case_exec.run_id != run_id:
+    case_exec = (
+        db.execute(
+            select(CaseExecution)
+            .where(CaseExecution.id == case_execution_id, CaseExecution.run_id == run_id)
+            .with_for_update()
+        )
+        .scalars()
+        .first()
+    )
+    if case_exec is None:
         raise AppError(
             status_code=404,
             code="CASE_EXECUTION_NOT_FOUND",
@@ -1617,7 +1677,35 @@ def submit_direct_qc_review(
         submitted_at=_utcnow(),
     )
     db.add(review)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        if idempotency_key:
+            existing_idem = (
+                db.execute(
+                    select(HumanReview).where(
+                        HumanReview.case_execution_id == case_execution_id,
+                        HumanReview.reviewer_user_id == user.id,
+                        HumanReview.review_kind == "direct_qc",
+                        HumanReview.idempotency_key == idempotency_key,
+                    )
+                )
+                .scalars()
+                .first()
+            )
+            if existing_idem is not None:
+                return {
+                    **_serialize_review(existing_idem),
+                    "provenance": "direct_qc",
+                    "counts_toward_independent_agreement": False,
+                    "idempotent_reused": True,
+                }
+        raise AppError(
+            status_code=409,
+            code="DIRECT_QC_VERSION_CONFLICT",
+            message="Concurrent direct QC write conflict. Please reload and retry.",
+        ) from exc
     db.refresh(review)
     return {
         **_serialize_review(review),
@@ -1631,8 +1719,17 @@ def list_run_direct_qc_reviews(
     db: Session,
     *,
     run_id: str,
+    user_id: str | None = None,
 ) -> dict[str, Any]:
-    """Return append-only Direct QC review history grouped by case_execution_id."""
+    """Return append-only Direct QC review history grouped by case_execution_id.
+
+    Omits records belonging to cases currently blind-locked for user_id (B02).
+    """
+    locked_ids = (
+        get_blind_locked_case_ids_for_user(db, run_id=run_id, user_id=user_id)
+        if user_id
+        else set()
+    )
     rows = (
         db.execute(
             select(HumanReview)
@@ -1646,15 +1743,20 @@ def list_run_direct_qc_reviews(
         .all()
     )
     by_case: dict[str, list[dict[str, Any]]] = {}
+    visible_count = 0
     for r in rows:
+        if r.case_execution_id in locked_ids:
+            continue
         entry = {
             **_serialize_review(r),
             "provenance": "direct_qc",
             "counts_toward_independent_agreement": False,
         }
         by_case.setdefault(r.case_execution_id, []).append(entry)
+        visible_count += 1
     return {
         "run_id": run_id,
         "by_case": by_case,
-        "total_records": len(rows),
+        "total_records": visible_count,
+        "blind_masked_cases": len(locked_ids),
     }

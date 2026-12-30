@@ -1108,3 +1108,177 @@ def test_f02_two_queues_same_run_isolation_expanded_13_plus_reuse_overflow_and_z
     assert r_unauth_art.status_code in {403, 404}
     del other
 
+
+def test_b01_b02_completed_queue_overlap_and_direct_qc_read_masking(
+    decouple_client: TestClient,
+) -> None:
+    """B01 & B02 (AC04): Overlap blocks completed independent routes; direct-qc omits locked."""
+    owner = seed_user(
+        decouple_client,
+        username="b01_owner",
+        email="b01_owner@example.com",
+        password="Password123!",
+    )
+    headers = _login(decouple_client, "b01_owner", "Password123!")
+    seeded = _seed_project_with_runs(decouple_client, owner_id=owner.id, slug="b01-b02-proj")
+    proj_id = seeded["project_id"]
+    run_id = seeded["ind_run_id"]
+    ce1_id = seeded["ind_ce1_id"]
+    ce2_id = seeded["ind_ce2_id"]
+
+    # Record Direct QC on BOTH FG-101 and FG-102 BEFORE any blind queue
+    for cid, reason in [(ce1_id, "Direct QC FG-101"), (ce2_id, "Direct QC FG-102 secret AI hint")]:
+        r = decouple_client.post(
+            f"/api/v1/runs/{run_id}/case-executions/{cid}/direct-qc",
+            json={"human_verdict": "PASS", "reason": reason},
+            headers=headers,
+        )
+        assert r.status_code == 201
+
+    # Create & complete two disjoint independent queues: q_c1 (FG-101) and q_c2 (FG-102)
+    sf = decouple_client.app.state.session_factory  # type: ignore[attr-defined]
+
+    def _make_completed_subset(name: str, cid: str, ckey: str) -> str:
+        with sf() as db:
+            q = ReviewQueue(
+                project_id=proj_id,
+                run_id=run_id,
+                name=name,
+                sampling_strategy="random",
+                sampling_seed=name,
+                status="active",
+                created_by=owner.id,
+            )
+            db.add(q)
+            db.flush()
+            db.add(
+                ReviewQueueItem(
+                    queue_id=q.id,
+                    project_id=proj_id,
+                    run_id=run_id,
+                    case_execution_id=cid,
+                    case_key=ckey,
+                    conversation_key=ckey,
+                    stratum_key="general",
+                    sample_kind="random_stratified",
+                    selection_order=1,
+                    review_status="pending",
+                )
+            )
+            db.commit()
+            qid = q.id
+        it = decouple_client.get(
+            f"/api/v1/projects/{proj_id}/review-queues/{qid}"
+        ).json()["items"][0]
+        sub = decouple_client.post(
+            f"/api/v1/projects/{proj_id}/review-queues/{qid}/items/{it['id']}/submit",
+            json={
+                "human_verdict": "PASS",
+                "reason": f"Completed {ckey}",
+                "expected_version": it["version"],
+                "expected_evidence_hash": it["evidence_snapshot_hash"],
+            },
+            headers=headers,
+        )
+        assert sub.status_code == 200
+        return qid
+
+    q_c1_id = _make_completed_subset("Completed FG-101", ce1_id, "FG-101")
+    q_c2_id = _make_completed_subset("Completed FG-102", ce2_id, "FG-102")
+
+    # Pre-export q_c2 before active overlapping blind queue exists
+    pre_exp_c2 = decouple_client.post(
+        f"/api/v1/review-queues/{q_c2_id}/report/export",
+        json={"template_id": "builtin:mentor_13_columns"},
+        headers=headers,
+    )
+    assert pre_exp_c2.status_code == 201
+    pre_exp_c2_id = pre_exp_c2.json()["id"]
+    pre_art_c2_id = pre_exp_c2.json()["artifact_ref_id"]
+
+    # Now owner opts into ACTIVE pending blind queue on FG-102 (overlaps q_c2, disjoint q_c1)
+    with sf() as db:
+        q_pend = ReviewQueue(
+            project_id=proj_id,
+            run_id=run_id,
+            name="Active Pending FG-102",
+            sampling_strategy="random",
+            sampling_seed="pend-102",
+            status="active",
+            created_by=owner.id,
+        )
+        db.add(q_pend)
+        db.flush()
+        db.add(
+            ReviewQueueItem(
+                queue_id=q_pend.id,
+                project_id=proj_id,
+                run_id=run_id,
+                case_execution_id=ce2_id,
+                case_key="FG-102",
+                conversation_key="FG-102",
+                stratum_key="cancellation",
+                sample_kind="random_stratified",
+                selection_order=1,
+                review_status="pending",
+            )
+        )
+        db.commit()
+        q_pend_id = q_pend.id
+
+    # B01: Overlapping completed queue q_c2 is BLOCKED across discovery, preview, export, history,
+    # download, and artifact!
+    r_disc = decouple_client.get(f"/api/v1/review-queues/{q_c2_id}/report/discover-fields")
+    assert r_disc.status_code == 403 and r_disc.json()["error"]["code"] == "BLIND_REVIEW_PENDING"
+    r_prev = decouple_client.post(
+        f"/api/v1/review-queues/{q_c2_id}/report/preview",
+        json={"template_id": "builtin:mentor_13_columns"},
+        headers=headers,
+    )
+    assert r_prev.status_code == 403 and r_prev.json()["error"]["code"] == "BLIND_REVIEW_PENDING"
+    r_exp = decouple_client.post(
+        f"/api/v1/review-queues/{q_c2_id}/report/export",
+        json={"template_id": "builtin:mentor_13_columns"},
+        headers=headers,
+    )
+    assert r_exp.status_code == 403 and r_exp.json()["error"]["code"] == "BLIND_REVIEW_PENDING"
+    r_hist = decouple_client.get(f"/api/v1/review-queues/{q_c2_id}/report/exports").json()
+    assert r_hist["blocked_by_overlapping_blind"] is True
+    assert r_hist["items"][0]["download_blocked_by_blind"] is True
+    dl_c2_blk = decouple_client.get(f"/api/v1/report-exports/{pre_exp_c2_id}/download")
+    assert dl_c2_blk.status_code == 403
+    assert decouple_client.get(f"/api/v1/artifacts/{pre_art_c2_id}").status_code == 403
+
+    # B01: Disjoint completed queue q_c1 (FG-101) is UNAFFECTED!
+    r_c1_disc = decouple_client.get(f"/api/v1/review-queues/{q_c1_id}/report/discover-fields")
+    assert r_c1_disc.status_code == 200
+    assert (
+        decouple_client.post(
+            f"/api/v1/review-queues/{q_c1_id}/report/export",
+            json={"template_id": "builtin:mentor_13_columns"},
+            headers=headers,
+        ).status_code
+        == 201
+    )
+
+    # B02: GET /runs/{run_id}/direct-qc MUST omit locked FG-102 while keeping unlocked FG-101!
+    dqc_list = decouple_client.get(f"/api/v1/runs/{run_id}/direct-qc").json()
+    assert ce2_id not in dqc_list["by_case"]
+    assert ce1_id in dqc_list["by_case"]
+    assert dqc_list["blind_masked_cases"] == 1
+    assert "secret AI hint" not in json.dumps(dqc_list)
+
+    # Withdraw q_pend -> unlocks q_c2 AND restores FG-102 in direct-qc!
+    w = decouple_client.post(
+        f"/api/v1/projects/{proj_id}/review-queues/{q_pend_id}/cancel",
+        headers=headers,
+    )
+    assert w.status_code == 200
+    r_c2_disc_ok = decouple_client.get(f"/api/v1/review-queues/{q_c2_id}/report/discover-fields")
+    assert r_c2_disc_ok.status_code == 200
+    dl_c2_ok = decouple_client.get(f"/api/v1/report-exports/{pre_exp_c2_id}/download")
+    assert dl_c2_ok.status_code == 200
+    dqc_after = decouple_client.get(f"/api/v1/runs/{run_id}/direct-qc").json()
+    assert ce2_id in dqc_after["by_case"]
+
+

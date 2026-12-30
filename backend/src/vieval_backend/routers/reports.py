@@ -499,6 +499,7 @@ def independent_report_discover_fields(
     return discover_independent_report_fields(
         db,
         queue=queue,
+        user=user,
         artifact_store=artifact_store,
         row_granularity=row_granularity,
     )
@@ -517,6 +518,7 @@ def independent_report_preview(
     return preview_independent_report(
         db,
         queue=queue,
+        user=user,
         artifact_store=artifact_store,
         template_id=payload.template_id,
         template_config=payload.template_config,
@@ -557,6 +559,14 @@ def list_independent_report_exports(
     user, _ = auth
     queue = _get_owned_queue(db, queue_id, user)
     state = evaluate_queue_completion_state(db, queue=queue)
+    from vieval_backend.models import ReviewQueueItem
+
+    q_case_ids = set(
+        db.execute(
+            select(ReviewQueueItem.case_execution_id).where(ReviewQueueItem.queue_id == queue.id)
+        ).scalars().all()
+    )
+    overlap_ids = get_pending_blind_case_ids(db, run_id=queue.run_id, user_id=user.id) & q_case_ids
     rows = (
         db.execute(
             select(ReportExport)
@@ -572,11 +582,12 @@ def list_independent_report_exports(
     items = []
     for r in rows:
         item = serialize_report_export(r)
-        item["download_blocked_by_blind"] = not state["is_completed_valid"]
+        item["download_blocked_by_blind"] = bool(not state["is_completed_valid"] or overlap_ids)
         items.append(item)
     return {
         "review_queue_id": queue.id,
         "run_id": queue.run_id,
         "is_completed_valid": state["is_completed_valid"],
+        "blocked_by_overlapping_blind": bool(overlap_ids),
         "items": items,
     }

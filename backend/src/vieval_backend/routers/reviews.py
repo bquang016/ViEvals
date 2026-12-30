@@ -433,7 +433,7 @@ def list_run_direct_qc_endpoint(
     if run is None:
         raise AppError(status_code=404, code="RUN_NOT_FOUND", message="Run not found.")
     _ensure_project_owner(db, run.project_id, user.id)
-    return list_run_direct_qc_reviews(db, run_id=run.id)
+    return list_run_direct_qc_reviews(db, run_id=run.id, user_id=user.id)
 
 
 @router.post(
