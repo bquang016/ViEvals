@@ -356,7 +356,8 @@ export function ReportTemplateModal({
       void queryClient.invalidateQueries({ queryKey: ["report-exports", scopeKey] });
       pushToast({ tone: "success", title: t.reportExportSuccess });
       if (typeof window !== "undefined") {
-        window.open(`/api/v1/report-exports/${created.id}/download`, "_blank", "noopener");
+        const apiBase = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8100";
+        window.open(`${apiBase}/api/v1/report-exports/${created.id}/download`, "_blank", "noopener");
       }
     },
     onError: (err) => setActionError(normalizeApiError(err).message),
@@ -1061,13 +1062,15 @@ export function ReportTemplateModal({
                         size="sm"
                         variant="secondary"
                         disabled={Boolean(exp.download_blocked_by_blind)}
-                        onClick={() =>
+                        onClick={() => {
+                          const apiBase =
+                            import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8100";
                           window.open(
-                            `/api/v1/report-exports/${exp.id}/download`,
+                            `${apiBase}/api/v1/report-exports/${exp.id}/download`,
                             "_blank",
                             "noopener",
-                          )
-                        }
+                          );
+                        }}
                       >
                         <UiIcon icon={Download} size="xs" />
                         {t.reportDownloadAgain}

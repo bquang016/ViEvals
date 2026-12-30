@@ -378,7 +378,12 @@ export function ReviewsView() {
 
   const itemDetailQuery = useQuery({
     queryKey: ["review-item-detail", activeProjectId, selectedQueueId, selectedItemId],
-    enabled: Boolean(activeProjectId && selectedQueueId && selectedItemId),
+    enabled: Boolean(
+      activeProjectId &&
+        selectedQueueId &&
+        selectedItemId &&
+        queueItems.some((it) => it.id === selectedItemId),
+    ),
     queryFn: () =>
       apiFetch<ReviewQueueItemView>(
         `/api/v1/projects/${activeProjectId}/review-queues/${selectedQueueId}/items/${selectedItemId}`
@@ -579,7 +584,10 @@ export function ReviewsView() {
               <SelectMenu
                 ariaLabel={locale === "vi" ? "Chọn hàng đợi đánh giá" : "Select review queue"}
                 value={selectedQueueId}
-                onChange={setSelectedQueueId}
+                onChange={(nextId) => {
+                  setSelectedQueueId(nextId);
+                  setSelectedItemId("");
+                }}
                 options={queues.map((q) => ({
                   value: q.id,
                   label: `${q.name} (${q.reviewed_items}/${q.total_items})`,

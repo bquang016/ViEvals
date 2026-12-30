@@ -316,6 +316,21 @@ def download_report_export(
         pending_blind = get_pending_blind_case_ids(
             db, run_id=export_row.run_id, user_id=user.id
         )
+        if (
+            pending_blind
+            and export_row.report_context == "independent"
+            and export_row.review_queue_id
+        ):
+            from vieval_backend.models import ReviewQueueItem
+
+            q_case_ids = set(
+                db.execute(
+                    select(ReviewQueueItem.case_execution_id).where(
+                        ReviewQueueItem.queue_id == export_row.review_queue_id
+                    )
+                ).scalars().all()
+            )
+            pending_blind = pending_blind & q_case_ids
         if pending_blind:
             raise AppError(
                 status_code=403,

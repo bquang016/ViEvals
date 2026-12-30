@@ -7,6 +7,7 @@ import io
 import json
 from pathlib import Path
 
+import httpx
 import openpyxl
 import pytest
 from conftest import TEST_ORIGIN, seed_user
@@ -22,13 +23,20 @@ from vieval_backend.models import (
     EvaluationJob,
     EvaluationResult,
     Project,
+    ReviewQueue,
+    ReviewQueueItem,
     Run,
     TestCase,
     TestTurn,
     TurnExecution,
     TurnTraceEvidence,
 )
-from vieval_core.reporting import MENTOR_13_HEADERS
+from vieval_core.reporting import (
+    MENTOR_13_HEADERS,
+    OVERFLOW_SHEET_NAME,
+    build_mentor_13_columns_preset,
+    reconstruct_overflow_payload,
+)
 
 
 @pytest.fixture()
@@ -713,3 +721,390 @@ def test_ac04_ac05_ac06_scoped_blind_withdrawal_and_independent_smart_export(
     assert rows_by_case["FG-101"][1:5] == ["PASS", "PASS", "AGREE", "order_food"]
     assert rows_by_case["FG-102"][1:4] == ["PASS", "FAIL", "FALSE_FAIL"]
     assert isinstance(ws_c.cell(2, 6).value, (int, float))
+
+
+def test_f01_same_run_reviewer_and_sample_scope_isolation(
+    decouple_client: TestClient,
+) -> None:
+    """F01 (AC04): Same-run reviewer & sample-subset scope isolation + safe withdrawal."""
+    user_a = seed_user(
+        decouple_client, username="owner_a", email="owner_a@example.com", password="Password123!"
+    )
+    user_b = seed_user(
+        decouple_client, username="rev_b", email="rev_b@example.com", password="Password123!"
+    )
+    headers_a = _login(decouple_client, "owner_a", "Password123!")
+    seeded = _seed_project_with_runs(decouple_client, owner_id=user_a.id, slug="f01-scope-proj")
+    run_id = seeded["ind_run_id"]
+    proj_id = seeded["project_id"]
+
+    # 1. Seed an active blind queue owned by collaborator user_b on FG-102 of the SAME run
+    sf = decouple_client.app.state.session_factory  # type: ignore[attr-defined]
+    with sf() as db:
+        q_b = ReviewQueue(
+            project_id=proj_id,
+            run_id=run_id,
+            name="Collaborator B Active Blind",
+            sampling_strategy="random",
+            sampling_seed="seed-b",
+            status="active",
+            created_by=user_b.id,
+        )
+        db.add(q_b)
+        db.flush()
+        db.add(
+            ReviewQueueItem(
+                queue_id=q_b.id,
+                project_id=proj_id,
+                run_id=run_id,
+                case_execution_id=seeded["ind_ce2_id"],
+                case_key="FG-102",
+                conversation_key="FG-102",
+                stratum_key="cancellation",
+                sample_kind="random_stratified",
+                selection_order=1,
+                review_status="pending",
+            )
+        )
+        db.commit()
+        q_b_id = q_b.id
+
+    # 2. Unrelated user_a is NOT locked by user_b's active blind queue on the SAME run!
+    rep_a = decouple_client.get(f"/api/v1/runs/{run_id}/report")
+    assert rep_a.status_code == 200
+    assert rep_a.json()["blind_review"]["is_active"] is False
+    assert rep_a.json()["metrics"]["fail_count"] == 1
+
+    # user_a can export full run normally (and save export/artifact IDs for later blind check)
+    pre_exp = decouple_client.post(
+        f"/api/v1/runs/{run_id}/report/export",
+        json={"template_id": "builtin:mentor_13_columns"},
+        headers=headers_a,
+    )
+    assert pre_exp.status_code == 201
+    pre_export_id = pre_exp.json()["id"]
+    pre_artifact_id = pre_exp.json()["artifact_ref_id"]
+
+    # user_a CANNOT withdraw user_b's blind queue (403 REVIEW_QUEUE_FORBIDDEN)
+    forbid_cancel = decouple_client.post(
+        f"/api/v1/projects/{proj_id}/review-queues/{q_b_id}/cancel",
+        headers=headers_a,
+    )
+    assert forbid_cancel.status_code == 403
+    assert forbid_cancel.json()["error"]["code"] == "REVIEW_QUEUE_FORBIDDEN"
+
+    # 3. Now user_a opts into a subset blind queue covering ONLY FG-102 (FG-101 is outside scope)
+    with sf() as db:
+        q_a = ReviewQueue(
+            project_id=proj_id,
+            run_id=run_id,
+            name="Owner A Subset Blind (FG-102 only)",
+            sampling_strategy="random",
+            sampling_seed="seed-a-sub",
+            status="active",
+            created_by=user_a.id,
+        )
+        db.add(q_a)
+        db.flush()
+        db.add(
+            ReviewQueueItem(
+                queue_id=q_a.id,
+                project_id=proj_id,
+                run_id=run_id,
+                case_execution_id=seeded["ind_ce2_id"],
+                case_key="FG-102",
+                conversation_key="FG-102",
+                stratum_key="cancellation",
+                sample_kind="random_stratified",
+                selection_order=1,
+                review_status="pending",
+            )
+        )
+        db.commit()
+        q_a_id = q_a.id
+
+    # FG-102 is protected across evaluations, report, filter=FAIL, discovery, unfiltered export,
+    # and prior unmasked export download + /artifacts/{id}!
+    ev_a = decouple_client.get(f"/api/v1/runs/{run_id}/evaluations").json()
+    assert ev_a["case_results"][seeded["ind_ce2_id"]]["verdict"] == "BLIND_LOCKED"
+    # Meanwhile FG-101 (OUTSIDE user_a's subset in the SAME run) remains visible!
+    assert ev_a["case_results"][seeded["ind_ce1_id"]]["verdict"] == "PASS"
+
+    rows_fail = decouple_client.get(f"/api/v1/runs/{run_id}/report/rows?status=FAIL").json()
+    assert rows_fail["total"] == 0
+
+    rows_all = decouple_client.get(f"/api/v1/runs/{run_id}/report/rows").json()["items"]
+    by_key = {r["external_case_key"]: r for r in rows_all}
+    assert by_key["FG-102"]["evaluation_status"] == "BLIND_LOCKED"
+    assert by_key["FG-102"]["is_blind_masked"] is True
+    assert by_key["FG-101"]["evaluation_status"] == "PASS"
+    assert by_key["FG-101"]["is_blind_masked"] is False
+
+    # Unfiltered export (includes FG-102) -> 403 BLIND_REVIEW_PENDING
+    exp_all_blk = decouple_client.post(
+        f"/api/v1/runs/{run_id}/report/export",
+        json={"template_id": "builtin:mentor_13_columns"},
+        headers=headers_a,
+    )
+    assert exp_all_blk.status_code == 403
+    assert exp_all_blk.json()["error"]["code"] == "BLIND_REVIEW_PENDING"
+
+    # Filtered export for ONLY out-of-scope FG-101 (category=ordering) -> ALLOWED (201)!
+    exp_out_scope = decouple_client.post(
+        f"/api/v1/runs/{run_id}/report/export",
+        json={
+            "template_id": "builtin:mentor_13_columns",
+            "filters": {"categories": ["ordering"]},
+        },
+        headers=headers_a,
+    )
+    assert exp_out_scope.status_code == 201, exp_out_scope.text
+    assert exp_out_scope.json()["row_count"] == 1
+
+    # Prior unmasked export download & direct /artifacts/{id} -> 403 BLIND_REVIEW_PENDING
+    dl_blk = decouple_client.get(f"/api/v1/report-exports/{pre_export_id}/download")
+    assert dl_blk.status_code == 403
+    assert decouple_client.get(f"/api/v1/artifacts/{pre_artifact_id}").status_code == 403
+
+    # 4. Withdraw user_a's queue -> unlocks user_a while leaving user_b's queue active & untouched!
+    w_resp = decouple_client.post(
+        f"/api/v1/projects/{proj_id}/review-queues/{q_a_id}/cancel",
+        headers=headers_a,
+    )
+    assert w_resp.status_code == 200
+    dl_ok = decouple_client.get(f"/api/v1/report-exports/{pre_export_id}/download")
+    assert dl_ok.status_code == 200
+    with sf() as db:
+        qb_after = db.get(ReviewQueue, q_b_id)
+        assert qb_after is not None and qb_after.status == "active"
+
+
+def test_f02_two_queues_same_run_isolation_expanded_13_plus_reuse_overflow_and_zero_http(
+    decouple_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F02 (AC05-06): Two queues on same run stay isolated; 13+N, reuse, overflow, zero HTTP."""
+    owner = seed_user(
+        decouple_client,
+        username="f02_owner",
+        email="f02_owner@example.com",
+        password="Password123!",
+    )
+    other = seed_user(
+        decouple_client,
+        username="f02_other",
+        email="f02_other@example.com",
+        password="Password123!",
+    )
+    headers = _login(decouple_client, "f02_owner", "Password123!")
+    seeded = _seed_project_with_runs(decouple_client, owner_id=owner.id, slug="f02-iso-proj")
+    proj_id = seeded["project_id"]
+    run_id = seeded["ind_run_id"]
+
+    # Inject >32,767-char JSON payload in FG-101's trace to test overflow chunking in independent
+    big_payload = {"items": [f"Món ăn #{i} =SUM(A1:A2)" for i in range(1800)]}
+    sf = decouple_client.app.state.session_factory  # type: ignore[attr-defined]
+    with sf() as db:
+        tr = db.query(TurnTraceEvidence).filter(TurnTraceEvidence.run_id == run_id).first()
+        assert tr is not None
+        tr.normalized_evidence_json = json.dumps(
+            {"intent": "order_food", "big_payload": big_payload}, ensure_ascii=False
+        )
+        db.commit()
+
+    # Record a Direct QC verdict FAIL on FG-101 (must NOT bleed into independent queues!)
+    dqc = decouple_client.post(
+        f"/api/v1/runs/{run_id}/case-executions/{seeded['ind_ce1_id']}/direct-qc",
+        json={"human_verdict": "FAIL", "reason": "Direct QC should never bleed"},
+        headers=headers,
+    )
+    assert dqc.status_code == 201
+
+    # Queue A: full (FG-101 + FG-102). Submit blind PASS on FG-101, FAIL on FG-102 + qc_final PASS
+    qa = decouple_client.post(
+        f"/api/v1/projects/{proj_id}/review-queues",
+        json={
+            "run_id": run_id,
+            "name": "Queue A Full",
+            "sampling_strategy": "full",
+            "target_size": 2,
+            "seed": "f02-qa",
+        },
+        headers=headers,
+    ).json()
+    qa_id = qa["id"]
+    qa_items = decouple_client.get(
+        f"/api/v1/projects/{proj_id}/review-queues/{qa_id}"
+    ).json()["items"]
+    for it in qa_items:
+        v = "PASS" if it["case_key"] == "FG-101" else "FAIL"
+        r = decouple_client.post(
+            f"/api/v1/projects/{proj_id}/review-queues/{qa_id}/items/{it['id']}/submit",
+            json={
+                "human_verdict": v,
+                "reason": f"Queue A blind {v}",
+                "expected_version": it["version"],
+                "expected_evidence_hash": it["evidence_snapshot_hash"],
+            },
+            headers=headers,
+        )
+        assert r.status_code == 200
+        if it["case_key"] == "FG-102":
+            updated = r.json()
+            qcf = decouple_client.post(
+                f"/api/v1/projects/{proj_id}/review-queues/{qa_id}/items/{it['id']}/qc-final",
+                json={
+                    "human_verdict": "PASS",
+                    "reason": "Queue A QC-Final override",
+                    "expected_version": updated["version"],
+                    "expected_evidence_hash": updated["evidence_snapshot_hash"],
+                },
+                headers=headers,
+            )
+            assert qcf.status_code == 200
+
+    # Queue B: subset overlapping FG-101 ONLY, with opposite blind verdict FAIL!
+    with sf() as db:
+        qb = ReviewQueue(
+            project_id=proj_id,
+            run_id=run_id,
+            name="Queue B Subset FG-101",
+            sampling_strategy="random",
+            sampling_seed="f02-qb",
+            status="active",
+            created_by=owner.id,
+        )
+        db.add(qb)
+        db.flush()
+        db.add(
+            ReviewQueueItem(
+                queue_id=qb.id,
+                project_id=proj_id,
+                run_id=run_id,
+                case_execution_id=seeded["ind_ce1_id"],
+                case_key="FG-101",
+                conversation_key="FG-101",
+                stratum_key="ordering",
+                sample_kind="random_stratified",
+                selection_order=1,
+                review_status="pending",
+            )
+        )
+        db.commit()
+        qb_id = qb.id
+    qb_item = decouple_client.get(
+        f"/api/v1/projects/{proj_id}/review-queues/{qb_id}"
+    ).json()["items"][0]
+    sub_b = decouple_client.post(
+        f"/api/v1/projects/{proj_id}/review-queues/{qb_id}/items/{qb_item['id']}/submit",
+        json={
+            "human_verdict": "FAIL",
+            "reason": "Queue B blind FAIL",
+            "expected_version": qb_item["version"],
+            "expected_evidence_hash": qb_item["evidence_snapshot_hash"],
+        },
+        headers=headers,
+    )
+    assert sub_b.status_code == 200
+
+    # Assert ZERO outbound HTTP calls during all reporting operations (allow local testserver)
+    orig_send = httpx.Client.send
+
+    def _forbid_outbound_http(self, request, *args, **kwargs):
+        if request.url.host != "testserver":
+            raise AssertionError(f"Unexpected outbound HTTP call: {request.url}")
+        return orig_send(self, request, *args, **kwargs)
+
+    monkeypatch.setattr(httpx.Client, "send", _forbid_outbound_http)
+
+    # Save an Expanded 13+N template (Mentor 13 + agreement_status + big_payload) & reuse on BOTH
+    preset = build_mentor_13_columns_preset()
+    exp_cfg = preset.model_dump(mode="json")
+    exp_cfg["builder_mode"] = "expanded_13_plus"
+    exp_cfg["report_context"] = "independent"
+    exp_cfg["columns"].extend(
+        [
+            {
+                "key": "ind_agree",
+                "header": "Agreement",
+                "field_path": "independent.agreement_status",
+                "enabled": True,
+                "formatter": "text",
+                "fallback": "",
+            },
+            {
+                "key": "big_json",
+                "header": "Big Payload",
+                "field_path": "trace.extracted.big_payload",
+                "enabled": True,
+                "formatter": "json",
+                "fallback": "",
+            },
+        ]
+    )
+    saved_tpl = decouple_client.post(
+        f"/api/v1/projects/{proj_id}/report-templates",
+        json={"name": "Expanded Independent 13+2", "config": exp_cfg, "is_default": False},
+        headers=headers,
+    )
+    assert saved_tpl.status_code == 201
+    tpl_id = saved_tpl.json()["id"]
+
+    # Export Queue A with saved expanded template -> 2 rows, FG-101 PASS (NOT Queue B/Direct QC!)
+    exp_a = decouple_client.post(
+        f"/api/v1/review-queues/{qa_id}/report/export",
+        json={"template_id": tpl_id},
+        headers=headers,
+    )
+    assert exp_a.status_code == 201
+    dl_a = decouple_client.get(f"/api/v1/report-exports/{exp_a.json()['id']}/download")
+    assert dl_a.status_code == 200
+    wb_a = openpyxl.load_workbook(io.BytesIO(dl_a.content))
+    ws_a = wb_a.active
+    assert [ws_a.cell(1, c).value for c in range(1, 16)] == [
+        *MENTOR_13_HEADERS,
+        "Agreement",
+        "Big Payload",
+    ]
+    assert ws_a.max_row == 3
+    rows_a = {
+        str(ws_a.cell(r, 1).value): [ws_a.cell(r, c).value for c in range(1, 16)]
+        for r in range(2, 4)
+    }
+    # FG-101 (user_id=00123): eval_final_status = PASS (Queue A), Agreement = AGREE, Big Payload!
+    assert rows_a["00123"][10] == "PASS"
+    assert "Queue A blind PASS" in str(rows_a["00123"][12])
+    assert rows_a["00123"][13] == "AGREE"
+    assert OVERFLOW_SHEET_NAME in wb_a.sheetnames
+    reconstructed = reconstruct_overflow_payload(wb_a, str(rows_a["00123"][14]))
+    assert json.loads(reconstructed) == big_payload
+    # FG-102 (user_id=00456): eval_final_status = PASS (Queue A QC-Final), Agreement = AGREE
+    assert rows_a["00456"][10] == "PASS"
+    assert "Queue A QC-Final override" in str(rows_a["00456"][12])
+    assert rows_a["00456"][13] == "AGREE"
+
+    # Reuse the EXACT SAME saved template on Queue B -> 1 row (FG-101), FAIL (Queue B only!)
+    exp_b = decouple_client.post(
+        f"/api/v1/review-queues/{qb_id}/report/export",
+        json={"template_id": tpl_id},
+        headers=headers,
+    )
+    assert exp_b.status_code == 201
+    dl_b = decouple_client.get(f"/api/v1/report-exports/{exp_b.json()['id']}/download")
+    wb_b = openpyxl.load_workbook(io.BytesIO(dl_b.content))
+    ws_b = wb_b.active
+    assert ws_b.max_row == 2
+    assert ws_b.cell(2, 11).value == "FAIL"
+    assert "Queue B blind FAIL" in str(ws_b.cell(2, 13).value)
+    assert ws_b.cell(2, 14).value == "FALSE_PASS"
+
+    # Negative tests: wrong queue ID -> 404; unauthorized other user -> 404 on queue & artifact
+    r_bad_q = decouple_client.get("/api/v1/review-queues/nonexistent-id/report/exports")
+    assert r_bad_q.status_code == 404
+    _login(decouple_client, "f02_other", "Password123!")
+    r_unauth_disc = decouple_client.get(f"/api/v1/review-queues/{qa_id}/report/discover-fields")
+    assert r_unauth_disc.status_code in {403, 404}
+    r_unauth_art = decouple_client.get(f"/api/v1/artifacts/{exp_a.json()['artifact_ref_id']}")
+    assert r_unauth_art.status_code in {403, 404}
+    del other
+

@@ -120,6 +120,19 @@ def assert_artifact_not_blind_blocked(
         pending_ids = get_pending_blind_case_ids(
             db, run_id=export_row.run_id, user_id=user_id
         )
+        if (
+            pending_ids
+            and export_row.report_context == "independent"
+            and export_row.review_queue_id
+        ):
+            q_case_ids = set(
+                db.execute(
+                    select(ReviewQueueItem.case_execution_id).where(
+                        ReviewQueueItem.queue_id == export_row.review_queue_id
+                    )
+                ).scalars().all()
+            )
+            pending_ids = pending_ids & q_case_ids
         if pending_ids:
             raise AppError(
                 status_code=403,
@@ -1698,6 +1711,27 @@ def _build_independent_queue_row_context(
             "provenance": _qc_provenance_label(eff_qc),
             "review_status": _human_review_status_label(eff_qc, is_blind=False),
         }
+        # Recompute verdict strictly from THIS queue's eff_qc (no bleed from other queues)
+        exec_st = (
+            doc["case"]["status"] if row_granularity == "case" else doc["turn"]["status"]
+        )
+        doc["verdict"] = resolve_verdict_bundle(
+            verdict_source=verdict_source,
+            row_granularity=row_granularity,
+            execution_status=exec_st,
+            hybrid_verdict=ev.get("hybrid_verdict"),
+            hybrid_reason=ev.get("hybrid_reason"),
+            hybrid_score=ev.get("hybrid_score"),
+            rule_verdict=ev.get("rule_verdict"),
+            rule_reason=ev.get("rule_reason"),
+            judge_verdict=ev.get("judge_verdict"),
+            judge_reason=ev.get("judge_reason"),
+            judge_score=ev.get("judge_score"),
+            qc_verdict=eff_qc.human_verdict if eff_qc else None,
+            qc_reviewer=eff_qc.reviewer_name if eff_qc else None,
+            qc_reason=eff_qc.reason if eff_qc else None,
+            is_blind_pending=False,
+        )
         doc["independent"] = {
             "queue_id": queue.id,
             "queue_name": queue.name,

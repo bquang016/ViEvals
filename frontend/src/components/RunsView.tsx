@@ -640,7 +640,8 @@ export function RunsView({
 
     if (typeof EventSource !== "undefined") {
       try {
-        const url = `/api/v1/runs/${encodeURIComponent(selectedRunId)}/events?last_event_id=${lastSeqRef.current}`;
+        const apiBase = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8100";
+        const url = `${apiBase}/api/v1/runs/${encodeURIComponent(selectedRunId)}/events?last_event_id=${lastSeqRef.current}`;
         es = new EventSource(url, { withCredentials: true });
         es.onopen = () => {
           if (!closed) setStreamMode("sse");
