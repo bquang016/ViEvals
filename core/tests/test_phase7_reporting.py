@@ -706,3 +706,101 @@ def test_multiturn_alignment_helpers_single_vs_multi() -> None:
         {"turn_index": 3, "value": ["get_saved_addresses"]},
     ]
     assert format_multiturn_structured([(1, None), (2, None)], preserve_empty_lists=True) is None
+
+
+def test_f01_verified_tool_calls_strict_status_no_fabrication_and_no_dup() -> None:
+    # 1. Collected trace with NO explicit tool-recording field -> None (unknown), NOT []
+    val, st = extract_verified_tool_calls(
+        {"observed_response": "hello", "full_trace": {"spans": [{"name": "Chat Output"}]}},
+        trace_status="collected",
+    )
+    assert val is None
+    assert st == "unknown_no_tool_evidence"
+
+    # 2. Unverified/missing trace status must NOT accept trace-derived tool lists
+    val2, st2 = extract_verified_tool_calls(
+        {"actual_tool_calls": ["search_restaurants"]},
+        trace_status="missing",
+    )
+    assert val2 is None
+    assert st2 == "unknown_missing_trace"
+
+    # 3. Authoritative tools_called list + TOOL span for same turn must NOT duplicate
+    dual_trace = {
+        "full_trace": {
+            "spans": [
+                {
+                    "id": "sp-agent",
+                    "name": "Agent",
+                    "outputs": {
+                        "agent_result": {
+                            "data": {"trace": {"tools_called": [{"tool": "search_restaurants"}]}}
+                        }
+                    },
+                },
+                {"id": "sp-tool-1", "name": "search_restaurants", "type": "tool"},
+            ]
+        }
+    }
+    val3, st3 = extract_verified_tool_calls(dual_trace, trace_status="collected")
+    assert st3 == "verified_trace"
+    assert val3 == ["search_restaurants"]
+
+    # 4. TOOL spans dedup by span id while preserving true repeats (distinct span ids)
+    span_only = {
+        "full_trace": {
+            "spans": [
+                {"id": "sp-1", "name": "search_restaurants", "type": "tool"},
+                {"id": "sp-1", "name": "search_restaurants", "type": "tool"},
+                {"id": "sp-2", "name": "search_restaurants", "type": "tool"},
+            ]
+        }
+    }
+    val4, st4 = extract_verified_tool_calls(span_only, trace_status="collected")
+    assert st4 == "verified_trace"
+    assert val4 == ["search_restaurants", "search_restaurants"]
+
+
+def test_f02_langflow_competing_outputs_whitespace_and_unextractable_preview() -> None:
+    # Competing outputs: ChatOutput wins over arbitrary artifacts/tool/user & preserves whitespace
+    exact_reply = "  Dòng 1\n- Mục 2\n"
+    competing = {
+        "outputs": [
+            {
+                "outputs": [
+                    {
+                        "component_display_name": "Chat Output",
+                        "results": {
+                            "message": {
+                                "sender": "Machine",
+                                "text": exact_reply,
+                            }
+                        },
+                        "artifacts": {"message": "Arbitrary artifact must not win"},
+                    },
+                    {
+                        "component_display_name": "Tool Node",
+                        "results": {
+                            "message": {
+                                "sender": "tool",
+                                "text": "Tool raw output must be ignored",
+                            }
+                        },
+                    },
+                ]
+            }
+        ]
+    }
+    txt, st = extract_canonical_response_text(json.dumps(competing), competing)
+    assert st == "extracted_langflow"
+    assert txt == exact_reply
+
+    # Raw JSON artifact exists but unextractable: must NOT silently return fallback_preview as full
+    unext = {"session_id": "s1", "outputs": [{"outputs": []}]}
+    txt2, st2 = extract_canonical_response_text(
+        json.dumps(unext),
+        unext,
+        fallback_preview="Truncated preview text",
+    )
+    assert st2 == "unextractable_envelope"
+    assert txt2 == ""

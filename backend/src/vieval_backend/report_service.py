@@ -336,13 +336,33 @@ def _extract_turn_precond(
     return str(merged_meta.get("custom_precond") or merged_meta.get("precond") or "").strip()
 
 
-def _combine_verdicts(verdicts: list[str | None]) -> str | None:
-    clean = [normalize_report_status(v) for v in verdicts if v]
+_GENERIC_TECHNICAL_REASONS: frozenset[str] = frozenset(
+    {
+        "all mandatory criteria passed.",
+        "all evaluated turns, case, and conversation criteria passed.",
+        "all criteria passed.",
+    }
+)
+
+
+def _is_generic_technical_reason(reason: str | None) -> bool:
+    if not reason:
+        return True
+    return reason.strip().lower() in _GENERIC_TECHNICAL_REASONS
+
+
+def _combine_verdicts(
+    verdicts: list[str | None], *, require_all_evaluated: bool = False
+) -> str | None:
+    has_missing = any(v is None for v in verdicts)
+    clean = [normalize_report_status(v) for v in verdicts if v is not None]
     if not clean:
         return None
     for priority in ("FAIL", "ERROR", "BLOCKED", "UNCERTAIN", "CANCELLED", "PENDING"):
         if priority in clean:
             return priority
+    if require_all_evaluated and has_missing:
+        return "UNCERTAIN"
     if all(v == "PASS" for v in clean):
         return "PASS"
     return clean[0]
@@ -508,8 +528,12 @@ def _build_run_row_context(
         rule_reason = None
         if rule_rows:
             rule_verdict = _combine_verdicts([r.verdict for r in rule_rows])
+            ordered_rules = sorted(
+                rule_rows,
+                key=lambda r: 0 if normalize_report_status(r.verdict) in {"FAIL", "ERROR"} else 1,
+            )
             rule_reason = (
-                "; ".join(f"{r.criterion_code}: {r.reason}" for r in rule_rows if r.reason)
+                "; ".join(f"{r.criterion_code}: {r.reason}" for r in ordered_rules if r.reason)
                 or None
             )
 
@@ -518,13 +542,17 @@ def _build_run_row_context(
         judge_score = None
         if judge_rows:
             judge_verdict = _combine_verdicts([r.verdict for r in judge_rows])
-            if len(judge_rows) == 1:
-                judge_reason = (judge_rows[0].reason or "").strip() or None
+            ordered_judges = sorted(
+                judge_rows,
+                key=lambda r: 0 if normalize_report_status(r.verdict) in {"FAIL", "ERROR"} else 1,
+            )
+            if len(ordered_judges) == 1:
+                judge_reason = (ordered_judges[0].reason or "").strip() or None
             else:
                 judge_reason = (
                     "; ".join(
                         f"{r.criterion_code}: {r.reason.strip()}"
-                        for r in judge_rows
+                        for r in ordered_judges
                         if r.reason and r.reason.strip()
                     )
                     or None
@@ -532,12 +560,17 @@ def _build_run_row_context(
             scores = [r.numeric_score for r in judge_rows if r.numeric_score is not None]
             judge_score = (sum(scores) / len(scores)) if scores else None
 
-        # Business reasons from constituent criteria (never replace with generic __case_aggregate__)
+        # Business reasons from constituent criteria (prioritize failed criteria, never generic)
         business_reason_parts: list[str] = []
-        if judge_reason:
-            business_reason_parts.append(judge_reason)
-        if rule_reason:
+        if rule_verdict in {"FAIL", "ERROR"} and rule_reason:
             business_reason_parts.append(rule_reason)
+            if judge_reason:
+                business_reason_parts.append(judge_reason)
+        else:
+            if judge_reason:
+                business_reason_parts.append(judge_reason)
+            if rule_reason:
+                business_reason_parts.append(rule_reason)
         business_reason = "; ".join(business_reason_parts) or None
 
         agg_verdict = _combine_verdicts([r.verdict for r in agg_rows]) if agg_rows else None
@@ -548,9 +581,11 @@ def _build_run_row_context(
 
         if hybrid_row is not None:
             hybrid_verdict = normalize_report_status(hybrid_row.verdict)
-            hybrid_reason = (
-                (hybrid_row.reason or "").strip() or business_reason or agg_reason
-            )
+            raw_h_reason = (hybrid_row.reason or "").strip() or None
+            if raw_h_reason and not _is_generic_technical_reason(raw_h_reason):
+                hybrid_reason = raw_h_reason
+            else:
+                hybrid_reason = business_reason or raw_h_reason or agg_reason
             hybrid_score = (
                 hybrid_row.numeric_score
                 if hybrid_row.numeric_score is not None
@@ -624,11 +659,7 @@ def _build_run_row_context(
             parsed_resp,
             fallback_preview=te.response_preview,
         )
-        is_truncated_preview = bool(
-            raw_text is None
-            and te.raw_response_artifact_id
-            and resp_extract_status == "fallback_preview"
-        )
+        is_truncated_preview = bool(resp_extract_status == "fallback_preview")
 
         tr = trace_by_turn.get(te.id)
         canonical_trace_id = (
@@ -709,20 +740,22 @@ def _build_run_row_context(
             last_turn = case_turns[-1] if case_turns else None
             last_payload = turn_payloads[-1] if turn_payloads else None
 
-            # Aggregate per-turn evaluations with case-level evaluations without generic masking
+            # Aggregate per-turn evaluations with case-level evaluations coherently (F03)
             per_turn_evals = [
                 (t.turn_index, _summarize_eval_list(eval_by_turn.get(t.id, [])))
                 for t in case_turns
             ]
             turn_rule_verdict = _combine_verdicts(
-                [s["rule_verdict"] for _, s in per_turn_evals]
+                [s["rule_verdict"] for _, s in per_turn_evals],
+                require_all_evaluated=True,
             )
             turn_rule_reason = (
                 format_multiturn_text([(idx, s["rule_reason"]) for idx, s in per_turn_evals])
                 or None
             )
             turn_judge_verdict = _combine_verdicts(
-                [s["judge_verdict"] for _, s in per_turn_evals]
+                [s["judge_verdict"] for _, s in per_turn_evals],
+                require_all_evaluated=True,
             )
             turn_judge_reason = (
                 format_multiturn_text([(idx, s["judge_reason"]) for idx, s in per_turn_evals])
@@ -737,40 +770,67 @@ def _build_run_row_context(
                 else None
             )
             turn_hybrid_verdict = _combine_verdicts(
-                [s["hybrid_verdict"] for _, s in per_turn_evals]
+                [s["hybrid_verdict"] for _, s in per_turn_evals],
+                require_all_evaluated=True,
             )
             turn_hybrid_reason = (
                 format_multiturn_text([(idx, s["hybrid_reason"]) for idx, s in per_turn_evals])
                 or None
             )
 
-            eff_rule_verdict = case_eval_summary["rule_verdict"] or turn_rule_verdict
-            eff_rule_reason = case_eval_summary["rule_reason"] or turn_rule_reason
-            eff_judge_verdict = case_eval_summary["judge_verdict"] or turn_judge_verdict
-            eff_judge_reason = case_eval_summary["judge_reason"] or turn_judge_reason
-            eff_judge_score = (
-                case_eval_summary["judge_score"]
-                if case_eval_summary["judge_score"] is not None
-                else turn_judge_score
-            )
-            eff_hybrid_verdict = case_eval_summary["hybrid_verdict"] or turn_hybrid_verdict
-            # Prefer real criterion reasons (turn/case) over generic __case_aggregate__ text
+            # Keep (verdict, reason, score) source-coherent without cross-provenance mixing
+            if case_eval_summary["rule_verdict"] is not None:
+                eff_rule_verdict = case_eval_summary["rule_verdict"]
+                eff_rule_reason = case_eval_summary["rule_reason"]
+            else:
+                eff_rule_verdict = turn_rule_verdict
+                eff_rule_reason = turn_rule_reason
+
+            if case_eval_summary["judge_verdict"] is not None:
+                eff_judge_verdict = case_eval_summary["judge_verdict"]
+                eff_judge_reason = case_eval_summary["judge_reason"]
+                eff_judge_score = case_eval_summary["judge_score"]
+            else:
+                eff_judge_verdict = turn_judge_verdict
+                eff_judge_reason = turn_judge_reason
+                eff_judge_score = turn_judge_score
+
             has_case_real_criteria = bool(case_eval_summary["criteria"])
-            eff_hybrid_reason = (
-                case_eval_summary["hybrid_reason"]
-                if has_case_real_criteria and case_eval_summary["hybrid_reason"]
-                else (
+            if has_case_real_criteria and case_eval_summary["hybrid_verdict"] is not None:
+                eff_hybrid_verdict = case_eval_summary["hybrid_verdict"]
+                eff_hybrid_reason = case_eval_summary["hybrid_reason"]
+                eff_hybrid_score = case_eval_summary["hybrid_score"]
+            elif (
+                case_eval_summary["hybrid_verdict"] is not None
+                and turn_hybrid_verdict is not None
+                and case_eval_summary["hybrid_verdict"] != turn_hybrid_verdict
+            ):
+                # Do not pair a case-level FAIL/UNCERTAIN with turn-level PASS reasons
+                eff_hybrid_verdict = _combine_verdicts(
+                    [case_eval_summary["hybrid_verdict"], turn_hybrid_verdict]
+                )
+                if eff_hybrid_verdict == turn_hybrid_verdict and turn_hybrid_reason:
+                    eff_hybrid_reason = turn_hybrid_reason
+                else:
+                    eff_hybrid_reason = case_eval_summary["hybrid_reason"] or turn_hybrid_reason
+                eff_hybrid_score = (
+                    case_eval_summary["hybrid_score"]
+                    if case_eval_summary["hybrid_score"] is not None
+                    else eff_judge_score
+                )
+            else:
+                eff_hybrid_verdict = turn_hybrid_verdict or case_eval_summary["hybrid_verdict"]
+                eff_hybrid_reason = (
                     turn_hybrid_reason
                     or eff_judge_reason
                     or eff_rule_reason
                     or case_eval_summary["hybrid_reason"]
                 )
-            )
-            eff_hybrid_score = (
-                case_eval_summary["hybrid_score"]
-                if case_eval_summary["hybrid_score"] is not None
-                else eff_judge_score
-            )
+                eff_hybrid_score = (
+                    case_eval_summary["hybrid_score"]
+                    if case_eval_summary["hybrid_score"] is not None
+                    else eff_judge_score
+                )
             merged_criteria = dict(case_eval_summary["criteria"])
             for t_idx, s in per_turn_evals:
                 for c_code, c_val in s["criteria"].items():

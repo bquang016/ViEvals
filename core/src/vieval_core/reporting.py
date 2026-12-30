@@ -334,40 +334,40 @@ def build_mentor_13_columns_preset() -> ReportTemplateConfig:
 def _extract_langflow_assistant_text(parsed: dict[str, Any]) -> str | None:
     """Extract final assistant message text from a Langflow run JSON envelope.
 
-    Traverses all outputs[*] -> outputs[*], ignores User sender / inputs.input_value,
-    and returns the final non-empty assistant message text.
+    Traverses all outputs[*] -> outputs[*], ignores User/Tool/System senders and
+    arbitrary artifacts, prefers explicit Chat Output components, and preserves
+    exact original text (whitespace/newlines intact).
     """
     outer_outputs = parsed.get("outputs")
     if not isinstance(outer_outputs, list):
         return None
 
-    candidates: list[str] = []
+    _EXCLUDED_SENDERS = {"user", "tool", "system"}
+    tier1_chat_output: list[str] = []
+    tier1_other: list[str] = []
+    tier2_outputs_msg: list[str] = []
+    tier3_results_text: list[str] = []
+    tier4_messages: list[str] = []
 
-    def _collect_msg_obj(msg: Any) -> None:
-        if isinstance(msg, str) and msg.strip():
-            candidates.append(msg.strip())
-            return
+    def _extract_msg_text(msg: Any) -> str | None:
+        if isinstance(msg, str):
+            return msg if msg.strip() else None
         if not isinstance(msg, dict):
-            return
-        sender = str(
-            msg.get("sender")
-            or (msg.get("data") or {}).get("sender")
-            or ""
-        ).strip().lower()
-        if sender == "user":
-            return
+            return None
+        data = msg.get("data") if isinstance(msg.get("data"), dict) else {}
+        sender = str(msg.get("sender") or data.get("sender") or "").strip().lower()
+        category = str(msg.get("category") or data.get("category") or "").strip().lower()
+        if sender in _EXCLUDED_SENDERS or category == "tool":
+            return None
         for key in ("text", "message", "content", "reply"):
             val = msg.get(key)
             if isinstance(val, str) and val.strip():
-                candidates.append(val.strip())
-                return
-        data = msg.get("data")
-        if isinstance(data, dict):
-            for key in ("text", "reply", "message", "content"):
-                val = data.get(key)
-                if isinstance(val, str) and val.strip():
-                    candidates.append(val.strip())
-                    return
+                return val
+        for key in ("text", "reply", "message", "content"):
+            val = data.get(key)
+            if isinstance(val, str) and val.strip():
+                return val
+        return None
 
     for outer in outer_outputs:
         if not isinstance(outer, dict):
@@ -378,30 +378,54 @@ def _extract_langflow_assistant_text(parsed: dict[str, Any]) -> str | None:
         for inner in inner_list:
             if not isinstance(inner, dict):
                 continue
-            # 1. results.message / results.text
+            comp_label = str(
+                inner.get("component_display_name")
+                or inner.get("component_id")
+                or ""
+            ).lower()
+            is_chat_output = "chatoutput" in comp_label or "chat output" in comp_label
+
+            # Tier 1: results.message (authoritative final assistant chat output)
             results = inner.get("results")
             if isinstance(results, dict):
                 if "message" in results:
-                    _collect_msg_obj(results.get("message"))
-                elif "text" in results:
-                    _collect_msg_obj(results.get("text"))
-            # 2. outputs.message.message
+                    txt = _extract_msg_text(results.get("message"))
+                    if txt is not None:
+                        if is_chat_output:
+                            tier1_chat_output.append(txt)
+                        else:
+                            tier1_other.append(txt)
+                        continue
+                if "text" in results:
+                    txt = _extract_msg_text(results.get("text"))
+                    if txt is not None:
+                        tier3_results_text.append(txt)
+
+            # Tier 2: outputs.message.message
             sub_out = inner.get("outputs")
-            if isinstance(sub_out, dict):
-                sub_msg = sub_out.get("message")
-                if isinstance(sub_msg, dict):
-                    _collect_msg_obj(sub_msg)
-            # 3. messages list
+            if isinstance(sub_out, dict) and isinstance(sub_out.get("message"), dict):
+                txt = _extract_msg_text(sub_out.get("message"))
+                if txt is not None:
+                    tier2_outputs_msg.append(txt)
+
+            # Tier 4: messages list (assistant messages only; ignore arbitrary artifacts)
             msgs = inner.get("messages")
             if isinstance(msgs, list):
                 for m in msgs:
-                    _collect_msg_obj(m)
-            # 4. artifacts.message
-            artifacts = inner.get("artifacts")
-            if isinstance(artifacts, dict) and "message" in artifacts:
-                _collect_msg_obj(artifacts.get("message"))
+                    txt = _extract_msg_text(m)
+                    if txt is not None:
+                        tier4_messages.append(txt)
 
-    return candidates[-1] if candidates else None
+    for bucket in (
+        tier1_chat_output,
+        tier1_other,
+        tier2_outputs_msg,
+        tier3_results_text,
+        tier4_messages,
+    ):
+        if bucket:
+            return bucket[-1]
+    return None
 
 
 def _looks_like_json_envelope(text: str) -> bool:
@@ -423,14 +447,16 @@ def extract_canonical_response_text(
 ) -> tuple[str, str]:
     """Extract clean human-readable assistant text from Langflow, REST JSON, or plain text.
 
-    Never dumps a raw Langflow/REST JSON wrapper into actual_chatbot_response.
+    Preserves exact original whitespace/newlines. Never dumps a raw JSON wrapper into
+    actual_chatbot_response, and never substitutes a truncated preview as full text when
+    a raw artifact exists but is unextractable.
     Returns (clean_text, extraction_status).
     """
     if isinstance(parsed_json, dict):
         # 1. Langflow multi-output envelope
         if isinstance(parsed_json.get("outputs"), list):
             lf_text = _extract_langflow_assistant_text(parsed_json)
-            if lf_text:
+            if lf_text is not None:
                 return lf_text, "extracted_langflow"
 
         # 2. Standard REST JSON envelope
@@ -446,37 +472,33 @@ def extract_canonical_response_text(
         ):
             val = parsed_json.get(key)
             if isinstance(val, str) and val.strip():
-                return val.strip(), "extracted_rest_json"
+                return val, "extracted_rest_json"
             if isinstance(val, dict):
                 for sub_k in ("text", "content", "message", "reply"):
                     sub_v = val.get(sub_k)
                     if isinstance(sub_v, str) and sub_v.strip():
-                        return sub_v.strip(), "extracted_rest_json"
+                        return sub_v, "extracted_rest_json"
         data = parsed_json.get("data")
         if isinstance(data, dict):
             for key in ("text", "answer", "reply", "message", "content", "response"):
                 val = data.get(key)
                 if isinstance(val, str) and val.strip():
-                    return val.strip(), "extracted_rest_json"
+                    return val, "extracted_rest_json"
 
-        # Structured JSON envelope with no extractable assistant text
+        # Raw JSON artifact exists but has no extractable assistant text: do NOT mask with preview
+        if raw_text is not None:
+            return "", "unextractable_envelope"
         if (
             fallback_preview
             and fallback_preview.strip()
             and not _looks_like_json_envelope(fallback_preview)
         ):
-            return fallback_preview.strip(), "fallback_preview"
+            return fallback_preview, "fallback_preview"
         return "", "unextractable_envelope"
 
     if raw_text is not None and raw_text.strip():
         if not _looks_like_json_envelope(raw_text):
-            return raw_text.strip(), "extracted_plain_text"
-        if (
-            fallback_preview
-            and fallback_preview.strip()
-            and not _looks_like_json_envelope(fallback_preview)
-        ):
-            return fallback_preview.strip(), "fallback_preview"
+            return raw_text, "extracted_plain_text"
         return "", "unextractable_envelope"
 
     if (
@@ -484,7 +506,7 @@ def extract_canonical_response_text(
         and fallback_preview.strip()
         and not _looks_like_json_envelope(fallback_preview)
     ):
-        return fallback_preview.strip(), "fallback_preview"
+        return fallback_preview, "fallback_preview"
 
     return "", "empty"
 
@@ -517,82 +539,111 @@ def extract_verified_tool_calls(
 ) -> tuple[list[str] | None, str]:
     """Extract ordered actual tool calls strictly from persisted verified trace/tool evidence.
 
-    Never infers tool calls from chatbot prose.
-    Distinguishes confirmed no-tool-call ([]) from unknown/missing trace (None).
+    - Requires verified trace status (collected / imported_offline / partial) for trace sources.
+    - Uses single authoritative source precedence (never merges summary list + TOOL spans).
+    - Preserves exact order and true repetition (dedups spans only by invocation/span id).
+    - Returns [] ONLY when explicit tool evidence confirms 0 calls; returns None otherwise.
     """
     te = trace_extracted if isinstance(trace_extracted, dict) else {}
     is_verified_trace = str(trace_status or "").lower() in VALID_TRACE_STATUSES
 
-    # 1. Direct normalized tool-call lists
-    for key in ("actual_tool_calls", "tool_calls", "tools_called", "last_turn_tools"):
-        if key in te and isinstance(te[key], list):
-            norm = _normalize_tool_name_list(te[key])
-            if norm is not None and (len(norm) > 0 or key != "last_turn_tools"):
-                return norm, "verified_trace"
+    if is_verified_trace:
+        # 1. Explicit direct normalized tool-call lists
+        for key in ("actual_tool_calls", "tool_calls", "tools_called"):
+            if key in te and isinstance(te[key], list):
+                return _normalize_tool_name_list(te[key]) or [], "verified_trace"
 
-    # 2. Langflow / Langfuse full_trace spans & observations
-    full_trace = te.get("full_trace")
-    if isinstance(full_trace, dict):
-        spans = full_trace.get("spans")
-        if isinstance(spans, list):
-            explicit_tools_seen = False
-            span_tools: list[str] = []
-            for sp in spans:
-                if not isinstance(sp, dict):
-                    continue
-                # Check agent_result.data.trace.tools_called (FoodGo / Langflow agent span)
-                outputs = sp.get("outputs")
-                if isinstance(outputs, dict):
+        # Non-empty last_turn_tools is authoritative
+        if isinstance(te.get("last_turn_tools"), list) and len(te["last_turn_tools"]) > 0:
+            return _normalize_tool_name_list(te["last_turn_tools"]) or [], "verified_trace"
+
+        # 2. Langflow / Langfuse full_trace: explicit tools_called array takes precedence over spans
+        full_trace = te.get("full_trace")
+        if isinstance(full_trace, dict):
+            spans = full_trace.get("spans")
+            if isinstance(spans, list):
+                explicit_tools_seen = False
+                explicit_tools: list[str] = []
+                for sp in spans:
+                    if not isinstance(sp, dict):
+                        continue
+                    outputs = sp.get("outputs")
+                    if not isinstance(outputs, dict):
+                        continue
                     for out_val in outputs.values():
                         if not isinstance(out_val, dict):
                             continue
                         raw_data = out_val.get("data")
                         data_obj = raw_data if isinstance(raw_data, dict) else out_val
-                        if isinstance(data_obj, dict):
-                            tr_obj = data_obj.get("trace")
-                            if isinstance(tr_obj, dict) and isinstance(
-                                tr_obj.get("tools_called"), list
-                            ):
-                                explicit_tools_seen = True
-                                span_tools.extend(
-                                    _normalize_tool_name_list(tr_obj["tools_called"]) or []
-                                )
-                            elif isinstance(data_obj.get("tools_called"), list):
-                                explicit_tools_seen = True
-                                span_tools.extend(
-                                    _normalize_tool_name_list(data_obj["tools_called"]) or []
-                                )
-                            elif isinstance(data_obj.get("tool_calls"), list):
-                                explicit_tools_seen = True
-                                span_tools.extend(
-                                    _normalize_tool_name_list(data_obj["tool_calls"]) or []
-                                )
-                # Check explicit TOOL spans
-                sp_type = str(sp.get("type") or sp.get("kind") or "").strip().lower()
-                if sp_type == "tool" and isinstance(sp.get("name"), str) and sp["name"].strip():
-                    explicit_tools_seen = True
-                    span_tools.append(sp["name"].strip())
-            if explicit_tools_seen:
-                return span_tools, "verified_trace"
+                        if not isinstance(data_obj, dict):
+                            continue
+                        tr_obj = data_obj.get("trace")
+                        if isinstance(tr_obj, dict) and isinstance(
+                            tr_obj.get("tools_called"), list
+                        ):
+                            explicit_tools_seen = True
+                            explicit_tools.extend(
+                                _normalize_tool_name_list(tr_obj["tools_called"]) or []
+                            )
+                        elif isinstance(data_obj.get("tools_called"), list):
+                            explicit_tools_seen = True
+                            explicit_tools.extend(
+                                _normalize_tool_name_list(data_obj["tools_called"]) or []
+                            )
+                        elif isinstance(data_obj.get("tool_calls"), list):
+                            explicit_tools_seen = True
+                            explicit_tools.extend(
+                                _normalize_tool_name_list(data_obj["tool_calls"]) or []
+                            )
+                if explicit_tools_seen:
+                    return explicit_tools, "verified_trace"
 
-        observations = full_trace.get("observations")
-        if isinstance(observations, list):
-            obs_tools: list[str] = []
-            for obs in observations:
-                if not isinstance(obs, dict):
-                    continue
-                obs_type = str(obs.get("type") or "").strip().lower()
-                if obs_type == "tool" and isinstance(obs.get("name"), str) and obs["name"].strip():
-                    obs_tools.append(obs["name"].strip())
-            if obs_tools:
-                return obs_tools, "verified_trace"
+                # Fallback within spans: explicit TOOL-typed spans (dedup by span id, NOT name)
+                span_tools: list[str] = []
+                seen_span_ids: set[str] = set()
+                for sp in spans:
+                    if not isinstance(sp, dict):
+                        continue
+                    sp_type = str(sp.get("type") or sp.get("kind") or "").strip().lower()
+                    if sp_type == "tool" and isinstance(sp.get("name"), str) and sp["name"].strip():
+                        sp_id = str(sp.get("id") or "").strip()
+                        if sp_id and sp_id in seen_span_ids:
+                            continue
+                        if sp_id:
+                            seen_span_ids.add(sp_id)
+                        span_tools.append(sp["name"].strip())
+                if span_tools:
+                    return span_tools, "verified_trace"
 
-    # 3. turn_facts
-    turn_facts = te.get("turn_facts")
-    if isinstance(turn_facts, dict):
-        for key in ("tools_called", "tool_calls", "actual_tool_calls"):
-            if isinstance(turn_facts.get(key), list):
-                return _normalize_tool_name_list(turn_facts[key]) or [], "verified_trace"
+            # Fallback: explicit TOOL-typed observations (dedup by observation id, NOT name)
+            observations = full_trace.get("observations")
+            if isinstance(observations, list):
+                obs_tools: list[str] = []
+                seen_obs_ids: set[str] = set()
+                for obs in observations:
+                    if not isinstance(obs, dict):
+                        continue
+                    obs_type = str(obs.get("type") or "").strip().lower()
+                    if (
+                        obs_type == "tool"
+                        and isinstance(obs.get("name"), str)
+                        and obs["name"].strip()
+                    ):
+                        obs_id = str(obs.get("id") or "").strip()
+                        if obs_id and obs_id in seen_obs_ids:
+                            continue
+                        if obs_id:
+                            seen_obs_ids.add(obs_id)
+                        obs_tools.append(obs["name"].strip())
+                if obs_tools:
+                    return obs_tools, "verified_trace"
+
+        # 3. Explicit turn_facts tool list
+        turn_facts = te.get("turn_facts")
+        if isinstance(turn_facts, dict):
+            for key in ("tools_called", "tool_calls", "actual_tool_calls"):
+                if isinstance(turn_facts.get(key), list):
+                    return _normalize_tool_name_list(turn_facts[key]) or [], "verified_trace"
 
     # 4. Explicit structured tool_calls in parsed response JSON (not prose)
     if isinstance(parsed_response, dict):
@@ -600,10 +651,8 @@ def extract_verified_tool_calls(
             if isinstance(parsed_response.get(key), list):
                 return _normalize_tool_name_list(parsed_response[key]) or [], "verified_response"
 
-    # 5. Confirmed trace collected with 0 tool calls vs unknown/missing trace
     if is_verified_trace:
-        return [], "verified_trace_empty"
-
+        return None, "unknown_no_tool_evidence"
     return None, "unknown_missing_trace"
 
 

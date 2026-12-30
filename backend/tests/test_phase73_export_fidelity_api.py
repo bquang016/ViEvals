@@ -622,3 +622,216 @@ def test_default_14_col_turn_and_case_fidelity_end_to_end(client: TestClient) ->
     ws = wb["Report"]
     assert [ws.cell(1, c).value for c in range(1, 15)] == list(DEFAULT_14_HEADERS)
     wb.close()
+
+
+def test_f03_verdict_coherence_partial_turns_case_fail_and_generic_hybrid(
+    client: TestClient,
+) -> None:
+    """Verify F03: [PASS, None] -> UNCERTAIN, Case FAIL != Turn PASS mix, generic hybrid reason."""
+    user_id, headers = _login_admin(client)
+    sf = client.app.state.session_factory  # type: ignore[attr-defined]
+    with sf() as db:
+        proj = Project(
+            name="F03 Coherence",
+            slug="f03-coherence",
+            description="",
+            owner_id=user_id,
+        )
+        db.add(proj)
+        db.flush()
+        ds = Dataset(project_id=proj.id, name="DS F03", description="", created_by=user_id)
+        db.add(ds)
+        db.flush()
+        dv = DatasetVersion(
+            dataset_id=ds.id,
+            version_number=1,
+            status="published",
+            is_immutable=True,
+            created_by=user_id,
+        )
+        db.add(dv)
+        db.flush()
+
+        # Case A: 2 turns, Turn 1 PASS, Turn 2 unevaluated (None) -> must be UNCERTAIN, not PASS
+        tc_a = TestCase(
+            dataset_version_id=dv.id,
+            external_case_key="F03-PARTIAL",
+            title="Partial eval case",
+            business_domain="test",
+            variables_json="{}",
+            case_expected_json="{}",
+        )
+        # Case B: 1 turn PASS + case-level FAIL -> must be FAIL with case reason, not Turn PASS
+        tc_b = TestCase(
+            dataset_version_id=dv.id,
+            external_case_key="F03-CASEFAIL",
+            title="Case fail vs turn pass",
+            business_domain="test",
+            variables_json="{}",
+            case_expected_json="{}",
+        )
+        # Case C: overall_hybrid generic reason + real criterion reason -> real reason wins
+        tc_c = TestCase(
+            dataset_version_id=dv.id,
+            external_case_key="F03-HYBRID",
+            title="Generic hybrid reason",
+            business_domain="test",
+            variables_json="{}",
+            case_expected_json="{}",
+        )
+        db.add_all([tc_a, tc_b, tc_c])
+        db.flush()
+
+        tt_a1 = TestTurn(
+            test_case_id=tc_a.id, turn_index=1, input_payload_json='{"text":"Q1"}'
+        )
+        tt_a2 = TestTurn(
+            test_case_id=tc_a.id, turn_index=2, input_payload_json='{"text":"Q2"}'
+        )
+        tt_b1 = TestTurn(
+            test_case_id=tc_b.id, turn_index=1, input_payload_json='{"text":"QB"}'
+        )
+        tt_c1 = TestTurn(
+            test_case_id=tc_c.id, turn_index=1, input_payload_json='{"text":"QC"}'
+        )
+        db.add_all([tt_a1, tt_a2, tt_b1, tt_c1])
+        db.flush()
+
+        run = Run(
+            project_id=proj.id,
+            dataset_version_id=dv.id,
+            name="F03 Run",
+            run_mode="mock",
+            status="completed",
+            config_snapshot_json="{}",
+            snapshot_hash="snap_f03",
+            total_cases=3,
+            total_turns=4,
+            completed_turns=4,
+            created_by=user_id,
+        )
+        db.add(run)
+        db.flush()
+
+        ce_a = CaseExecution(
+            run_id=run.id,
+            test_case_id=tc_a.id,
+            external_case_key="F03-PARTIAL",
+            session_id="sess_f03_a",
+            status="completed",
+        )
+        ce_b = CaseExecution(
+            run_id=run.id,
+            test_case_id=tc_b.id,
+            external_case_key="F03-CASEFAIL",
+            session_id="sess_f03_b",
+            status="completed",
+        )
+        ce_c = CaseExecution(
+            run_id=run.id,
+            test_case_id=tc_c.id,
+            external_case_key="F03-HYBRID",
+            session_id="sess_f03_c",
+            status="completed",
+        )
+        db.add_all([ce_a, ce_b, ce_c])
+        db.flush()
+
+        te_a1 = TurnExecution(
+            run_id=run.id, case_execution_id=ce_a.id, test_turn_id=tt_a1.id, turn_index=1,
+            status="completed", idempotency_key="f03-a1", request_fingerprint="a1",
+            response_preview="A1",
+        )
+        te_a2 = TurnExecution(
+            run_id=run.id, case_execution_id=ce_a.id, test_turn_id=tt_a2.id, turn_index=2,
+            status="completed", idempotency_key="f03-a2", request_fingerprint="a2",
+            response_preview="A2",
+        )
+        te_b1 = TurnExecution(
+            run_id=run.id, case_execution_id=ce_b.id, test_turn_id=tt_b1.id, turn_index=1,
+            status="completed", idempotency_key="f03-b1", request_fingerprint="b1",
+            response_preview="B1",
+        )
+        te_c1 = TurnExecution(
+            run_id=run.id, case_execution_id=ce_c.id, test_turn_id=tt_c1.id, turn_index=1,
+            status="completed", idempotency_key="f03-c1", request_fingerprint="c1",
+            response_preview="C1",
+        )
+        db.add_all([te_a1, te_a2, te_b1, te_c1])
+        db.flush()
+
+        ej = EvaluationJob(
+            project_id=proj.id, run_id=run.id, status="completed", is_current=True,
+            evaluation_attempt_no=1, config_hash="f" * 64, created_by=user_id,
+        )
+        db.add(ej)
+        db.flush()
+
+        # Case A: only Turn 1 evaluated (PASS); Turn 2 has NO EvaluationResult
+        db.add(
+            EvaluationResult(
+                evaluation_job_id=ej.id, run_id=run.id, case_execution_id=ce_a.id,
+                turn_execution_id=te_a1.id, scope="criterion", criterion_code="rubric_ok",
+                evaluator_kind="llm_judge", verdict="PASS", numeric_score=1.0,
+                reason="Turn 1 đạt yêu cầu.",
+            )
+        )
+        # Case B: Turn 1 PASS, but case-level rule FAIL
+        db.add_all(
+            [
+                EvaluationResult(
+                    evaluation_job_id=ej.id, run_id=run.id, case_execution_id=ce_b.id,
+                    turn_execution_id=te_b1.id, scope="criterion", criterion_code="rubric_ok",
+                    evaluator_kind="llm_judge", verdict="PASS", numeric_score=1.0,
+                    reason="Turn 1 trả lời đúng.",
+                ),
+                EvaluationResult(
+                    evaluation_job_id=ej.id, run_id=run.id, case_execution_id=ce_b.id,
+                    turn_execution_id=None, scope="case", criterion_code="case_policy_check",
+                    evaluator_kind="deterministic", verdict="FAIL",
+                    reason="Thiếu bước xác nhận cuối ca.",
+                ),
+            ]
+        )
+        # Case C: overall_hybrid has generic text, while real judge criterion has business reason
+        db.add_all(
+            [
+                EvaluationResult(
+                    evaluation_job_id=ej.id, run_id=run.id, case_execution_id=ce_c.id,
+                    turn_execution_id=te_c1.id, scope="turn", criterion_code="overall_hybrid",
+                    evaluator_kind="hybrid", verdict="PASS", numeric_score=0.9,
+                    reason="All mandatory criteria passed.",
+                ),
+                EvaluationResult(
+                    evaluation_job_id=ej.id, run_id=run.id, case_execution_id=ce_c.id,
+                    turn_execution_id=te_c1.id, scope="criterion", criterion_code="rubric_biz",
+                    evaluator_kind="llm_judge", verdict="PASS", numeric_score=0.9,
+                    reason="Đáp ứng đầy đủ nghiệp vụ giao hàng.",
+                ),
+            ]
+        )
+        db.commit()
+        run_id = run.id
+        proj_id = proj.id
+
+    tpl = client.get(f"/api/v1/projects/{proj_id}/report-templates").json()["items"][0]["config"]
+    case_cfg = {**tpl, "row_granularity": "case", "verdict_source": "hybrid_ai"}
+    prev = client.post(
+        f"/api/v1/runs/{run_id}/report/preview",
+        json={"template_id": BUILTIN_DEFAULT_TEMPLATE_ID, "template_config": case_cfg},
+        headers=headers,
+    )
+    assert prev.status_code == 200
+    data = prev.json()
+    by_case = {
+        dict(zip(data["headers"], r, strict=True))["user_id"]: dict(
+            zip(data["headers"], r, strict=True)
+        )
+        for r in data["rows"]
+    }
+    assert by_case["F03-PARTIAL"]["eval_final_status"] == "UNCERTAIN"
+    assert by_case["F03-CASEFAIL"]["eval_final_status"] == "FAIL"
+    assert "Thiếu bước xác nhận cuối ca." in by_case["F03-CASEFAIL"]["eval_final_reason"]
+    assert "Turn 1 trả lời đúng." not in by_case["F03-CASEFAIL"]["eval_final_reason"]
+    assert by_case["F03-HYBRID"]["eval_final_status"] == "PASS"
+    assert by_case["F03-HYBRID"]["eval_final_reason"] == "Đáp ứng đầy đủ nghiệp vụ giao hàng."

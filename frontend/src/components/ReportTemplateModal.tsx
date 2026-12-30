@@ -653,16 +653,9 @@ export function ReportTemplateModal({
               </FormField>
             </div>
 
-            {/* Default 14 summary hint OR Interactive Field Discovery / Column Editor */}
-            {draftConfig && isDefaultBuilderMode(draftConfig.builder_mode) ? (
-              <div className="rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)] p-3 text-xs text-[var(--ve-text-secondary)]">
-                <p className="leading-relaxed text-[var(--ve-text-muted)]">
-                  {t.reportDefaultModeHint}
-                </p>
-              </div>
-            ) : (
-              draftConfig && (
-                <div className="flex flex-col overflow-hidden rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)]">
+            {/* Interactive Field Discovery / Column Editor (Expanded & Custom modes only) */}
+            {draftConfig && !isDefaultBuilderMode(draftConfig.builder_mode) && (
+              <div className="flex flex-col overflow-hidden rounded-lg border border-[var(--ve-border-default)] bg-[var(--ve-bg-canvas)]">
                   {/* Sub-tabs inside Left Rail: Discovered Fields vs Selected Columns */}
                   <div className="flex border-b border-[var(--ve-border-subtle)] bg-[var(--ve-bg-subtle)]/60">
                     <button
@@ -844,7 +837,6 @@ export function ReportTemplateModal({
                     </div>
                   )}
                 </div>
-              )
             )}
 
             {/* Collapsible Template Persistence Section (Progressive Disclosure) */}
